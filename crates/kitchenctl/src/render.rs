@@ -156,8 +156,9 @@ pub fn render(method: &str, v: &Value) -> String {
             for w in v.as_array().into_iter().flatten() {
                 let role = s(&w["role"]);
                 let dirty = if w["dirty"].as_bool() == Some(true) { " (dirty)" } else { "" };
+                let viewed = if w["viewed"].as_bool() == Some(true) { "  (in a viewer)" } else { "" };
                 let head = if w["branch"].is_null() { format!("detached {}", &s(&w["head"]).chars().take(10).collect::<String>()) } else { s(&w["branch"]) };
-                out.push_str(&format!("{:<9} {}{dirty}\n          {head}{}\n", role, s(&w["path"]), opt(&w["tab"], "  tab ")));
+                out.push_str(&format!("{:<9} {}{dirty}\n          {head}{}{}\n", role, s(&w["path"]), opt(&w["tab"], "  tab "), viewed));
             }
         }
         "notification.list" => {

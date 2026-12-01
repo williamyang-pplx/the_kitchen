@@ -1290,6 +1290,7 @@ mod tests {
             { "path": "/r/air-good", "branch": "william/good", "head": "h", "role": "edit" },
             { "path": "/r/air-detached", "head": "i", "role": "edit" },
             { "path": "/r/air-plain", "branch": "william/plain", "head": "j", "role": "edit" },
+            { "path": "/r/air-kitchen-pr-7", "head": "k", "role": "edit", "viewed": true },
         ]));
         // Tabs whose worktree path git spells differently: matched by branch / name.
         let tabs = val(serde_json::json!([

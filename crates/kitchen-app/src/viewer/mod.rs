@@ -157,6 +157,8 @@ enum Msg {
     Nav { token: u64, answer: Option<Vec<crate::plugins::Location>> },
     /// The model's answer in a ⌘⇧A thread.
     Answer(crate::ask_thread::Answer),
+    /// A file read failed because the worktree itself is gone.
+    WorktreeGone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,6 +244,8 @@ pub struct Viewer {
     bases: HashMap<String, BaseData>,
     loading: HashSet<String>,
     load_errors: HashMap<String, String>,
+    /// A read found the worktree gone (see [`Viewer::take_worktree_gone`]).
+    worktree_gone: bool,
 
     doc: Doc,
     /// The folds opened in each file's diff, kept while the viewer lives.
@@ -382,6 +386,7 @@ impl Viewer {
             bases: HashMap::new(),
             loading: HashSet::new(),
             load_errors: HashMap::new(),
+            worktree_gone: false,
             doc: Doc::default(),
             unfolded: HashMap::new(),
             doc_key: None,
@@ -434,6 +439,18 @@ impl Viewer {
     /// HEAD of the worktree as last listed.
     pub fn head(&self) -> Option<&str> {
         self.head.as_deref()
+    }
+
+    /// `path` was read (not just tried: a failed read is no text).
+    #[cfg(test)]
+    pub fn has_text(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    /// Whether a file read found the worktree gone since the last call (a
+    /// PR checkout prune-worktrees removed while this viewer had it loaded).
+    pub fn take_worktree_gone(&mut self) -> bool {
+        std::mem::take(&mut self.worktree_gone)
     }
 
     /// A frame while another view is on screen: take in what the loads sent
@@ -517,6 +534,7 @@ impl Viewer {
         self.loading.insert(path.to_string());
         let (host, full, path_s, tx, ctx) =
             (self.host.clone(), self.abs_path(path), path.to_string(), self.tx.clone(), self.engine.ctx.clone());
+        let worktree = (!path.starts_with('/')).then(|| self.worktree.clone());
         std::thread::spawn(move || {
             let result = plugin_glue::read_with_meta(&host, &full).map_err(|e| format!("{e:#}")).map(|(meta, text)| FileData {
                 spans: highlight::highlight(&path_s, &text),
@@ -525,6 +543,12 @@ impl Viewer {
                 meta,
                 text,
             });
+            // Only `test` saying no counts (an ssh failure exits 255).
+            if let (Err(_), Some(wt)) = (&result, worktree)
+                && host.run(&["test", "-e", &wt], None).is_ok_and(|o| o.status == 1)
+            {
+                let _ = tx.send(Msg::WorktreeGone);
+            }
             let _ = tx.send(Msg::File { path: path_s, result });
             ctx.request_repaint();
         });
@@ -642,6 +666,7 @@ impl Viewer {
                     }
                     self.doc_key = None;
                 }
+                Msg::WorktreeGone => self.worktree_gone = true,
                 Msg::Base { path, data } => {
                     self.loading.remove(&format!("base:{path}"));
                     self.bases.insert(path, data);

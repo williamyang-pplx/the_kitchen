@@ -199,6 +199,8 @@ pub struct State {
     pub toasts: Vec<Toast>,
     /// PR menus by tab id (`kitchen.views`); not persisted.
     pub views: std::collections::HashMap<String, Arc<Vec<MenuRow>>>,
+    /// The worktree each tab's viewer shows, by tab id (set by the UI).
+    pub shown: std::collections::HashMap<String, String>,
 }
 
 /// Options for a new tab (from ⌘T, plugins or `kitchenctl tab new`).
@@ -1257,6 +1259,30 @@ impl Engine {
     /// The tab's PR menu, if a plugin has filled it.
     pub fn views_of(&self, tab_id: &str) -> Option<Arc<Vec<MenuRow>>> {
         self.state().views.get(tab_id).cloned()
+    }
+
+    /// The UI put `worktree` on screen in `tab_id`'s viewer.
+    pub fn set_shown(&self, tab_id: &str, worktree: &str) {
+        self.state().shown.insert(tab_id.to_string(), worktree.to_string());
+    }
+
+    /// The worktrees of `ws`'s repo that a viewer may be reading, whatever
+    /// their tab: each tab's open PRs (its menu's rows the UI keeps checked
+    /// out and loaded, see `KitchenApp::warm_views`) and what its viewer
+    /// shows. prune-worktrees leaves them alone (`worktree.list` marks them
+    /// `viewed`). A merged or closed PR's checkout goes when it is off screen.
+    pub fn viewed_worktrees(&self, ws: &Workspace) -> HashSet<String> {
+        let st = self.state();
+        let host = ws.host();
+        let tabs = st.workspaces.iter().filter(|w| w.host() == host && w.row.repo_path == ws.row.repo_path).flat_map(|w| &w.tabs);
+        let mut out = HashSet::new();
+        for t in tabs {
+            let menu = st.views.get(&t.row.id).into_iter().flat_map(|m| m.iter());
+            let open = menu.filter(|(e, _)| e.view.rev.is_some() && !matches!(e.state, Some(PrState::Merged | PrState::Closed)));
+            out.extend(open.map(|(_, s)| s.0.clone()));
+            out.extend(st.shown.get(&t.row.id).cloned());
+        }
+        out
     }
 
     pub fn select_tab(&self, tab_id: &str) {

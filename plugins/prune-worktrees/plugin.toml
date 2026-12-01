@@ -1,6 +1,6 @@
 name = "prune-worktrees"
 version = "0.1.0"
-description = "Every so often, remove worktrees nobody uses: no tab, no tmux pane in them, untouched for idle_hours (uncommitted changes go too; branches stay)"
+description = "Every so often, remove worktrees nobody uses: no tab, no viewer, no tmux pane in them, untouched for idle_hours (uncommitted changes go too; branches stay)"
 api = 7
 
 [config]

@@ -1,7 +1,10 @@
 -- prune-worktrees: every interval_minutes, remove the worktrees nobody uses.
 --
--- A worktree goes when it has no tab (in any workspace on its repo), no tmux
--- pane (kitchen's or yours) has its cwd in it, and nothing in it was touched
+-- A worktree goes when it has no tab (in any workspace on its repo), no
+-- viewer uses it (an open PR's checkout in a tab's ⌘⇧S menu, or what a
+-- viewer shows: `viewed` in worktree.list; reading a PR there leaves no
+-- trace a probe could see), no tmux pane (kitchen's or yours) has its cwd in
+-- it, and nothing in it was touched
 -- for idle_hours: no commit or checkout (the last entry of its HEAD reflog),
 -- no edit to a modified, staged or untracked file. Uncommitted changes go
 -- with it (`worktree remove --force`).
@@ -58,7 +61,7 @@ function M.candidates(list, tabs, panes)
   -- (role "main" / "spare": the main checkout and the spare pool, never collected)
   for _, wt in ipairs(list) do
     local tabbed = wt.tab ~= nil or names[basename(wt.path)] or (wt.branch and branches[wt.branch])
-    if wt.role == "edit" and not tabbed and not in_pane(wt.path) then
+    if wt.role == "edit" and not tabbed and not wt.viewed and not in_pane(wt.path) then
       table.insert(out, { path = wt.path, branch = wt.branch, head = wt.head })
     end
   end

@@ -3,6 +3,7 @@
 //!
 //! Every human keyboard action has an API method here.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -524,6 +525,10 @@ fn worktree(engine: &Arc<Engine>, method: &str, params: Value, caller: &Caller) 
         "worktree.list" => {
             let list = repo.worktrees()?;
             let spares = repo.spare_paths();
+            // By folder name: the engine spells a view's path `<repo>-<name>`
+            // beside the repo, git may spell it differently (/private/tmp).
+            let name = |p: &str| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p).to_string();
+            let viewed: HashSet<String> = engine.viewed_worktrees(&ws).iter().map(|p| name(p)).collect();
             let out: Vec<Value> = list
                 .iter()
                 .enumerate()
@@ -537,7 +542,7 @@ fn worktree(engine: &Arc<Engine>, method: &str, params: Value, caller: &Caller) 
                         "edit"
                     };
                     let dirty = a.status.then(|| repo.is_dirty(&w.path).ok()).flatten();
-                    json!({"path": w.path, "branch": w.branch, "head": w.head, "role": role, "tab": tab_for(&w.path), "dirty": dirty})
+                    json!({"path": w.path, "branch": w.branch, "head": w.head, "role": role, "tab": tab_for(&w.path), "viewed": viewed.contains(&name(&w.path)), "dirty": dirty})
                 })
                 .collect();
             Ok(Value::Array(out))

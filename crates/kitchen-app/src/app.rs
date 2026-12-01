@@ -527,6 +527,7 @@ impl KitchenApp {
         self.viewers
             .entry((tab_id.to_string(), view.clone()))
             .or_insert_with(|| Viewer::listed(engine, ws.host(), tab_id, view.0.clone(), view.1.clone(), listing));
+        self.engine.set_shown(tab_id, &view.0);
         self.shown.insert(tab_id.to_string(), view);
         self.open_side_for(tab_id, SideKind::Viewer);
     }
@@ -617,13 +618,33 @@ impl KitchenApp {
         }
     }
 
+    /// Check out again the PR menu rows whose viewer found its checkout gone
+    /// (removed while the viewer had it loaded, e.g. a merged PR's by
+    /// prune-worktrees). A checkout into a missing folder moves HEAD, so the
+    /// viewer is rebuilt behind the broken one (`reload_viewers`). A view
+    /// that is no menu row is left as it is.
+    fn recheck_gone_views(&mut self) {
+        let gone: Vec<(String, Shown)> = self.viewers.iter_mut().filter_map(|(k, v)| v.take_worktree_gone().then(|| k.clone())).collect();
+        for (tab, shown) in gone {
+            let menu = self.engine.views_of(&tab);
+            let Some((e, _)) = menu.as_deref().and_then(|m| m.iter().find(|(e, s)| *s == shown && e.view.rev.is_some())) else {
+                log::warn!("{} is gone and no PR menu row of tab {tab} shows it", shown.0);
+                continue;
+            };
+            log::info!("{} is gone: checking it out again", shown.0);
+            let v = View { tab, at: e.view.clone() };
+            self.engine.spawn("check out again", move |e| e.refresh_view(v));
+        }
+    }
+
     /// Keep every open PR in the selected tab's menu ready to show: check
     /// out and load the rows no viewer has yet, one at a time, nearest the
     /// one on screen first, off screen; and when GitHub reports new commits
     /// for a cached one (its head or its base moved), check it out again (a
     /// moved head rebuilds its viewer behind the old one). Then a pick in
     /// the menu is a cache hit. Merged and closed PRs load only when picked
-    /// (prune-worktrees removes their checkouts). The other cached viewers
+    /// (prune-worktrees removes their checkouts once off screen; it keeps the
+    /// open ones, see `Engine::viewed_worktrees`). The other cached viewers
     /// of the tab take in their loads meanwhile.
     fn warm_views(&mut self) {
         let Some(tab) = self.selected_tab_id() else { return };
@@ -1355,6 +1376,7 @@ impl eframe::App for KitchenApp {
         self.drop_stale_state();
         self.swap_replacements();
         self.warm_views();
+        self.recheck_gone_views();
 
         if let Some(dialog) = &mut self.dialog {
             match dialog.show(&ctx, &self.engine) {
@@ -1960,6 +1982,57 @@ mod tests {
         assert_eq!(app.viewers[&key].head(), Some(first.as_str()), "the old view stays up");
         assert!(frames_until(&mut app, &|a| a.viewers[&key].head() == Some(second.as_str())), "then replaces it");
         assert!(app.replacing.is_empty());
+        test_util::remove_siblings(&engine, &repo);
+    }
+
+    /// An open PR's checkout is `viewed`, so prune-worktrees keeps it; a
+    /// merged one's is not once off screen. A viewer whose checkout went
+    /// anyway checks its menu row out again on the next failed read, and is
+    /// rebuilt on the new checkout.
+    #[test]
+    fn a_pr_checkout_that_went_is_checked_out_again() {
+        let repo = TestRepo::new("echo 1 > a && echo 1 > b");
+        repo.sh("git checkout -qb pr && echo 2 > a && git commit -qam pr && git checkout -q main");
+        let (ctx, engine) = test_util::engine("local", &repo.path(), &["t"]);
+        engine.select_tab("t");
+        let head = String::from_utf8(std::process::Command::new("git").args(["-C", &repo.path(), "rev-parse", "pr"]).output().unwrap().stdout).unwrap().trim().to_string();
+        let row = serde_json::json!({ "rev": "pr", "name": "kitchen-pr-7", "base": "main", "have": [{ "rev": "pr", "commit": head }] });
+        let menu = |state: &str| {
+            let set = serde_json::json!({ "tab": "t", "entries": [{ "label": "#7 pr", "state": state, "view": row }] });
+            engine.set_views(serde_json::from_value(set).unwrap()).unwrap();
+        };
+        let mut app = KitchenApp::new(engine.clone());
+        let ws = engine.find_tab("t").unwrap().0;
+        menu("merged");
+        let key = ("t".to_string(), engine.shown_by(&View { tab: "t".into(), at: serde_json::from_value(row.clone()).unwrap() }).unwrap());
+        let wt = key.1.0.clone();
+        assert!(!engine.viewed_worktrees(&ws).contains(&wt), "merged and off screen: prunable");
+        menu("open");
+        assert!(engine.viewed_worktrees(&ws).contains(&wt), "open: kept");
+
+        let frames_until = |app: &mut KitchenApp, done: &dyn Fn(&KitchenApp) -> bool| {
+            for _ in 0..500 {
+                app.handle_ui_commands(&ctx);
+                app.swap_replacements();
+                app.warm_views();
+                app.recheck_gone_views();
+                if done(app) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(frames_until(&mut app, &|a| a.viewers.get(&key).is_some_and(|v| v.ready())), "loaded off screen");
+
+        // Removed behind the viewer's back, then a file not read yet is opened.
+        repo.sh(&format!("git worktree remove --force {}", kitchen_core::util::shell_quote(&wt)));
+        assert!(!std::path::Path::new(&wt).exists());
+        app.viewers.get_mut(&key).unwrap().command(PanelCmd::Open { path: Some("b".into()), line: None, diff: Some(false) });
+        assert!(
+            frames_until(&mut app, &|a| std::path::Path::new(&wt).exists() && a.replacing.is_empty() && a.viewers[&key].has_text("b")),
+            "checked out again, and the rebuilt viewer reads b"
+        );
         test_util::remove_siblings(&engine, &repo);
     }
 }
