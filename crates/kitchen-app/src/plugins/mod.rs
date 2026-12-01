@@ -1983,6 +1983,22 @@ mod tests {
             Some("buildkite.com/perplexity: the mac's Buildkite token expired and refreshing failed (HTTP 503); run bin/bk auth login on the mac".into()),
             "no entry: the token doesn't work"
         );
+
+        let serval: mlua::Table = sources.get("serval").unwrap();
+        assert_eq!(label(&serval, "default"), "serval profile default");
+        let report = serde_json::json!({ "servers": [{ "key": "default", "expires_at": now + 3000, "entry": {
+            "access_token": "t", "expires_at": now + 3000, "org_id": "o", "org_name": "Perplexity", "instance_url": "",
+            "refresh_token": "ref-leak", "stored_at": "2026-12-01T01:58:42Z",
+        } }] });
+        assert_eq!(
+            to_json(f("payload").call((serval.clone(), val(report), now)).unwrap()),
+            serde_json::json!({ "servers": [{ "key": "default", "entry": { "access_token": "t", "expires_at": now + 3000, "org_id": "o", "org_name": "Perplexity", "instance_url": "" } }] }),
+            "no refresh token, no stored_at"
+        );
+        // mac_input reads its own config table, not kitchen.config (a stub here).
+        let mac_input = |config: serde_json::Value| to_json(serval.get::<mlua::Function>("mac_input").unwrap().call((val(config), 900)).unwrap());
+        assert_eq!(mac_input(serde_json::json!({ "serval_dir": "d", "serval_refresh_minutes": 720 })), serde_json::json!({ "path": "d", "window": 43200 }));
+        assert_eq!(mac_input(serde_json::json!({ "serval_dir": "d" })), serde_json::json!({ "path": "d", "window": 900 }), "unset: the global window");
     }
 
     /// cli-token-sync, shipyard: MERGE_PY against a temp HOME — creates the file
@@ -2405,6 +2421,315 @@ s.serve_forever()
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, [".credentials.lock", "credentials.json"], "no temp files left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `unix` as RFC 3339 at UTC offset `offset` (seconds) with `frac` after the
+    /// seconds, as Go writes a local time: rfc3339(0, -8 * 3600, ".5") ==
+    /// "1969-12-31T16:00:00.5-08:00".
+    fn rfc3339(unix: i64, offset: i64, frac: &str) -> String {
+        let t = unix + offset;
+        let (days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
+        // Howard Hinnant's civil_from_days.
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        let zone = if offset == 0 { "Z".to_string() } else { format!("{}{:02}:{:02}", if offset < 0 { '-' } else { '+' }, offset.abs() / 3600, offset.abs() % 3600 / 60) };
+        format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{frac}{zone}", secs / 3600, secs % 3600 / 60, secs % 60)
+    }
+
+    /// cli-token-sync, serval: MERGE_PY against a temp config dir — creates the
+    /// profile (600) and config.json in $XDG_CONFIG_HOME or ~/.config/serval
+    /// (dirs 700), writes RFC 3339 times, writes only a token that lasts
+    /// longer, keeps the box's own refresh token for the same org, never
+    /// touches an existing config.json or clobbers a broken profile.
+    #[test]
+    fn cli_token_sync_serval_merge_on_a_temp_home() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let lua = mlua::Lua::new();
+        let script: String = cli_token_source(&lua, "serval").get("MERGE_PY").unwrap();
+        let home = std::env::temp_dir().join(format!("kt-serval-{}", kitchen_core::util::new_id()));
+        let xdg = home.join("xdg");
+        std::fs::create_dir_all(&home).unwrap();
+        let (dir, profiles) = (xdg.join("serval"), xdg.join("serval/profiles"));
+        let (file, config) = (profiles.join("default.json"), dir.join("config.json"));
+        let run = |payload: &serde_json::Value| run_python(&script, payload, &[("HOME", Some(&home)), ("XDG_CONFIG_HOME", Some(&xdg))]);
+        let read = |p: &std::path::Path| -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let left = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&profiles).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        let exp = 1_900_000_000i64; // 2030-03-17T17:46:40Z
+        let entry = |tok: &str, exp: i64, org: &str| serde_json::json!({ "access_token": tok, "expires_at": exp, "org_id": org, "org_name": "Perplexity", "instance_url": "" });
+        let payload = |key: &str, e: &serde_json::Value| serde_json::json!({ "servers": [{ "key": key, "entry": e }] });
+        let boxed = |expires_at: &str, org: &str| {
+            let p = serde_json::json!({ "access_token": "box", "refresh_token": "box-ref", "expires_at": expires_at, "org_id": org, "org_name": "Perplexity", "instance_url": "", "extra": 1 });
+            std::fs::write(&file, p.to_string()).unwrap();
+        };
+        let mac = entry("mac-1", exp, "org-1");
+
+        assert_eq!(run(&payload("default", &mac)), (true, "updated default\n".into()), "no ~/.config/serval yet");
+        assert_eq!((mode(&dir), mode(&profiles), mode(&file), mode(&config)), (0o700, 0o700, 0o600, 0o600));
+        let mut got = read(&file);
+        assert!(got["stored_at"].as_str().unwrap().ends_with('Z'), "{got}");
+        got.as_object_mut().unwrap().remove("stored_at");
+        assert_eq!(got, serde_json::json!({ "access_token": "mac-1", "expires_at": "2030-03-17T17:46:40Z", "org_id": "org-1", "org_name": "Perplexity", "instance_url": "", "refresh_token": "" }));
+        assert_eq!(read(&config), serde_json::json!({ "active_profile": "default" }));
+        assert_eq!(left(), ["default.json"]);
+
+        let before = std::fs::metadata(&file).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(run(&payload("default", &mac)), (true, String::new()), "unchanged: nothing printed");
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!((after.ino(), after.mtime_nsec()), (before.ino(), before.mtime_nsec()), "unchanged: not rewritten");
+
+        // The box's own login, same org: its refresh token and other keys stay.
+        boxed("2029-01-01T00:00:00Z", "org-1");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(run(&payload("default", &mac)), (true, "updated default\n".into()));
+        let got = read(&file);
+        assert_eq!((&got["access_token"], &got["refresh_token"], &got["extra"]), (&"mac-1".into(), &"box-ref".into(), &1.into()));
+        assert_eq!(mode(&file), 0o600, "a 644 file comes back 600");
+
+        // Go's local form: the same instant is not longer; one second less is.
+        boxed("2030-03-17T09:46:40.123456789-08:00", "org-1");
+        assert_eq!(run(&payload("default", &mac)), (true, String::new()), "the box's token lasts as long: left alone");
+        boxed("2030-03-17T09:46:39-08:00", "org-1");
+        assert_eq!(run(&payload("default", &mac)), (true, "updated default\n".into()));
+
+        // Another org, or no org on either side: the box's refresh token goes.
+        for (box_org, mac_org) in [("org-2", "org-1"), ("", "")] {
+            boxed("2029-01-01T00:00:00Z", box_org);
+            assert_eq!(run(&payload("default", &entry("mac-1", exp, mac_org))), (true, "updated default\n".into()));
+            let got = read(&file);
+            assert_eq!((&got["refresh_token"], got.get("extra")), (&"".into(), None), "{box_org:?}");
+        }
+
+        // An existing config.json is the box's choice of profile.
+        std::fs::write(&config, r#"{"active_profile":"staging"}"#).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(run(&payload("default", &mac)), (true, "updated default\n".into()));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), r#"{"active_profile":"staging"}"#);
+
+        for bad in ["../x", ".hidden", "default\n", ""] {
+            assert!(!run(&payload(bad, &mac)).0, "{bad:?}: fails");
+        }
+        assert!(!xdg.join("serval/x.json").exists());
+        assert_eq!(left(), ["default.json"], "bad names write nothing");
+        assert_eq!(run(&payload("default", &entry("mac-2", 0, "org-1"))), (true, String::new()), "no expiry: skipped");
+
+        for broken in ["{not json", "[]", ""] {
+            std::fs::write(&file, broken).unwrap();
+            assert!(!run(&payload("default", &entry("mac-3", exp + 1, "org-1"))).0, "{broken:?}: fails");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "{broken:?}: left alone");
+        }
+        assert_eq!(left(), ["default.json"], "no temp files left");
+
+        let (ok, _) = run_python(&script, &payload("default", &mac), &[("HOME", Some(&home)), ("XDG_CONFIG_HOME", None)]);
+        assert!(ok && home.join(".config/serval/profiles/default.json").exists(), "no $XDG_CONFIG_HOME: ~/.config");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// cli-token-sync, serval: MAC_PY against a fake Connect server — reads the
+    /// active profile, refreshes only inside the window with serval's request,
+    /// stores the rotated tokens (600) and keeps the refresh token out of the
+    /// report; serval's own rotation wins a race; a refusal ends the login, a
+    /// proxy's 403 does not.
+    #[test]
+    fn cli_token_sync_serval_mac_against_a_fake_api() {
+        use mlua::LuaSerdeExt;
+        use std::io::BufRead;
+        use std::os::unix::fs::PermissionsExt;
+        let lua = mlua::Lua::new();
+        let script: String = cli_token_source(&lua, "serval").get("MAC_PY").unwrap();
+        let root = std::env::temp_dir().join(format!("kt-serval-api-{}", kitchen_core::util::new_id()));
+        let profiles = root.join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        let (file, config, log) = (profiles.join("work.json"), root.join("config.json"), root.join("requests.jsonl"));
+        let fake = r#"
+import http.server, json, os, sys, time
+log, profile = sys.argv[1], sys.argv[2]
+def edit(**kw):
+    with open(profile) as f:
+        p = json.load(f)
+    p.update(kw)
+    with open(profile, "w") as f:
+        json.dump(p, f)
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, code, body, ctype="application/json"):
+        b = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with open(log, "a") as f:
+            f.write(json.dumps({"path": self.path, "type": self.headers["Content-Type"], "connect": self.headers["Connect-Protocol-Version"], "body": body}) + "\n")
+        rt = body.get("refreshToken")
+        if rt in ("race", "rotated"):  # serval refreshes at the same time
+            edit(access_token="acc-cli", refresh_token="ref-cli", expires_at="2099-01-01T00:00:00Z")
+        if rt in ("dead", "rotated"):
+            return self.reply(403, {"code": "permission_denied", "message": "invalid_grant"})
+        if rt == "proxy":
+            return self.reply(403, b"<html>Forbidden</html>", "text/html")
+        if rt == "touch":
+            edit(stored_at="2026-01-01T00:00:00Z", org_name="Renamed")
+        if rt == "readonly":
+            os.chmod(os.path.dirname(profile), 0o500)
+        info = {"accessToken": "acc-new", "tokenType": "Bearer", "expiresIn": 86400, "refreshToken": "ref-new"}
+        if rt != "nounix":
+            info["expiresAt"] = str(int(time.time()) + 86400)
+        self.reply(200, {"authTokenInfo": info})
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True)
+s.serve_forever()
+"#;
+        let mut server = std::process::Command::new("python3").arg("-c").arg(fake).arg(&log).arg(&file).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut port = String::new();
+        std::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut port).unwrap();
+        let api = format!("http://127.0.0.1:{}", port.trim());
+        let requests = || -> Vec<serde_json::Value> {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let _ = std::fs::remove_file(&log);
+            text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        };
+        let run = || -> (bool, serde_json::Value, String) {
+            let (ok, out) = run_python(&script, &serde_json::json!({ "path": root, "window": 43200, "api": api }), &[]);
+            (ok, serde_json::from_str(&out).unwrap_or_default(), out)
+        };
+        let read = || -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
+        let now = unix_now();
+        let profile = |refresh: &str, expires_at: &str| {
+            let p = serde_json::json!({ "instance_url": "", "org_id": "org-1", "org_name": "Perplexity", "access_token": "acc-old", "refresh_token": refresh, "expires_at": expires_at, "stored_at": "2026-12-01T01:58:42.73Z" });
+            std::fs::write(&file, p.to_string()).unwrap();
+        };
+        let near_exp = now + 7200; // inside the 12 h window
+        let near = rfc3339(near_exp, -8 * 3600, ".123456789"); // as the mac's serval writes it
+        let new_exp = |r: &serde_json::Value| {
+            let e = r["servers"][0]["expires_at"].as_i64().unwrap();
+            assert!((now + 86390..now + 86410).contains(&e), "{e}");
+            e
+        };
+        std::fs::write(&config, r#"{"active_profile": "work"}"#).unwrap();
+
+        // 20 h left: nothing to do.
+        profile("ref-old", &rfc3339(now + 72000, 0, ""));
+        let (ok, report, out) = run();
+        assert!(ok, "{out}");
+        assert_eq!(report["servers"][0]["key"], "work");
+        assert_eq!(report["servers"][0]["expires_at"], now + 72000);
+        assert_eq!(report["servers"][0]["entry"]["access_token"], "acc-old");
+        assert!(requests().is_empty(), "outside the window: no request");
+
+        // 2 h left: refreshed with serval's request, stored, reported without the refresh token.
+        profile("ref-old", &near);
+        let (ok, report, out) = run();
+        assert!(ok, "{out}");
+        assert!(!out.contains("ref-"), "no refresh token in the report: {out}");
+        let e = new_exp(&report);
+        assert_eq!(
+            report,
+            serde_json::json!({ "servers": [{ "key": "work", "expires_at": e, "refreshed": true,
+                "entry": { "access_token": "acc-new", "expires_at": e, "org_id": "org-1", "org_name": "Perplexity", "instance_url": "" } }] })
+        );
+        assert_eq!(
+            requests(),
+            [serde_json::json!({ "path": "/v1/svauth/svauth.user.SvUserAuthService/RefreshToken", "type": "application/json", "connect": "1", "body": { "refreshToken": "ref-old" } })]
+        );
+        let written = read();
+        assert_eq!((&written["access_token"], &written["refresh_token"], &written["org_id"]), (&"acc-new".into(), &"ref-new".into(), &"org-1".into()));
+        assert_eq!(written["expires_at"], rfc3339(e, 0, ""));
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // serval rotated the refresh token meanwhile: its tokens win.
+        profile("race", &near);
+        let (ok, report, _) = run();
+        assert!(ok);
+        assert_eq!(report["servers"][0].get("refreshed"), None);
+        assert_eq!(report["servers"][0]["entry"]["access_token"], "acc-cli");
+        assert_eq!((&read()["access_token"], &read()["refresh_token"]), (&"acc-cli".into(), &"ref-cli".into()));
+
+        // serval changed something else meanwhile: ours is stored over its change.
+        profile("touch", &near);
+        let (ok, report, _) = run();
+        assert!(ok && report["servers"][0]["refreshed"] == true);
+        assert_eq!((&read()["refresh_token"], &read()["org_name"]), (&"ref-new".into(), &"Renamed".into()));
+
+        profile("nounix", &near);
+        let (ok, report, _) = run();
+        assert!(ok);
+        new_exp(&report);
+
+        // Serval refuses the refresh token: the login has ended.
+        profile("dead", &near);
+        let dead = std::fs::read_to_string(&file).unwrap();
+        let (ok, report, _) = run();
+        assert!(ok);
+        let row = &report["servers"][0];
+        assert_eq!((&row["error"], &row["login_active"]), (&"HTTP 403 permission_denied invalid_grant".into(), &false.into()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), dead, "the file is left alone");
+        let m = cli_token_sync_module(&lua);
+        let src: mlua::Table = m.get::<mlua::Table>("sources").unwrap().get("serval").unwrap();
+        let problem = |row: &serde_json::Value| -> Option<String> { m.get::<mlua::Function>("problem").unwrap().call((src.clone(), lua.to_value(row).unwrap(), mlua::Nil, unix_now(), 7)).unwrap() };
+        assert_eq!(problem(row).as_deref(), Some("serval profile work: the mac's Serval login has ended; run serval login on the mac"));
+        assert_eq!(row["entry"]["access_token"], "acc-old", "still works for 2 h: still pushed");
+
+        // An expired token that cannot be refreshed is not pushed.
+        profile("dead", &rfc3339(now - 10, 0, ""));
+        let (_, report, _) = run();
+        let usable: bool = m.get::<mlua::Function>("usable").unwrap().call((lua.to_value(&report["servers"][0]).unwrap(), unix_now())).unwrap();
+        assert!(!usable);
+
+        // A proxy's 403 is not Serval refusing the token: retried next pass.
+        profile("proxy", &near);
+        let (_, report, _) = run();
+        assert_eq!((&report["servers"][0]["error"], report["servers"][0].get("login_active")), (&"HTTP 403".into(), None));
+
+        // A refusal after serval rotated the token: serval's tokens, no error.
+        profile("rotated", &near);
+        let (_, report, _) = run();
+        assert_eq!((report["servers"][0].get("error"), &report["servers"][0]["entry"]["access_token"]), (None, &"acc-cli".into()));
+        requests();
+
+        let mut other = read();
+        other["instance_url"] = "https://x".into();
+        other["expires_at"] = near.clone().into();
+        std::fs::write(&file, other.to_string()).unwrap();
+        let (_, report, _) = run();
+        assert_eq!((&report["servers"][0]["error"], &report["servers"][0]["entry"]["access_token"]), (&"unsupported instance_url".into(), &"acc-cli".into()));
+
+        profile("ref-old", "garbage");
+        let (_, report, _) = run();
+        assert_eq!((&report["servers"][0]["error"], report["servers"][0].get("entry")), (&"unreadable expires_at".into(), None));
+        assert!(requests().is_empty(), "no refresh for an instance_url or an unreadable expiry");
+
+        // The profile can't be stored after the RPC: the new token still goes out.
+        profile("readonly", &near);
+        let (ok, report, _) = run();
+        std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(ok);
+        assert!(report["servers"][0]["error"].as_str().unwrap().starts_with("refreshed but not stored"), "{report}");
+        assert_eq!(report["servers"][0]["entry"]["access_token"], "acc-new");
+        requests();
+
+        let mut left: Vec<String> = std::fs::read_dir(&profiles).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["work.json"], "no temp files left");
+
+        // No config.json means "default", and there is no default profile.
+        std::fs::remove_file(&config).unwrap();
+        assert_eq!(run().1, serde_json::json!({ "missing": true }));
+        let _ = server.kill();
         let _ = std::fs::remove_dir_all(&root);
     }
 

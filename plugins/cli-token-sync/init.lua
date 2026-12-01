@@ -6,15 +6,17 @@
 -- command that logs in), entry (the token fields a box gets), label(key),
 -- mac_input(config, window, introspect), and two Python scripts:
 --   MAC_PY   runs on the mac with mac_input on stdin. It refreshes a token
---            with refresh_minutes or less left, the way the CLI itself does,
---            writes it back where the CLI keeps it, and prints a report:
+--            with refresh_minutes or less left (a source's mac_input may put
+--            its own window in place of it, as serval does), the way the CLI
+--            itself does, writes it back where the CLI keeps it, and prints
+--            a report:
 --            { missing = true } or { servers = [ row ] }, a row per login
 --            (key, expires_at, entry, refreshed, error, login_active,
 --            login_expires_at, introspect_error).
 --   MERGE_PY runs on each box with { servers = [ { key, entry } ] } on stdin,
 --            writes the tokens where the CLI looks for them there, and prints
 --            "updated <key>" for each one it changed.
--- Refresh tokens never leave the mac: both CLIs' providers rotate them, so a
+-- Refresh tokens never leave the mac: the CLIs' providers rotate them, so a
 -- second user of the mac's chain would log the mac out. A refresh token a box
 -- got from its own login stays, so that box carries on while the mac sleeps.
 -- A devbox workspace that opens is pushed to within 10 s, not at the next pass.
@@ -29,6 +31,7 @@ local why = util.why
 M.sources = {
   shipyard = require("sources.shipyard"),
   buildkite = require("sources.buildkite"),
+  serval = require("sources.serval"),
 }
 
 local MIN_LEFT = 60 -- s: a token closer to expiry than this stays home
