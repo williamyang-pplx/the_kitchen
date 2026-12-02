@@ -16,7 +16,18 @@ guide.
   over ssh (the devbox gateway blocks ssh port/socket forwarding). The relay
   wraps each request line in `{"rid", "line"}` frames on its stdout; the app
   answers on its stdin. The relay exits and removes its socket when ssh drops;
-  the app restarts it with backoff (2s up to 60s).
+  the app restarts it with backoff (2s up to 60s). The relay also pings the app
+  every 10 s (`system.ping`): a sleeping mac leaves ssh half-open, so with no
+  answer for 20 s it answers waiting clients with an error, removes its socket
+  and exits.
+- **Offline mode.** When the socket can't be connected to, `tab.list`,
+  `tab.send`, `tab.send_key` and `tab.read_screen` run without the app.
+  kitchenctl reads the host's tab mirror, `tabs.json` beside the socket (so
+  `--socket` moves it too), which the app writes on tab and workspace changes,
+  at launch and when a devbox relay connects. It resolves the handle with the
+  app's rules (`kitchen_proto::resolve`), runs `tmux -L kitchen` on its host and
+  prints a note on stderr. Only tabs on that host can be reached. A request
+  that was sent but got no answer is never retried offline.
 - `caller` is filled from `KITCHEN_WORKSPACE_ID` / `KITCHEN_TAB_ID`, so
   commands default to the tab they run in.
 
@@ -25,14 +36,16 @@ guide.
 Workspaces: id, `workspace:N` or `N` (1-based sidebar order), or name.
 Tabs: id, `tab:N` or `N` (1-based within the workspace), title, or tmux
 session name. Without a handle: the caller's workspace/tab, then the one
-selected in the window.
+selected in the window. Offline, nothing is selected: pass `--tab` (or
+`--workspace` for `tab list`) or run inside the tab.
 
 ## Output and exit status
 
 Default output is short text; `--json` (anywhere on the line) prints the raw
 result. Exit codes: `0` ok, `1` the app refused (message on stderr; with
 `--json` also `{"ok": false, "error"}` on stdout), `2` usage error, `3` the
-app is not reachable.
+app is not reachable and offline mode, where it applies, could not serve the
+request (the message says why; `--json` prints nothing on stdout then).
 
 ## Commands
 

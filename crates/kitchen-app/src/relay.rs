@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use kitchen_core::host::Host;
 use kitchen_proto::RelayFrame;
 
 use crate::api;
@@ -113,6 +114,8 @@ fn run_once(engine: &Arc<Engine>, alias: &str) -> Result<()> {
         if frame.rid == 0 {
             connected = true;
             log::info!("relay {alias} connected: {}", frame.line);
+            // The box may have missed tab changes, or lost its mirror, meanwhile.
+            engine.resend_tabs(&Host::Ssh(alias.to_string()));
             continue;
         }
         let engine = engine.clone();

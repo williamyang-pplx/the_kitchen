@@ -6,7 +6,7 @@
 //! `kitchenctl __relay` process listens on the same path and tunnels every
 //! line back to the app over the workspace's ssh connection.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,6 +38,16 @@ pub fn state_dir() -> PathBuf {
 
 pub fn default_socket_path() -> PathBuf {
     std::env::var_os(ENV_SOCKET).map(PathBuf::from).unwrap_or_else(|| state_dir().join("kitchen.sock"))
+}
+
+/// The host's tab mirror, written by the app beside `socket`: this host's
+/// workspaces as `workspace.list` returns them (a JSON array of
+/// [`WorkspaceInfo`]), with `selected`, `unread` and `agent_state` blanked.
+/// `kitchenctl` reads it to drive the host's tabs while the app is away.
+/// Beside the socket, so a test kitchen (`KITCHEN_SOCKET_PATH`) and
+/// `kitchenctl --socket` never read the live kitchen's.
+pub fn tabs_mirror_path(socket: &Path) -> PathBuf {
+    socket.with_file_name("tabs.json")
 }
 
 /// Write `msg` as one JSON line and flush.

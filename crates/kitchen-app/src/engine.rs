@@ -7,6 +7,7 @@
 //! `kitchenctl` commands end up calling the same methods here.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -365,6 +366,14 @@ struct OpeningGuard<'a> {
     key: String,
 }
 
+impl OpeningGuard<'_> {
+    /// The key was already released under the `opening` lock; don't remove it
+    /// again on drop, where it may be a newer thread's.
+    fn disarm(&mut self) {
+        self.key.clear();
+    }
+}
+
 impl Drop for OpeningGuard<'_> {
     fn drop(&mut self) {
         self.engine.opening.lock().unwrap().remove(&self.key);
@@ -390,6 +399,11 @@ pub struct Engine {
     /// Numbers each viewer switch, so the UI drops a `ShowViewer` that a later
     /// switch overtook.
     view_seq: std::sync::atomic::AtomicU64,
+    /// Tab mirrors are written only once `start_tab_mirror` ran (the app's
+    /// startup), so test engines never write one.
+    mirror_on: AtomicBool,
+    /// Each host's tab mirror as last written there; an unchanged one is skipped.
+    mirror_sent: Mutex<HashMap<Host, Vec<u8>>>,
 }
 
 impl Engine {
@@ -420,6 +434,8 @@ impl Engine {
             input_clocks: Default::default(),
             view_seq: Default::default(),
             plugins: std::sync::OnceLock::new(),
+            mirror_on: AtomicBool::new(false),
+            mirror_sent: Default::default(),
         }))
     }
 
@@ -601,6 +617,7 @@ impl Engine {
                 pending: Vec::new(),
             });
         }
+        self.tabs_changed();
         self.select_workspace(&row.id);
         let id = row.id.clone();
         self.spawn("bootstrap", move |me| me.bootstrap_workspace(&id));
@@ -775,20 +792,20 @@ impl Engine {
     /// Sidebar drag: move workspace `id` to insertion slot `to` (0..=len, in
     /// the current order). Pinned and unpinned workspaces each stay in their
     /// own group, so a drop past the boundary lands at the group's edge.
-    pub fn move_workspace(&self, id: &str, to: usize) -> Result<()> {
+    pub fn move_workspace(self: &Arc<Self>, id: &str, to: usize) -> Result<()> {
         self.rearrange_workspace(id, |from, _| if to > from { to - 1 } else { to }, None)
     }
 
     /// Pin a workspace (it joins the bottom of the pinned group at the top of
     /// the sidebar) or unpin it (it becomes the first unpinned workspace).
-    pub fn set_workspace_pinned(&self, id: &str, pinned: bool) -> Result<()> {
+    pub fn set_workspace_pinned(self: &Arc<Self>, id: &str, pinned: bool) -> Result<()> {
         self.rearrange_workspace(id, |_, pinned_count| pinned_count, Some(pinned))
     }
 
     /// Remove `id`, optionally change its pin state, re-insert it at
     /// `slot(from, pinned_count_without_it)` clamped to its group, then persist
     /// every position.
-    fn rearrange_workspace(&self, id: &str, slot: impl FnOnce(usize, usize) -> usize, pinned: Option<bool>) -> Result<()> {
+    fn rearrange_workspace(self: &Arc<Self>, id: &str, slot: impl FnOnce(usize, usize) -> usize, pinned: Option<bool>) -> Result<()> {
         let order = {
             let mut st = self.state();
             let from = st.workspaces.iter().position(|w| w.row.id == id).context("no such workspace")?;
@@ -806,22 +823,26 @@ impl Engine {
             st.workspaces.iter().map(|w| (w.row.id.clone(), w.row.position, w.row.pinned)).collect::<Vec<_>>()
         };
         self.repaint();
-        self.db().reorder_workspaces(&order)
+        self.db().reorder_workspaces(&order)?;
+        self.tabs_changed();
+        Ok(())
     }
 
-    pub fn rename_workspace(&self, id: &str, name: &str) -> Result<()> {
+    pub fn rename_workspace(self: &Arc<Self>, id: &str, name: &str) -> Result<()> {
         let row = {
             let mut st = self.state();
             let w = st.workspaces.iter_mut().find(|w| w.row.id == id).context("no such workspace")?;
             w.row.name = name.to_string();
             w.row.clone()
         };
-        self.db().update_workspace(&row)
+        self.db().update_workspace(&row)?;
+        self.tabs_changed();
+        Ok(())
     }
 
     /// Remove a workspace from the kitchen and end its tmux sessions.
     /// Worktrees stay on disk.
-    pub fn close_workspace(&self, id: &str) -> Result<()> {
+    pub fn close_workspace(self: &Arc<Self>, id: &str) -> Result<()> {
         let ws = self.workspace(id).context("no such workspace")?;
         let host = ws.host();
         let t = Tmux::new(&host);
@@ -837,6 +858,8 @@ impl Engine {
             st.selected = st.workspaces.first().map(|w| w.row.id.clone());
         }
         drop(st);
+        // (its host stays in mirror_sent, so it gets an empty mirror)
+        self.tabs_changed();
         self.repaint();
         Ok(())
     }
@@ -978,6 +1001,7 @@ impl Engine {
                 w.tabs.push(Tab { row: row.clone(), unread: false, agent_state: None });
             }
         }
+        self.tabs_changed();
         if focus {
             self.select_tab(&row.id);
         }
@@ -1317,7 +1341,7 @@ impl Engine {
 
     /// Tab strip drag: move tab `id` to insertion slot `to` (0..=len, in its
     /// workspace's current order), then persist every tab's position.
-    pub fn move_tab(&self, id: &str, to: usize) -> Result<()> {
+    pub fn move_tab(self: &Arc<Self>, id: &str, to: usize) -> Result<()> {
         let order = {
             let mut st = self.state();
             let w = st.workspaces.iter_mut().find(|w| w.tabs.iter().any(|t| t.row.id == id)).context("no such tab")?;
@@ -1330,10 +1354,12 @@ impl Engine {
             w.tabs.iter().map(|t| (t.row.id.clone(), t.row.position)).collect::<Vec<_>>()
         };
         self.repaint();
-        self.db().reorder_tabs(&order)
+        self.db().reorder_tabs(&order)?;
+        self.tabs_changed();
+        Ok(())
     }
 
-    pub fn rename_tab(&self, tab_id: &str, title: &str) -> Result<()> {
+    pub fn rename_tab(self: &Arc<Self>, tab_id: &str, title: &str) -> Result<()> {
         let row = {
             let mut st = self.state();
             let t = st
@@ -1345,12 +1371,14 @@ impl Engine {
             t.row.title = title.to_string();
             t.row.clone()
         };
-        self.db().update_tab(&row)
+        self.db().update_tab(&row)?;
+        self.tabs_changed();
+        Ok(())
     }
 
     /// Close a tab: end its tmux session. The worktree stays on disk (it may
     /// hold unpushed work); remove it with `kitchenctl worktree remove`.
-    pub fn close_tab(&self, tab_id: &str) -> Result<()> {
+    pub fn close_tab(self: &Arc<Self>, tab_id: &str) -> Result<()> {
         let (ws, tab) = self.find_tab(tab_id).context("no such tab")?;
         let _ = Tmux::new(&ws.host()).kill_session(&tab.row.tmux_session);
         self.db().delete_tab(tab_id)?;
@@ -1365,6 +1393,7 @@ impl Engine {
         }
         st.views.remove(tab_id);
         drop(st);
+        self.tabs_changed();
         self.repaint();
         Ok(())
     }
@@ -1372,7 +1401,7 @@ impl Engine {
     /// ⌘⇧T: bring back the workspace's most recently closed tab, in its old
     /// place: a new tmux session in its worktree, the agent resuming its
     /// conversation. Blocking; call from a background thread.
-    pub fn reopen_closed_tab(&self, ws_id: &str) -> Result<()> {
+    pub fn reopen_closed_tab(self: &Arc<Self>, ws_id: &str) -> Result<()> {
         let ws = self.workspace(ws_id).context("no such workspace")?;
         let row = self.take_closed(&ws).context("no closed tab to reopen")?;
         let host = ws.host();
@@ -1406,7 +1435,7 @@ impl Engine {
     }
 
     /// Put a closed tab back where it was in the tab strip and select it.
-    fn restore_tab(&self, row: TabRow) -> Result<()> {
+    fn restore_tab(self: &Arc<Self>, row: TabRow) -> Result<()> {
         self.db().insert_tab(&row)?;
         let mut st = self.state();
         if let Some(w) = st.workspaces.iter_mut().find(|w| w.row.id == row.workspace_id) {
@@ -1414,8 +1443,114 @@ impl Engine {
             w.tabs.insert(at, Tab { row: row.clone(), unread: false, agent_state: None });
         }
         drop(st);
+        self.tabs_changed();
         self.select_tab(&row.id);
         Ok(())
+    }
+
+    // ================================================================ tab mirror
+
+    /// Start writing tab mirrors (app startup): every host's now, then after
+    /// each change. Engines that never call this (tests) never write one.
+    pub fn start_tab_mirror(self: &Arc<Self>) {
+        self.mirror_on.store(true, Ordering::Relaxed);
+        self.tabs_changed();
+    }
+
+    /// The tabs changed: rewrite every host's mirror (`tabs.json` beside the
+    /// kitchen socket there, read by `kitchenctl` while the app is away) that
+    /// now reads differently. Each host is written on its own thread
+    /// (`opening` key `mirror:<host>`), so an unreachable devbox delays only
+    /// its own; a change during a write sets `mirror:<host>:again` and the
+    /// thread writes once more from a fresh snapshot. The thread checks
+    /// `:again` and releases its key under one lock, so no change slips in
+    /// between and is lost. Cheap on the caller's thread.
+    pub fn tabs_changed(self: &Arc<Self>) {
+        if !self.mirror_on.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut hosts = vec![Host::Local];
+        for host in self.state().workspaces.iter().map(|w| w.host()) {
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        for host in self.mirror_sent.lock().unwrap().keys() {
+            if !hosts.contains(host) {
+                hosts.push(host.clone());
+            }
+        }
+        for host in hosts {
+            let key = format!("mirror:{}", host.label());
+            let again = format!("{key}:again");
+            {
+                let mut opening = self.opening.lock().unwrap();
+                if !opening.insert(key.clone()) {
+                    opening.insert(again);
+                    continue;
+                }
+            }
+            let me = self.clone();
+            std::thread::Builder::new()
+                .name("tab mirror".into())
+                .spawn(move || {
+                    // Releases the key if mirror_host panics.
+                    let mut guard = OpeningGuard { engine: &me, key: key.clone() };
+                    loop {
+                        me.mirror_host(&host);
+                        let mut opening = me.opening.lock().unwrap();
+                        if opening.remove(&again) {
+                            continue;
+                        }
+                        opening.remove(&key);
+                        guard.disarm();
+                        break;
+                    }
+                })
+                .expect("spawn thread");
+        }
+    }
+
+    /// The relay to `host` (re)connected: write its mirror even if unchanged,
+    /// since the box may have lost it or missed a failed write.
+    pub fn resend_tabs(self: &Arc<Self>, host: &Host) {
+        self.mirror_sent.lock().unwrap().remove(host);
+        self.tabs_changed();
+    }
+
+    /// Write `host`'s mirror if it differs from the last one written there.
+    fn mirror_host(&self, host: &Host) {
+        let bytes = match serde_json::to_vec(&self.tabs_mirror(host)) {
+            Ok(b) => b,
+            Err(e) => return log::warn!("{}: tab mirror: {e}", host.label()),
+        };
+        if self.mirror_sent.lock().unwrap().get(host) == Some(&bytes) {
+            return;
+        }
+        match write_tabs_mirror(host, &bytes) {
+            Ok(()) => {
+                self.mirror_sent.lock().unwrap().insert(host.clone(), bytes);
+            }
+            Err(e) => log::warn!("{}: tab mirror: {e:#}", host.label()),
+        }
+    }
+
+    /// `host`'s mirror as it should read now: its workspaces as
+    /// [`Self::workspace_info`] lists them (keeping their sidebar `index`),
+    /// with `selected`, `unread` and `agent_state` blanked, since the mirror is
+    /// only rewritten on structural changes.
+    fn tabs_mirror(&self, host: &Host) -> Vec<WorkspaceInfo> {
+        let mut all = self.workspace_info();
+        all.retain(|w| Host::parse(&w.host) == *host);
+        for w in &mut all {
+            w.selected = false;
+            for t in &mut w.tabs {
+                t.selected = false;
+                t.unread = false;
+                t.agent_state = None;
+            }
+        }
+        all
     }
 
     /// (host, tmux session) for a tab.
@@ -1837,6 +1972,20 @@ fn unique_path(host: &Host, path: &str) -> String {
 /// Local tabs point kitchenctl at this app's socket explicitly (it differs
 /// from the default when the app runs with `KITCHEN_STATE_DIR`). Devbox tabs
 /// use the relay's default socket there.
+/// Write `bytes` as `host`'s tab mirror in one round trip: `umask 077`,
+/// `mkdir -p`, then `cat` to a temporary file and `mv` it over `tabs.json`, so
+/// a reader never sees half a file. The mac's goes beside this app's socket
+/// (a test kitchen's beside its own); a devbox's beside its relay's socket.
+fn write_tabs_mirror(host: &Host, bytes: &[u8]) -> Result<()> {
+    let path = match host {
+        Host::Local => shell_quote(&kitchen_proto::tabs_mirror_path(&kitchen_proto::default_socket_path()).display().to_string()),
+        Host::Ssh(_) => "\"$HOME/.kitchen/tabs.json\"".to_string(),
+    };
+    let script = format!(r#"umask 077; f={path}; mkdir -p "$(dirname "$f")" && cat > "$f.tmp" && mv -f "$f.tmp" "$f""#);
+    host.run_with_stdin(&["sh", "-c", &script], None, Some(bytes))?.into_result("write tab mirror")?;
+    Ok(())
+}
+
 fn local_socket_env(host: &Host) -> Option<(String, String)> {
     host.is_local()
         .then(|| (kitchen_proto::ENV_SOCKET.to_string(), kitchen_proto::default_socket_path().display().to_string()))
@@ -2339,5 +2488,41 @@ mod tests {
         assert_eq!(e.resolve_tab(None, None, &caller).unwrap(), "b", "the caller's tab");
         assert_eq!(e.resolve_workspace(Some("1"), &none).unwrap(), "w");
         assert_eq!(e.resolve_tab(Some("zzz"), None, &none).unwrap_err().to_string(), "no tab matches \"zzz\" in workspace w");
+    }
+
+    /// A host's mirror lists its own workspaces only, with their sidebar
+    /// index, and nothing that goes stale between structural changes.
+    #[test]
+    fn tab_mirror_lists_only_the_hosts_tabs() {
+        let (_ctx, e) = crate::test_util::engine("box", "/wt", &["a", "b"]);
+        let mirror = e.tabs_mirror(&Host::Ssh("box".into()));
+        assert_eq!(mirror.len(), 1);
+        assert_eq!(mirror[0].index, 1);
+        let tabs: Vec<_> = mirror[0].tabs.iter().map(|t| (t.id.as_str(), t.index)).collect();
+        assert_eq!(tabs, [("a", 1), ("b", 2)]);
+        assert!(e.tabs_mirror(&Host::Local).is_empty());
+        assert!(e.tabs_mirror(&Host::Ssh("other".into())).is_empty());
+    }
+
+    #[test]
+    fn tab_mirror_blanks_volatile_fields() {
+        let (_ctx, e) = crate::test_util::engine("box", "/wt", &["a", "b"]);
+        e.select_tab("b");
+        e.report_agent_state("b", AgentState::Working).unwrap();
+        let live = e.workspace_info();
+        assert!(live[0].selected && live[0].tabs[1].selected && live[0].tabs[1].agent_state.is_some(), "{live:?}");
+        let mirror = e.tabs_mirror(&Host::Ssh("box".into()));
+        assert!(!mirror[0].selected);
+        assert!(mirror[0].tabs.iter().all(|t| !t.selected && !t.unread && t.agent_state.is_none()), "{mirror:?}");
+    }
+
+    /// Only the app's startup turns mirroring on: a test engine's changes
+    /// never write a mirror (to this mac, or over ssh to a made-up host).
+    #[test]
+    fn test_engines_never_write_mirrors() {
+        let (_ctx, e) = crate::test_util::engine("box", "/wt", &["a"]);
+        e.rename_tab("a", "renamed").unwrap();
+        assert!(!e.opening.lock().unwrap().iter().any(|k| k.starts_with("mirror:")));
+        assert!(e.mirror_sent.lock().unwrap().is_empty());
     }
 }

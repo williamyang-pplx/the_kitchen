@@ -3,6 +3,7 @@
 mod cli;
 mod client;
 mod hook;
+mod offline;
 mod relay;
 mod render;
 
@@ -10,7 +11,7 @@ use std::io::BufReader;
 use std::process::ExitCode;
 
 use clap::Parser;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use cli::{Call, Cli};
 use client::CallError;
@@ -76,15 +77,8 @@ fn main() -> ExitCode {
         Call::Skip => ExitCode::SUCCESS,
         Call::Api { method, params } => {
             let socket = cli.socket.clone().unwrap_or_else(kitchen_proto::default_socket_path);
-            match client::call(&socket, &method, params) {
-                Ok(v) => {
-                    if cli.json {
-                        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-                    } else {
-                        print!("{}", render::render(&method, &v));
-                    }
-                    ExitCode::SUCCESS
-                }
+            match client::call(&socket, &method, params.clone()) {
+                Ok(v) => print_result(&cli, &method, &v),
                 Err(CallError::Api(msg)) => {
                     if cli.json {
                         println!("{}", json!({"ok": false, "error": msg}));
@@ -92,12 +86,40 @@ fn main() -> ExitCode {
                     eprintln!("kitchenctl: {msg}");
                     ExitCode::from(EXIT_API)
                 }
-                Err(CallError::Connect(e)) => {
+                // The request went out and may have run: never retried offline.
+                Err(CallError::Lost(e)) => {
                     eprintln!("kitchenctl: {e:#}");
                     ExitCode::from(EXIT_UNREACHABLE)
+                }
+                Err(CallError::Unreachable(e)) => {
+                    let mirror = kitchen_proto::tabs_mirror_path(&socket);
+                    match offline::serve(&method, &params, &kitchen_proto::Caller::from_env(), &mirror, &mut offline::run_tmux) {
+                        None => {
+                            eprintln!("kitchenctl: {e:#}");
+                            ExitCode::from(EXIT_UNREACHABLE)
+                        }
+                        Some(Ok(v)) => {
+                            eprintln!("kitchenctl: the kitchen app isn't reachable; ran this on this host's tmux");
+                            print_result(&cli, &method, &v)
+                        }
+                        Some(Err(msg)) => {
+                            eprintln!("kitchenctl: {e:#}");
+                            eprintln!("kitchenctl: offline mode: {msg}");
+                            ExitCode::from(EXIT_UNREACHABLE)
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+/// Print a successful result as JSON or as text; exit 0.
+fn print_result(cli: &Cli, method: &str, v: &Value) -> ExitCode {
+    if cli.json {
+        println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    } else {
+        print!("{}", render::render(method, v));
+    }
+    ExitCode::SUCCESS
+}

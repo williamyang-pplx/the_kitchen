@@ -135,3 +135,12 @@ for the file's ty project on the file's host) and fall back to text search.
   2 usage error, 3 the kitchen is not reachable.
 - `kitchenctl rpc <method> '<json>'` calls any API method directly.
 - `kitchenctl <command> --help` documents every flag, with examples.
+
+## When the kitchen app is not reachable
+
+The app can be quit, or its mac asleep; your tab keeps running either way.
+`tab list`, `tab send`, `tab send-key` and `tab read-screen` still work for
+tabs on this host: kitchenctl drives this host's tmux itself and says so on
+stderr. No tab is selected then, so pass `--tab` unless you mean your own.
+Every other command exits 3; retry it later. Right after the mac falls asleep,
+calls can wait up to 30 s before offline mode takes over.

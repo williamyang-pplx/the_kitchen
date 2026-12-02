@@ -7,25 +7,51 @@
 //! stdout, and routes response frames from stdin back to the right client.
 //! When stdin closes (the app went away or ssh dropped) the relay removes its
 //! socket and exits.
+//!
+//! A mac that sleeps leaves ssh half-open, so stdin may not close for a long
+//! time. The relay therefore pings the app every [`PING_EVERY`]; without an
+//! answer for [`DEAD_AFTER`] it fails waiting clients, removes its socket and
+//! exits, so `kitchenctl` falls back to offline mode. The app starts a new
+//! relay when it is back.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
-use kitchen_proto::RelayFrame;
+use kitchen_proto::{Caller, RelayFrame, Request};
 
 /// rid 0 carries the hello line; requests start at 1.
 pub const HELLO_RID: u64 = 0;
 
+/// How often the relay asks the app `system.ping`.
+const PING_EVERY: Duration = Duration::from_secs(10);
+/// How long an unanswered ping may wait before the app counts as gone.
+const DEAD_AFTER: Duration = Duration::from_secs(20);
+/// How long clients get to read their error line before the process exits.
+const DRAIN: Duration = Duration::from_millis(200);
+
+/// The stop reason for a plain EOF on stdin, which isn't worth a log line.
+const EOF: &str = "eof";
+
 type Pending = Arc<Mutex<HashMap<u64, Sender<String>>>>;
 
-/// Run the relay until `input` reaches EOF.
+/// Run the relay until `input` reaches EOF or the app stops answering.
 pub fn run<R, W>(socket: &Path, input: R, output: W) -> Result<()>
+where
+    R: BufRead + Send + 'static,
+    W: Write + Send + 'static,
+{
+    run_with(socket, input, output, PING_EVERY, DEAD_AFTER)
+}
+
+/// [`run`] with the heartbeat's timings passed in (tests use short ones).
+fn run_with<R, W>(socket: &Path, input: R, output: W, ping_every: Duration, dead_after: Duration) -> Result<()>
 where
     R: BufRead + Send + 'static,
     W: Write + Send + 'static,
@@ -56,18 +82,69 @@ where
         });
     }
 
-    for line in input.lines() {
-        let Ok(line) = line else { break };
-        let Ok(frame) = serde_json::from_str::<RelayFrame>(&line) else { continue };
-        if let Some(tx) = pending.lock().unwrap().remove(&frame.rid) {
-            let _ = tx.send(frame.line);
-        }
+    let (done_tx, done_rx) = channel::<String>();
+    {
+        let (pending, done) = (pending.clone(), done_tx.clone());
+        std::thread::spawn(move || {
+            for line in input.lines() {
+                let Ok(line) = line else { break };
+                let Ok(frame) = serde_json::from_str::<RelayFrame>(&line) else { continue };
+                if let Some(tx) = pending.lock().unwrap().remove(&frame.rid) {
+                    let _ = tx.send(frame.line);
+                }
+            }
+            let _ = done.send(EOF.to_string());
+        });
     }
-    // Wake clients still waiting: their answers will never come.
-    pending.lock().unwrap().clear();
+    {
+        let (out, pending, next) = (out.clone(), pending.clone(), next.clone());
+        std::thread::spawn(move || heartbeat(&out, &pending, &next, ping_every, dead_after, done_tx));
+    }
+    let reason = done_rx.recv().unwrap_or_else(|_| EOF.to_string());
     // Only remove the socket if it is still ours (a newer relay may own it now).
     remove_if_ours(socket, &our_ino);
+    // Wake clients still waiting: their answers will never come. Give them a
+    // moment to read the error line before the process exits.
+    let waiting = {
+        let mut pending = pending.lock().unwrap();
+        let n = pending.len();
+        pending.clear();
+        n
+    };
+    if waiting > 0 {
+        std::thread::sleep(DRAIN);
+    }
+    if reason != EOF {
+        eprintln!("kitchenctl __relay: {reason}");
+    }
     Ok(())
+}
+
+/// Ping the app every `every`; tell `done` when one goes unanswered for
+/// `dead_after` or the tunnel can't be written.
+fn heartbeat<W: Write>(out: &Arc<Mutex<W>>, pending: &Pending, next: &AtomicU64, every: Duration, dead_after: Duration, done: Sender<String>) {
+    loop {
+        std::thread::sleep(every);
+        let rid = next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = channel();
+        pending.lock().unwrap().insert(rid, tx);
+        let ping = Request { id: rid, method: "system.ping".into(), params: serde_json::json!({}), caller: Caller::default() };
+        let Ok(line) = serde_json::to_string(&ping) else { return };
+        if write_frame(out, &RelayFrame { rid, line }).is_err() {
+            let _ = done.send("relay lost its connection to the kitchen app".into());
+            return;
+        }
+        match rx.recv_timeout(dead_after) {
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                pending.lock().unwrap().remove(&rid);
+                let _ = done.send(format!("no answer from the kitchen app for {}s", dead_after.as_secs()));
+                return;
+            }
+            // The relay is shutting down already.
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 fn serve_client<W: Write>(stream: UnixStream, out: &Arc<Mutex<W>>, pending: &Pending, next: &AtomicU64) {
@@ -178,6 +255,76 @@ mod tests {
             c.join().unwrap();
         }
         drop(relay); // the relay thread lives until the fake app's pipe closes
+    }
+
+    /// A fake app on the relay's stdio, with the relay's timings at 50 ms /
+    /// 150 ms: answers every frame when `answer` is set. The relay's stdin
+    /// stays open for the life of the test.
+    fn fake_app(sock: &Path, answer: bool) -> (std::thread::JoinHandle<Result<()>>, Arc<Mutex<std::io::PipeWriter>>) {
+        let (app_reads, relay_writes) = std::io::pipe().unwrap();
+        let (relay_reads, app_writes) = std::io::pipe().unwrap();
+        let sock = sock.to_path_buf();
+        let relay = std::thread::spawn(move || {
+            run_with(&sock, BufReader::new(relay_reads), relay_writes, Duration::from_millis(50), Duration::from_millis(150))
+        });
+        let app_writes = Arc::new(Mutex::new(app_writes));
+        let writer = app_writes.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(app_reads).lines() {
+                let frame: RelayFrame = serde_json::from_str(&line.unwrap()).unwrap();
+                if frame.rid == HELLO_RID || !answer {
+                    continue;
+                }
+                let req: Request = serde_json::from_str(&frame.line).unwrap();
+                let resp = Response::ok(req.id, serde_json::json!({"pong": true}));
+                let out = RelayFrame { rid: frame.rid, line: serde_json::to_string(&resp).unwrap() };
+                let _ = writeln!(writer.lock().unwrap(), "{}", serde_json::to_string(&out).unwrap());
+            }
+        });
+        (relay, app_writes)
+    }
+
+    fn wait_for(cond: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if cond() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out");
+    }
+
+    #[test]
+    fn answered_pings_keep_the_relay_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("k.sock");
+        let (relay, _app_writes) = fake_app(&sock, true);
+        wait_for(|| sock.exists());
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(sock.exists(), "the relay gave up on an app that answers");
+        assert!(!relay.is_finished());
+        // (the relay thread lives on until the test process exits)
+    }
+
+    #[test]
+    fn unanswered_ping_removes_the_socket_and_fails_waiters() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("k.sock");
+        let started = std::time::Instant::now();
+        let (relay, _app_writes) = fake_app(&sock, false);
+        wait_for(|| sock.exists());
+        // A client whose request the silent app never answers.
+        let s = UnixStream::connect(&sock).unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let req = Request { id: 7, method: "tab.list".into(), params: serde_json::json!({}), caller: Default::default() };
+        writeln!(&s, "{}", serde_json::to_string(&req).unwrap()).unwrap();
+        relay.join().unwrap().unwrap();
+        assert!(started.elapsed() < Duration::from_millis(800), "{:?}", started.elapsed());
+        assert!(!sock.exists());
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        let resp: Response = serde_json::from_str(&line).unwrap();
+        assert!(!resp.ok, "{line}");
     }
 
     #[test]
