@@ -523,65 +523,16 @@ impl Engine {
     }
 
     /// Resolve a workspace handle: id, `workspace:N`, `N` (1-based), or name.
-    /// `None` means the caller's workspace, then the selected one.
+    /// `None` means the caller's workspace, then the selected one. (Builds
+    /// `workspace_info()` per call, small next to the API call it serves.)
     pub fn resolve_workspace(&self, handle: Option<&str>, caller: &Caller) -> Result<String> {
-        let st = self.state();
-        let handle = handle.map(str::trim).filter(|h| !h.is_empty());
-        let Some(h) = handle else {
-            if let Some(id) = &caller.workspace_id {
-                if st.workspaces.iter().any(|w| &w.row.id == id) {
-                    return Ok(id.clone());
-                }
-            }
-            return st.selected.clone().ok_or_else(|| anyhow!("no workspaces yet; create one with `kitchenctl workspace new`"));
-        };
-        let idx = h.strip_prefix("workspace:").unwrap_or(h);
-        if let Ok(n) = idx.parse::<usize>() {
-            if n >= 1 && n <= st.workspaces.len() {
-                return Ok(st.workspaces[n - 1].row.id.clone());
-            }
-        }
-        st.workspaces
-            .iter()
-            .find(|w| w.row.id == h || w.row.name == h)
-            .map(|w| w.row.id.clone())
-            .ok_or_else(|| anyhow!("no workspace matches {h:?}"))
+        kitchen_proto::resolve::workspace(&self.workspace_info(), handle, caller).map(|w| w.id.clone()).map_err(|e| anyhow!(e))
     }
 
     /// Resolve a tab handle: id, `tab:N`, `N` (1-based within the workspace),
     /// or title. `None` means the caller's tab, then the workspace's selected tab.
     pub fn resolve_tab(&self, handle: Option<&str>, workspace: Option<&str>, caller: &Caller) -> Result<String> {
-        let handle = handle.map(str::trim).filter(|h| !h.is_empty());
-        if handle.is_none() && workspace.is_none() {
-            if let Some(id) = &caller.tab_id {
-                if self.find_tab(id).is_some() {
-                    return Ok(id.clone());
-                }
-            }
-        }
-        if let Some(h) = handle {
-            if self.find_tab(h).is_some() {
-                return Ok(h.to_string());
-            }
-        }
-        let ws_id = self.resolve_workspace(workspace, caller)?;
-        let ws = self.workspace(&ws_id).context("workspace vanished")?;
-        match handle {
-            None => ws.selected().map(|t| t.row.id.clone()).ok_or_else(|| anyhow!("workspace {} has no tabs", ws.row.name)),
-            Some(h) => {
-                let idx = h.strip_prefix("tab:").unwrap_or(h);
-                if let Ok(n) = idx.parse::<usize>() {
-                    if n >= 1 && n <= ws.tabs.len() {
-                        return Ok(ws.tabs[n - 1].row.id.clone());
-                    }
-                }
-                ws.tabs
-                    .iter()
-                    .find(|t| t.row.title == h || t.row.tmux_session == h)
-                    .map(|t| t.row.id.clone())
-                    .ok_or_else(|| anyhow!("no tab matches {h:?} in workspace {}", ws.row.name))
-            }
-        }
+        kitchen_proto::resolve::tab(&self.workspace_info(), handle, workspace, caller).map(|(_, t)| t.id.clone()).map_err(|e| anyhow!(e))
     }
 
     pub fn workspace_info(&self) -> Vec<WorkspaceInfo> {
@@ -2373,5 +2324,20 @@ mod tests {
         let rows = e.db().workspaces().unwrap();
         assert_eq!(rows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b", "d"]);
         assert_eq!(rows.iter().map(|w| w.pinned).collect::<Vec<_>>(), [true, false, false, false]);
+    }
+
+    /// Handles resolve through the shared resolver as they did before it.
+    #[test]
+    fn resolve_tab_unchanged_through_shared_resolver() {
+        let (_ctx, e) = crate::test_util::engine("box", "/wt", &["a", "b"]);
+        let none = Caller::default();
+        assert_eq!(e.resolve_tab(Some("b"), None, &none).unwrap(), "b", "id");
+        assert_eq!(e.resolve_tab(Some("tab:2"), None, &none).unwrap(), "b", "index");
+        assert_eq!(e.resolve_tab(Some("a"), Some("w"), &none).unwrap(), "a", "title");
+        assert_eq!(e.resolve_tab(None, None, &none).unwrap(), "a", "the selected (first) tab");
+        let caller = Caller { workspace_id: Some("w".into()), tab_id: Some("b".into()) };
+        assert_eq!(e.resolve_tab(None, None, &caller).unwrap(), "b", "the caller's tab");
+        assert_eq!(e.resolve_workspace(Some("1"), &none).unwrap(), "w");
+        assert_eq!(e.resolve_tab(Some("zzz"), None, &none).unwrap_err().to_string(), "no tab matches \"zzz\" in workspace w");
     }
 }

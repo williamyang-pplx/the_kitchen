@@ -5,22 +5,12 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
+use kitchen_proto::tmux::{TmuxCall, capture_call, send_keys_call, send_text_calls};
 
 use crate::host::Host;
 use crate::util::{shell_join, shell_quote};
 
-pub const SESSION_PREFIX: &str = "kt_";
-
-/// The kitchen runs its own tmux server (`tmux -L kitchen`) on every host,
-/// isolated from any personal tmux server and its state.
-pub const SOCKET_NAME: &str = "kitchen";
-
-/// `tmux -L kitchen` as argv, for building commands.
-pub const TMUX: [&str; 3] = ["tmux", "-L", SOCKET_NAME];
-
-pub fn session_name(workspace_id: &str, tab_id: &str) -> String {
-    format!("{SESSION_PREFIX}{workspace_id}_{tab_id}")
-}
+pub use kitchen_proto::tmux::{SESSION_PREFIX, SOCKET_NAME, TMUX, session_name};
 
 pub struct Tmux<'a> {
     pub host: &'a Host,
@@ -98,47 +88,33 @@ impl<'a> Tmux<'a> {
         Ok(())
     }
 
+    /// Run one shared tmux call on the host (one round trip).
+    fn run_call(&self, call: &TmuxCall) -> Result<String> {
+        if let Some(pause) = call.pause_before {
+            std::thread::sleep(pause);
+        }
+        let mut argv = TMUX.to_vec();
+        argv.extend(call.args.iter().map(String::as_str));
+        let out = self.host.run_with_stdin(&argv, None, call.stdin.as_deref().map(str::as_bytes))?;
+        out.into_result(&format!("[{}] {}", self.host.label(), shell_join(&argv)))
+    }
+
     /// Type literal text into the session; `enter` presses Return afterwards.
     pub fn send_text(&self, name: &str, text: &str, enter: bool) -> Result<()> {
-        // Multi-line text goes through a paste buffer so the receiving program
-        // (e.g. Claude Code) sees one bracketed paste, not N submitted lines.
-        if text.contains('\n') {
-            let buf = format!("kt-{}", crate::util::new_id());
-            let script = format!(
-                "tmux -L {SOCKET_NAME} load-buffer -b {b} - && tmux -L {SOCKET_NAME} paste-buffer -p -d -b {b} -t {t}",
-                b = buf,
-                t = crate::util::shell_quote(name)
-            );
-            self.host.run_with_stdin(&["sh", "-c", &script], None, Some(text.as_bytes()))?.into_result("tmux paste")?;
-        } else if !text.is_empty() {
-            self.tmux(&["send-keys", "-t", name, "-l", text])?;
-        }
-        if enter {
-            // Give TUIs a beat to finish consuming the paste before Return.
-            if text.contains('\n') {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-            }
-            self.tmux(&["send-keys", "-t", name, "Enter"])?;
+        for call in send_text_calls(name, text, enter) {
+            self.run_call(&call)?;
         }
         Ok(())
     }
 
     /// Send tmux key names (`Enter`, `C-c`, `Escape`, `Up`, ...).
     pub fn send_keys(&self, name: &str, keys: &[&str]) -> Result<()> {
-        let mut args = vec!["send-keys", "-t", name];
-        args.extend_from_slice(keys);
-        self.tmux(&args).map(|_| ())
+        self.run_call(&send_keys_call(name, keys)).map(|_| ())
     }
 
     /// Visible screen (and optionally `scrollback` lines of history) as text.
     pub fn capture(&self, name: &str, scrollback: Option<u32>) -> Result<String> {
-        let start = scrollback.map(|n| format!("-{n}"));
-        let mut args = vec!["capture-pane", "-p", "-J", "-t", name];
-        if let Some(s) = &start {
-            args.push("-S");
-            args.push(s);
-        }
-        self.tmux(&args)
+        self.run_call(&capture_call(name, scrollback))
     }
 
     /// The host's clock and every kitchen session's last output, in Unix
@@ -248,5 +224,22 @@ mod tests {
         shows("typed-42").unwrap();
         assert!(!t.ensure_session(&name, "/nonexistent-kitchen-dir", &env, None).unwrap(), "gone worktree");
         t.kill_session(&name).unwrap();
+
+        // Multi-line text arrives as one paste: both lines, the last one once.
+        let pasted = session_name("test", &crate::util::new_id());
+        t.new_session_with_setup(&pasted, "/tmp", &[], Some("cat"), None).unwrap();
+        t.send_text(&pasted, "first-line\nsecond-line", false).unwrap();
+        let mut screen = String::new();
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            screen = t.capture(&pasted, None).unwrap();
+            if screen.contains("second-line") {
+                break;
+            }
+        }
+        t.kill_session(&pasted).unwrap();
+        // (cat's own copy of the first line may land after the echo of the second)
+        assert!(screen.contains("first-line"), "{screen}");
+        assert_eq!(screen.matches("second-line").count(), 1, "{screen}");
     }
 }

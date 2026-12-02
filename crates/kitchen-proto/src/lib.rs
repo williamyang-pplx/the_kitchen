@@ -11,6 +11,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod resolve;
+pub mod tmux;
+
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Environment variables injected into every kitchen terminal.
