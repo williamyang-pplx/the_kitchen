@@ -42,6 +42,7 @@ impl Press {
     pub fn of_key(key: Key, m: Modifiers) -> Option<Press> {
         let mods = Mods::of(m);
         if mods.any_held() {
+            let key = if mods.shift { unshifted(key) } else { key };
             Some(Press::Key { key, mods })
         } else if non_text(key) {
             // ⇧↓ is ↓, ⇧⏎ is ⏎.
@@ -77,6 +78,20 @@ fn key_glyph(key: Key) -> &'static str {
         Key::PageDown => "PgDn",
         Key::Minus => "-",
         k => k.symbol_or_name(),
+    }
+}
+
+/// The key a shifted symbol is on (US layout): with ⌘ held, macOS reports
+/// ⌘⇧; as `:`, so `cmd+shift+semicolon` would never match.
+fn unshifted(key: Key) -> Key {
+    match key {
+        Key::Colon => Key::Semicolon,
+        Key::Questionmark => Key::Slash,
+        Key::Pipe => Key::Backslash,
+        Key::OpenCurlyBracket => Key::OpenBracket,
+        Key::CloseCurlyBracket => Key::CloseBracket,
+        Key::Plus => Key::Equals,
+        k => k,
     }
 }
 
@@ -470,6 +485,10 @@ mod tests {
         assert_eq!(frame_presses(vec![Event::ModifiersChanged(Modifiers::CTRL), ev(Key::D, Modifiers::CTRL)]), vec![key(Key::D, CTRL)]);
         assert_eq!(frame_presses(vec![ev(Key::ArrowDown, Modifiers::SHIFT)]), vec![key(Key::ArrowDown, Mods::default())]);
         assert_eq!(frame_presses(vec![ev(Key::Y, Modifiers::ALT), Event::Text("¥".into())]), vec![key(Key::Y, Mods { alt: true, ..Mods::default() })], "the composed ¥ is not typed");
+        // ⌘⇧; arrives as ⌘⇧: (macOS keeps Shift in the key); it is the chord on ;.
+        let cmd_shift = Mods { cmd: true, shift: true, ..Mods::default() };
+        assert_eq!(frame_presses(vec![ev(Key::Colon, Modifiers::COMMAND | Modifiers::SHIFT)]), vec![key(Key::Semicolon, cmd_shift)]);
+        assert_eq!(Binding::parse("cmd+shift+semicolon", &[]).unwrap().0, vec![key(Key::Semicolon, cmd_shift)]);
     }
 
     #[test]

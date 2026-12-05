@@ -23,7 +23,7 @@ pub enum PanelCmd {
     FilePicker,
     /// Re-read files / refresh remote state.
     Reload,
-    /// ⌘⇧H / ⌘⇧G while the viewer is focused: its file list / its code.
+    /// ⌘⇧H / ⌘⇧L while the viewer is focused: its file list / its code.
     FocusList,
     FocusCode,
     /// ⌘B: show / hide the viewer's file list.

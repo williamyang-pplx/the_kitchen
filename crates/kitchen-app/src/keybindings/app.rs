@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(press(Key::R, cs), app(Action::RenameWorkspace));
         assert_eq!(press(Key::H, cmd), app(Action::PrevTab));
         assert_eq!(press(Key::H, cs), app(Action::FocusFileList));
-        assert_eq!(press(Key::G, cs), app(Action::FocusCode));
+        assert_eq!(press(Key::L, cs), app(Action::FocusCode));
         assert_eq!(press(Key::J, cs), app(Action::NextFile));
         assert_eq!(press(Key::K, cs), app(Action::PrevFile));
         assert_eq!(press(Key::A, cs), app(Action::Ask));
