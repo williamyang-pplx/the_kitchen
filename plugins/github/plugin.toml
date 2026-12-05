@@ -1,7 +1,7 @@
 name = "github"
 version = "0.1.0"
-description = "Review a GitHub PR in the current tab: paste its link into ⌘⇧P to see its diff and review comments; ⌘M posts to the PR; ⌘⇧S switches between the tab's PRs (a check on approved ones); the viewer's file list shows the PR's reviewers (a team's members on hover) and the checks blocking its merge, and a row that shows the PR's description; ⌘⇧O opens it in Chrome"
-api = 12
+description = "Review a GitHub PR in the current tab: paste its link into ⌘⇧P to see its diff and review comments; ⌘M posts to the PR; ⌘⇧S switches between the tab's PRs (a check on approved ones); the viewer's file list shows the PR's reviewers (a team's members on hover), the checks blocking its merge, its labels, and a row that shows the PR's description; ⌘⇧G adds or removes a label; ⌘⇧O opens it in Chrome"
+api = 17
 
 [config]
 # Where gh lives when the kitchen was started from Finder (minimal PATH).
@@ -10,3 +10,5 @@ path = "/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
 # approved it, for the check on approved PRs in ⌘⇧S. A PR without it falls
 # back to GitHub's review decision; "" stops asking for it.
 owners_status = "[Blocking] Ownership Requirements"
+# Labels the ⌘⇧G picker lists right after the PR's own, before the rest A–Z.
+favorite_labels = ["run-ci"]

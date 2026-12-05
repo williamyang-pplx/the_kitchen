@@ -95,8 +95,8 @@ pub struct KitchenApp {
     quit_requested: bool,
     /// Test hook: take a screenshot after a delay, then exit.
     auto_shot: Option<(Instant, String)>,
-    /// ⌘⇧P command palette.
-    palette: Option<(Vec<PaletteItem>, crate::viewer::picker::Picker)>,
+    /// ⌘⇧P command palette, or a plugin's picker in its place.
+    palette: Option<(Palette, crate::viewer::picker::Picker)>,
     /// The ⌘/ shortcut list is showing.
     shortcuts: bool,
     /// Workspaces whose dashboard (⌘D) replaces the terminal area.
@@ -113,6 +113,14 @@ enum PaletteItem {
     Command(String),
     ReloadPlugins,
     Diagnostics,
+}
+
+/// What the palette is showing.
+enum Palette {
+    /// ⌘⇧P: plugin commands and built-ins.
+    Commands(Vec<PaletteItem>),
+    /// `kitchen.pick`: the answer goes back to the plugin.
+    Pick(crate::plugins::PluginPick),
 }
 
 impl KitchenApp {
@@ -274,6 +282,7 @@ impl KitchenApp {
                         p.command(PanelCmd::Reload);
                     }
                 }
+                UiCommand::Pick { pick, spec } => self.open_pick(pick, spec),
                 UiCommand::Screenshot { path, reply } => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
                     self.screenshots.push((path, reply));
@@ -711,9 +720,34 @@ impl KitchenApp {
         }
     }
 
+    /// Close the palette; a plugin's picker gets `choice` (None: cancelled).
+    /// A choice its plugin can no longer take (reloaded meanwhile) is a toast.
+    fn close_palette(&mut self, choice: Option<usize>) {
+        let Some((Palette::Pick(p), _)) = self.palette.take() else { return };
+        let delivered = self.engine.plugins().is_some_and(|h| h.picked(&p, choice));
+        if !delivered && choice.is_some() {
+            self.engine.toast_err(format!("{} was reloaded; pick again", p.plugin));
+        }
+    }
+
+    /// Show plugin picker `pick` in the palette's place, cancelling whatever
+    /// was there.
+    fn open_pick(&mut self, pick: crate::plugins::PluginPick, spec: crate::plugins::PickSpec) {
+        self.close_palette(None);
+        let leads = if spec.items.iter().any(|it| it.checked || it.color.is_some()) {
+            spec.items.iter().map(|it| crate::viewer::picker::Lead { checked: it.checked, color: it.color.as_deref().and_then(crate::viewer::highlight::group_color) }).collect()
+        } else {
+            Vec::new()
+        };
+        let mut picker = crate::viewer::picker::Picker::new(spec.title, spec.items.into_iter().map(|it| (it.label, it.detail)).collect());
+        picker.choose = "choose";
+        picker.leads = leads;
+        self.palette = Some((Palette::Pick(pick), picker));
+    }
+
     fn open_palette(&mut self) {
         if self.palette.is_some() {
-            self.palette = None;
+            self.close_palette(None);
             return;
         }
         let mut items: Vec<(PaletteItem, (String, String))> = Vec::new();
@@ -733,14 +767,15 @@ impl KitchenApp {
         let (kinds, labels): (Vec<PaletteItem>, Vec<(String, String)>) = items.into_iter().unzip();
         let mut picker = crate::viewer::picker::Picker::new("Commands", labels);
         picker.hint = "Run a command, or paste a PR link".into();
-        self.palette = Some((kinds, picker));
+        self.palette = Some((Palette::Commands(kinds), picker));
     }
 
     fn palette_ui(&mut self, ctx: &egui::Context) {
-        let Some((_, picker)) = &mut self.palette else { return };
+        let Some((kind, picker)) = &mut self.palette else { return };
         // Enter on a link (`owner/repo#12`, a URL): the plugins' `open`
         // handlers get it with the selected tab's command ctx.
-        let link = Some(picker.query.trim().to_string()).filter(|q| crate::ui::dialogs::is_link(q));
+        let commands = matches!(kind, Palette::Commands(_));
+        let link = Some(picker.query.trim().to_string()).filter(|q| commands && crate::ui::dialogs::is_link(q));
         let km = keybindings::current();
         let choose = ctx.input(|i| keybindings::presses(i).iter().any(|p| km.lookup(KeyFocus::Palette, p) == Some(&Cmd::Menu(MenuCmd::Choose))));
         if let Some(link) = link.filter(|_| choose) {
@@ -760,9 +795,15 @@ impl KitchenApp {
         });
         match result {
             crate::viewer::picker::PickerResult::Open => {}
-            crate::viewer::picker::PickerResult::Cancelled => self.palette = None,
+            crate::viewer::picker::PickerResult::Cancelled => self.close_palette(None),
             crate::viewer::picker::PickerResult::Chosen(i) => {
-                let item = self.palette.take().and_then(|(kinds, _)| kinds.get(i).cloned());
+                if matches!(self.palette, Some((Palette::Pick(_), _))) {
+                    return self.close_palette(Some(i));
+                }
+                let item = match self.palette.take() {
+                    Some((Palette::Commands(kinds), _)) => kinds.get(i).cloned(),
+                    _ => None,
+                };
                 match item {
                     Some(PaletteItem::Command(c)) => self.run_plugin_command(&c),
                     Some(PaletteItem::ReloadPlugins) => {

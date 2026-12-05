@@ -77,7 +77,7 @@ enabled = false
 
 Extra plugin folders: settings `plugin_dirs` (e.g. `~/Documents/dotfiles/kitchen-plugins`).
 
-## API (level 16)
+## API (level 17)
 
 A manifest's `api = N` is the level it needs: a kitchen with a lower level
 refuses the plugin (logged).
@@ -134,6 +134,22 @@ default may not take a key a built-in binds where the chord applies, or an
 `[edit]` key (the call errors); a keybindings.toml reload that makes one
 collide drops it with the same error. The defaults are in
 `crates/kitchen-app/assets/keybindings.toml`.
+
+### Pickers
+
+```lua
+kitchen.pick({ title = "Labels · #12", items = {
+  { label = "run-ci", detail = "Override the deep-stack CI skip", checked = true, color = "#0e8a16" },
+  { label = "bug" },
+} }, function(i) end)   -- i: the chosen item (1-based), nil on Esc
+```
+
+Shows a fuzzy picker where the ⌘⇧P palette goes. Another pick, or ⌘⇧P,
+closes it, and its `cb` gets nil; `cb` runs once, unless the plugin reloads
+first (then a choice is a toast). `detail` is dimmed on the right,
+`checked` draws a check before the label, `color` (`#rrggbb`) a swatch.
+Items keep their order until the user types. See `github.labels` (⌘⇧G) in
+`plugins/github/init.lua`.
 
 ### Diagnostics and highlights
 
@@ -313,6 +329,7 @@ kitchen.on("views", function(ev)   -- ⌘⇧S: the tab's command ctx, plus ev.pr
         reviewers = { { state = "waiting", name = "pplx_aster", team = true, status = "requested", members = { "Paul Fryzel", "@max" } },
                       { state = "done", name = "@al", status = "approved" } },
         gates = { { state = "needed", label = "atlantis/apply-gate", note = "…still need a confirmed successful apply." } },
+        labels = { { name = "run-ci", color = "#0e8a16", description = "Override the deep-stack CI skip" } },
         description = "# use them\n\n…",
         view = { base = "origin/william/a" } },   -- no rev: the tab's own worktree
     },
@@ -333,7 +350,8 @@ author), a `name` (`team = true` draws it in that team's own color), a
 `status` beside it, and `members` (a team's: their count below it, the names
 on hover). Its `gates` follow under "Checks": what blocks the PR's merge,
 each a `state`, a `label`, and a `note` shown on hover, or one done row
-saying nothing does. Its `description` (Markdown) adds a "Description"
+saying nothing does. Its `labels` follow under "Labels": a pill each in
+its `color` (`#rrggbb`), its `description` on hover. Its `description` (Markdown) adds a "Description"
 row above the changed files that shows it rendered as GitHub does; ⌘⇧K
 from the first changed file goes there. A viewer on screen sends `views` itself too (when it
 opens, when it shows a view the menu lacks, and every 2 minutes), so these

@@ -1832,11 +1832,11 @@ impl Viewer {
         let mut clicked: Option<usize> = None;
         let mut describe = false;
         let mut all = false;
-        let (reviewers, gates) = self.shown_review();
+        let (reviewers, gates, labels) = self.shown_review();
         let described = self.described_entry();
         egui::ScrollArea::vertical().id_salt(("changes", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(theme::SPACE_S);
-            review_section(ui, &reviewers, &gates);
+            review_section(ui, &reviewers, &gates, &labels);
             if let Some((menu, i)) = &described {
                 let resp = description_row(ui, &menu[*i].0.label, self.describing && self.list_focus, self.describing);
                 if scroll && self.describing {
@@ -1909,10 +1909,10 @@ impl Viewer {
         let scroll = std::mem::take(&mut self.list_scroll);
         let mut clicked: Option<usize> = None;
         let mut browse: Option<String> = None;
-        let (reviewers, gates) = self.shown_review();
+        let (reviewers, gates, labels) = self.shown_review();
         egui::ScrollArea::vertical().id_salt(("files", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(theme::SPACE_S);
-            review_section(ui, &reviewers, &gates);
+            review_section(ui, &reviewers, &gates, &labels);
             if let Some((menu, i)) = &described {
                 let r = description_row(ui, &menu[*i].0.label, cursor == Some(0), self.describing);
                 if scroll && cursor == Some(0) {
@@ -1997,7 +1997,7 @@ impl Viewer {
 /// names on hover anywhere on its rows. Then its "CHECKS": those blocking its
 /// merge, each one's description on hover, or one row saying they all passed.
 /// Nothing for a view that isn't an open PR.
-fn review_section(ui: &mut Ui, reviewers: &[crate::engine::Reviewer], gates: &[crate::engine::Check]) {
+fn review_section(ui: &mut Ui, reviewers: &[crate::engine::Reviewer], gates: &[crate::engine::Check], labels: &[crate::engine::Label]) {
     let pad = theme::SPACE_M;
     let icon = 12.0;
     let header = |ui: &mut Ui, title: &str| {
@@ -2059,6 +2059,35 @@ fn review_section(ui: &mut Ui, reviewers: &[crate::engine::Reviewer], gates: &[c
         }
         ui.add_space(theme::SPACE_S);
     }
+    if !labels.is_empty() {
+        header(ui, "Labels");
+        let margin = egui::Margin { left: pad as i8, right: pad as i8, top: 0, bottom: 0 };
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            // Rows as tall as a pill, not a button.
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            ui.horizontal_wrapped(|ui| {
+                for l in labels {
+                    let r = widgets::pill(ui, &l.name, label_color(&l.color));
+                    if !l.description.is_empty() {
+                        r.on_hover_text(&l.description);
+                    }
+                }
+            });
+        });
+        ui.add_space(theme::SPACE_S);
+    }
+}
+
+/// A label's GitHub color, readable on the panel: a dark one is lightened
+/// toward the theme's text; "" or a bad color: the text color.
+fn label_color(hex: &str) -> egui::Color32 {
+    let Some(c) = highlight::group_color(hex) else { return theme::TEXT };
+    let luminance = (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0;
+    if luminance >= 0.45 {
+        return c;
+    }
+    c.lerp_to_gamma(theme::TEXT, (0.45 - luminance) / 0.45)
 }
 
 /// The PR's "DESCRIPTION": one row with its menu `label` ("#12 add
@@ -2310,6 +2339,17 @@ mod tests {
     use super::*;
     use crate::test_util::{Harness, TestRepo};
     use doc::LineKind;
+
+    /// A label keeps its GitHub color unless it is too dark for the panel.
+    #[test]
+    fn label_colors() {
+        assert_eq!(label_color("#ededed"), egui::Color32::from_rgb(0xed, 0xed, 0xed));
+        let lum = |c: egui::Color32| 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
+        let dark = egui::Color32::from_rgb(0x00, 0x52, 0xcc);
+        assert!(lum(label_color("#0052cc")) > lum(dark), "a dark blue is lightened");
+        assert_eq!(label_color(""), theme::TEXT);
+        assert_eq!(label_color("#zzz"), theme::TEXT);
+    }
 
     fn paths(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

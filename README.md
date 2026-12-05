@@ -34,8 +34,10 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   next to a tree of just the changed files: j/k in the tree, or ⌘⇧J/⌘⇧K and
   `]c`/`[c` in the code, step through them; `a` in the list switches to the
   whole repo, ⌘B hides the list. On a PR the list starts with its
-  reviewers, the checks blocking its merge and a Description row that shows
-  the PR's description rendered (⌘⇧K from the first changed file). Its
+  reviewers, the checks blocking its merge, its labels and a Description row
+  that shows the PR's description rendered (⌘⇧K from the first changed
+  file). ⌘⇧G adds or removes a label: the PR's own come first, checked, then
+  `favorite_labels` (run-ci), then the repo's others A–Z. Its
   review comments show under their lines, and ⌘M … ⌘Enter posts a comment (or a reply, on a
   commented line) to the PR on GitHub. Comments and ⌘⇧A answers render as
   Markdown, as GitHub renders them (GitHub's renderer and CSS, laid out by

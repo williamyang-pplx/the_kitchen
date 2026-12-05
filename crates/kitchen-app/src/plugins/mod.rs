@@ -32,7 +32,7 @@ use crate::keybindings::Binding;
 use timers::{Fire, TimerSpec, TimerState, Timers};
 
 /// The plugin API level this build implements.
-pub const API_LEVEL: u32 = 16;
+pub const API_LEVEL: u32 = 17;
 /// Events the kitchen hands to the plugins that listen (`kitchen.on`):
 /// `open` (a link typed into ⌘⇧P, with the tab's command ctx), `comment`
 /// (a viewer comment to post), `dashboard` (a workspace's dashboard was shown
@@ -170,6 +170,40 @@ fn one() -> usize {
     1
 }
 
+/// What `kitchen.pick` shows: a fuzzy picker over `items`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PickSpec {
+    /// e.g. "Labels · #123"
+    pub title: String,
+    #[serde(default, deserialize_with = "decor::list_or_empty_table")]
+    pub items: Vec<PickItem>,
+}
+
+/// One row of a plugin's picker.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PickItem {
+    /// What the query matches.
+    pub label: String,
+    /// Dimmed, right-aligned.
+    #[serde(default)]
+    pub detail: String,
+    /// Draws a check before the label.
+    #[serde(default)]
+    pub checked: bool,
+    /// "#rrggbb": a swatch before the label.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// Where a `kitchen.pick`'s answer goes: which load of which plugin asked,
+/// and its callback there. Held by the palette while the picker is up.
+#[derive(Debug, Clone)]
+pub struct PluginPick {
+    pub plugin: String,
+    pub generation: u64,
+    pub callback: u64,
+}
+
 /// A provider's answer: `None` = "can't tell" (the viewer falls back to its
 /// own search), `Some(vec![])` = "there is none".
 pub type ProviderReply = Option<Vec<Location>>;
@@ -211,6 +245,8 @@ pub enum ToPlugin {
     File(Arc<FileEvent>),
     Invoke { command: String, ctx: serde_json::Value },
     JobDone { generation: u64, callback: u64, result: jobs::JobResult },
+    /// The answer to a `kitchen.pick`: the chosen item (0-based), None on Esc.
+    Picked { generation: u64, callback: u64, choice: Option<usize> },
     /// Answer a viewer query; the plugin replies via [`PluginHost::reply`].
     Provide { kind: String, request: u64, ctx: serde_json::Value },
     /// An [`EMITTED`] event for its `kitchen.on` handlers.
@@ -540,6 +576,13 @@ impl PluginHost {
         if let Some((_, f)) = f {
             f(answer);
         }
+    }
+
+    /// Hand `pick`'s answer to its plugin. False when the load that asked is
+    /// gone (reloaded, stopped): nobody gets the answer.
+    pub fn picked(&self, pick: &PluginPick, choice: Option<usize>) -> bool {
+        let tx = lock(&self.slots).iter().find(|s| s.name == pick.plugin && s.generation == pick.generation).and_then(|s| s.tx.clone());
+        tx.is_some_and(|tx| tx.send(ToPlugin::Picked { generation: pick.generation, callback: pick.callback, choice }).is_ok())
     }
 
     /// `plugin`'s pending answers will never come: let the askers fall back.
@@ -1120,6 +1163,134 @@ mod tests {
         assert!(to_json(pr_of.call(val(serde_json::json!({ "host": "other", "worktree": "/r/air-x" }))).unwrap()).is_null(), "another host's worktree");
         remember.call::<()>((tab("a"), "o/r", listed())).unwrap();
         assert!(to_json(pr_of.call(at()).unwrap()).is_null(), "#1 is merged: nothing live, the mapping goes");
+    }
+
+    /// github ⌘⇧G: each row's labels (A–Z, `#` added), the picker's rows,
+    /// and the REST calls that add and remove one.
+    #[test]
+    fn github_plugin_labels() {
+        use mlua::LuaSerdeExt;
+        let lua = mlua::Lua::new();
+        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, config = {}, json = {} }").exec().unwrap();
+        preload_util(&lua);
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
+        let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+        let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
+        let val = |j: serde_json::Value| lua.to_value(&j).unwrap();
+
+        let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", val(serde_json::json!([12])))).unwrap();
+        assert!(q.contains("labels(first: 30) { nodes { name color description } }"), "{q}");
+
+        // Menu rows carry the labels, whatever the PR's state.
+        let pr = |n: u64, state: &str, labels: serde_json::Value| serde_json::json!({ "number": n, "title": "t", "url": format!("https://github.com/o/r/pull/{n}"), "state": state, "baseRefName": "main", "headRefName": format!("h{n}"), "labels": { "nodes": labels } });
+        let listed = val(serde_json::json!([
+            pr(1, "MERGED", serde_json::json!([{ "name": "wip", "color": "ededed" }, { "name": "Bug", "color": "d73a4a", "description": "Something's wrong" }])),
+            pr(2, "OPEN", serde_json::json!([])),
+        ]));
+        let e = to_json(m.get::<mlua::Function>("entries").unwrap().call(("t1", listed, val(serde_json::json!([])), "x", "main")).unwrap());
+        assert_eq!(
+            e[0]["labels"],
+            serde_json::json!([{ "name": "Bug", "color": "#d73a4a", "description": "Something's wrong" }, { "name": "wip", "color": "#ededed", "description": "" }]),
+            "sorted A–Z, case aside"
+        );
+        assert!(e[1]["labels"].as_array().is_none_or(|a| a.is_empty()), "no labels: none");
+        // gh's --json shape (pr view, label list) reads the same.
+        let flat = to_json(m.get::<mlua::Function>("labels").unwrap().call(val(serde_json::json!({ "labels": [{ "name": "run-ci", "color": "" }] }))).unwrap());
+        assert_eq!(flat, serde_json::json!([{ "name": "run-ci", "color": "", "description": "" }]));
+
+        // The picker: the PR's own (checked), the favorites it lacks, the rest A–Z, each once.
+        let l = |name: &str, color: &str| serde_json::json!({ "name": name, "color": color, "description": format!("about {name}") });
+        let all = val(serde_json::json!([l("a", "#111111"), l("bug", ""), l("run-ci", "#0e8a16"), l("z", "#222222")]));
+        let current = val(serde_json::json!([l("gone-from-repo", "#333333"), l("z", "#222222")]));
+        let favorites = val(serde_json::json!(["run-ci", "z", "not-a-label"]));
+        let (items, labels): (mlua::Value, mlua::Value) = m.get::<mlua::Function>("label_items").unwrap().call((current, favorites, all)).unwrap();
+        let (items, labels) = (to_json(items), to_json(labels));
+        let rows: Vec<(&str, bool, Option<&str>)> = items.as_array().unwrap().iter().map(|i| (i["label"].as_str().unwrap(), i["checked"].as_bool().unwrap(), i["color"].as_str())).collect();
+        assert_eq!(
+            rows,
+            vec![("gone-from-repo", true, Some("#333333")), ("z", true, Some("#222222")), ("run-ci", false, Some("#0e8a16")), ("a", false, Some("#111111")), ("bug", false, None)]
+        );
+        assert_eq!(items[2]["detail"], "about run-ci");
+        let names: Vec<&str> = labels.as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["gone-from-repo", "z", "run-ci", "a", "bug"], "parallel to the items");
+
+        // Add: POST the name as is; remove: DELETE it, %-encoded in the path.
+        let args = |name: &str, on: bool| to_json(m.get::<mlua::Function>("label_args").unwrap().call(("o/r", 7, name, on)).unwrap());
+        assert_eq!(args("a b/ü", true), serde_json::json!(["api", "-X", "POST", "repos/o/r/issues/7/labels", "-f", "labels[]=a b/ü", "--silent"]));
+        assert_eq!(args("a b/ü", false), serde_json::json!(["api", "-X", "DELETE", "repos/o/r/issues/7/labels/a%20b%2F%C3%BC", "--silent"]));
+        assert_eq!(args("run-ci", false)[3], "repos/o/r/issues/7/labels/run-ci");
+    }
+
+    /// kitchen.pick: the picker reaches the UI, its answer the callback
+    /// (1-based, nil on Esc); an answer for an older load goes nowhere.
+    #[test]
+    fn plugin_pick_round_trip() {
+        let root = std::env::temp_dir().join(format!("kt-pick-{}", kitchen_core::util::new_id()));
+        let dir = root.join("picky");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = root.join("out.txt");
+        std::fs::write(dir.join("plugin.toml"), format!("name = \"picky\"\napi = {API_LEVEL}\n[config]\nout = {:?}\n", out.display().to_string())).unwrap();
+        std::fs::write(
+            dir.join("init.lua"),
+            r##"
+kitchen.command("go", function()
+  kitchen.pick({ title = "t", items = { { label = "a" }, { label = "b", detail = "d", checked = true, color = "#ff0000" } } }, function(i)
+    local f = io.open(kitchen.config.out, "a"); f:write(tostring(i) .. "\n"); f:close()
+  end)
+end)
+"##,
+        )
+        .unwrap();
+        let engine = Engine::new(egui::Context::default(), kitchen_core::db::Db::open_in_memory().unwrap()).unwrap();
+        let host = host_with(&engine, vec![root.clone()]);
+        let read = || std::fs::read_to_string(&out).unwrap_or_default();
+        let picks = std::sync::Mutex::new(Vec::new());
+        let next_pick = || {
+            wait(&|| {
+                let mut p = picks.lock().unwrap();
+                p.extend(engine.take_ui_commands().into_iter().filter_map(|c| match c {
+                    crate::engine::UiCommand::Pick { pick, spec } => Some((pick, spec)),
+                    _ => None,
+                }));
+                !p.is_empty()
+            });
+            picks.lock().unwrap().remove(0)
+        };
+        let go = || {
+            wait(&|| host.registry().commands.iter().any(|c| c.name == "picky.go"));
+            host.invoke("picky.go", serde_json::json!({}), false).unwrap();
+        };
+
+        go();
+        let (pick, spec) = next_pick();
+        assert_eq!((pick.plugin.as_str(), spec.title.as_str(), spec.items.len()), ("picky", "t", 2));
+        let b = &spec.items[1];
+        assert_eq!((b.label.as_str(), b.detail.as_str(), b.checked, b.color.as_deref()), ("b", "d", true, Some("#ff0000")));
+        assert!(!spec.items[0].checked && spec.items[0].color.is_none());
+        assert!(host.picked(&pick, Some(1)));
+        wait(&|| read() == "2\n");
+
+        go();
+        let (pick, _) = next_pick();
+        assert!(host.picked(&pick, None));
+        wait(&|| read() == "2\nnil\n");
+
+        // A pick from before a reload: its plugin's new load never hears of it.
+        go();
+        let (old, _) = next_pick();
+        host.reload(Some("picky")).unwrap();
+        wait(&|| {
+            let generation = lock(&host.slots)[0].generation;
+            host.registry().commands.iter().any(|c| c.name == "picky.go") && host.current("picky", generation)
+        });
+        go();
+        let (new, _) = next_pick();
+        assert!(!host.picked(&old, Some(0)), "the load that asked is gone");
+        assert!(host.picked(&new, Some(0)));
+        wait(&|| read().ends_with("1\n"));
+        assert_eq!(read(), "2\nnil\n1\n");
+        assert!(!host.picked(&PluginPick { plugin: "nobody".into(), generation: 1, callback: 1 }, Some(0)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// github: the query, the menu's approval check, and the file list's

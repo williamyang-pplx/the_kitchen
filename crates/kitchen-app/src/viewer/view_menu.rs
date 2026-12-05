@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::picker::{Picker, RowIcon};
 use super::{PickerKind, Viewer};
-use crate::engine::{Check, MenuRow, Reviewer, Shown, View, ViewAt};
+use crate::engine::{Check, Label, MenuRow, Reviewer, Shown, View, ViewAt};
 
 /// How long the menu says "loading PRs…" while it waits for a plugin.
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -162,10 +162,10 @@ impl Viewer {
         Some(if section.len() > 1 { format!("{name} · {at}/{}", section.len()) } else { name.to_string() })
     }
 
-    /// The reviewers of the row on screen and the checks blocking it, for
-    /// the file list.
-    pub(super) fn shown_review(&self) -> (Vec<Reviewer>, Vec<Check>) {
-        self.shown_entry().map(|(menu, i)| (menu[i].0.reviewers.clone(), menu[i].0.gates.clone())).unwrap_or_default()
+    /// The reviewers, the checks blocking it and the labels of the row on
+    /// screen, for the file list.
+    pub(super) fn shown_review(&self) -> (Vec<Reviewer>, Vec<Check>, Vec<Label>) {
+        self.shown_entry().map(|(menu, i)| (menu[i].0.reviewers.clone(), menu[i].0.gates.clone(), menu[i].0.labels.clone())).unwrap_or_default()
     }
 
     /// The row on screen, when it has a description: the menu, its index.
@@ -312,8 +312,9 @@ mod tests {
                 { "section": "main ← a", "label": "#7 a", "view": { "rev": "refs/kitchen/pr/7", "name": "kitchen-pr-7", "base": "origin/main" } },
                 { "section": "main ← a", "label": "#8 b", "view": { "base": "origin/a" },
                   "reviewers": [{ "state": "waiting", "name": "team-x", "team": true, "status": "requested", "members": ["Al", "@bo"] }, { "state": "done", "name": "@cy", "status": "approved", "members": {} }],
-                  "gates": [{ "state": "needed", "label": "lint", "note": "2 errors" }] },
-                { "section": "main ← c", "label": "#9 c", "view": { "base": "origin/c" }, "reviewers": {}, "gates": {} },
+                  "gates": [{ "state": "needed", "label": "lint", "note": "2 errors" }],
+                  "labels": [{ "name": "run-ci", "color": "#0e8a16", "description": "Override the CI skip" }, { "name": "wip" }] },
+                { "section": "main ← c", "label": "#9 c", "view": { "base": "origin/c" }, "reviewers": {}, "gates": {}, "labels": {} },
             ]),
         );
         let at = |base: &str| Viewer::at(&h.engine, Host::Local, "t", h.repo.path(), base.into());
@@ -321,8 +322,8 @@ mod tests {
         assert_eq!(at("origin/c").shown_entry_label().as_deref(), Some("#9"), "a stack of one");
         assert_eq!(at("origin/main").shown_entry_label(), None, "not a row of the menu");
 
-        // The file list's reviewers and checks are the shown row's.
-        let (reviewers, gates) = at("origin/a").shown_review();
+        // The file list's reviewers, checks and labels are the shown row's.
+        let (reviewers, gates, labels) = at("origin/a").shown_review();
         let reviewers: Vec<(CheckState, String, bool, String, Vec<String>)> = reviewers.into_iter().map(|r| (r.state, r.name, r.team, r.status, r.members)).collect();
         assert_eq!(
             reviewers,
@@ -332,9 +333,13 @@ mod tests {
             ]
         );
         assert_eq!(gates.into_iter().map(|g| (g.state, g.label, g.note)).collect::<Vec<_>>(), vec![(CheckState::Needed, "lint".into(), "2 errors".into())]);
-        let (reviewers, gates) = at("origin/c").shown_review();
-        assert!(reviewers.is_empty() && gates.is_empty(), "an empty Lua table is none");
-        assert_eq!(at("origin/main").shown_review(), (vec![], vec![]), "not a row of the menu");
+        assert_eq!(
+            labels.into_iter().map(|l| (l.name, l.color, l.description)).collect::<Vec<_>>(),
+            vec![("run-ci".into(), "#0e8a16".into(), "Override the CI skip".into()), ("wip".into(), String::new(), String::new())]
+        );
+        let (reviewers, gates, labels) = at("origin/c").shown_review();
+        assert!(reviewers.is_empty() && gates.is_empty() && labels.is_empty(), "an empty Lua table is none");
+        assert_eq!(at("origin/main").shown_review(), (vec![], vec![], vec![]), "not a row of the menu");
     }
 
     /// A PR's description is the file list's row above its changed files:

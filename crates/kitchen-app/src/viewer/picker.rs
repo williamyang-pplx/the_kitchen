@@ -37,6 +37,13 @@ pub struct RowIcon {
     pub approved: bool,
 }
 
+/// What a query-mode row draws before its label.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Lead {
+    pub checked: bool,
+    pub color: Option<egui::Color32>,
+}
+
 pub struct Picker {
     pub title: String,
     /// Placeholder in the empty query field.
@@ -61,6 +68,11 @@ pub struct Picker {
     sections: Vec<(usize, String)>,
     /// Menu mode: the icon drawn before each item's label (by item index).
     pub icons: Vec<Option<RowIcon>>,
+    /// Query mode: a check and a swatch before each item's label (by item
+    /// index); empty: none, the labels start at the left.
+    pub leads: Vec<Lead>,
+    /// The footer's word for Enter: "open"; a plugin's picker says "choose".
+    pub choose: &'static str,
     /// The user moved the cursor (j/k, arrows) since the picker opened.
     pub(crate) moved: bool,
 }
@@ -224,6 +236,8 @@ impl Picker {
             menu: false,
             sections: Vec::new(),
             icons: Vec::new(),
+            leads: Vec::new(),
+            choose: "open",
             moved: false,
         };
         p.refilter();
@@ -397,14 +411,15 @@ impl Picker {
                             });
                         }
                         let icon = self.icons.get(*i).copied().flatten();
-                        let (job, icon) = if self.menu {
+                        let (job, icon, lead) = if self.menu {
                             let slot = icon.map_or(0.0, |_| if checks { ICON_SLOT + CHECK_SLOT } else { ICON_SLOT });
                             let (job, label_at) = numbered(row, self.filtered.len(), label, sel, slot);
-                            (job, icon.map(|s| (s, label_at, slot)))
+                            (job, icon.map(|s| (s, label_at, slot)), None)
                         } else {
-                            (highlighted(label, pos, sel), None)
+                            let lead = (!self.leads.is_empty()).then(|| self.leads.get(*i).copied().unwrap_or_default());
+                            (highlighted(label, pos, sel), None, lead)
                         };
-                        let resp = picker_row(ui, sel, job, detail, icon);
+                        let resp = picker_row(ui, sel, job, detail, icon, lead);
                         if sel {
                             resp.scroll_to_me(None);
                         }
@@ -433,7 +448,7 @@ impl Picker {
                         crate::ui::widgets::key_hints(ui, &footer(Place::Menu, "show"));
                         return;
                     }
-                    crate::ui::widgets::key_hints(ui, &footer(Place::Picker, "open"));
+                    crate::ui::widgets::key_hints(ui, &footer(Place::Picker, self.choose));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new("spaces separate terms").font(theme::ui_font(theme::TEXT_SMALL)).color(theme::DIM));
                     });
@@ -459,13 +474,15 @@ fn footer(moves: Place, choose: &'static str) -> Vec<(String, &'static str)> {
 
 /// One result: the label, and its detail right-aligned and dimmer. `icon`:
 /// drawn in the `ICON_SLOT` before the label's character at that index.
-fn picker_row(ui: &mut egui::Ui, selected: bool, label: egui::text::LayoutJob, detail: &str, icon: Option<(RowIcon, usize, f32)>) -> egui::Response {
+/// `lead`: a check and a swatch in the room of a menu row's icon and check.
+fn picker_row(ui: &mut egui::Ui, selected: bool, label: egui::text::LayoutJob, detail: &str, icon: Option<(RowIcon, usize, f32)>, lead: Option<Lead>) -> egui::Response {
     let width = ui.available_width();
     let pad = egui::vec2(10.0, 5.0);
+    let slot = lead.map_or(0.0, |_| ICON_SLOT + CHECK_SLOT);
     let detail = (!detail.is_empty()).then(|| ui.painter().layout_no_wrap(detail.to_string(), theme::ui_font(theme::TEXT_SMALL), if selected { theme::SUBTLE } else { theme::DIM }));
     let detail_w = detail.as_ref().map_or(0.0, |g| (g.size().x + 16.0).min(width * 0.45));
     let mut label = label;
-    label.wrap = egui::text::TextWrapping::truncate_at_width(width - 2.0 * pad.x - detail_w);
+    label.wrap = egui::text::TextWrapping::truncate_at_width(width - 2.0 * pad.x - detail_w - slot);
     let galley = ui.painter().layout_job(label);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, galley.size().y + 2.0 * pad.y), egui::Sense::click());
     if ui.is_rect_visible(rect) {
@@ -486,7 +503,17 @@ fn picker_row(ui: &mut egui::Ui, selected: bool, label: egui::text::LayoutJob, d
                 crate::ui::widgets::check_icon(ui.painter(), square(right - CHECK_SLOT / 2.0 - 2.0, 12.0), crate::engine::CheckState::Done);
             }
         }
-        ui.painter().galley(rect.min + pad, galley, theme::TEXT);
+        if let Some(lead) = lead {
+            let y = rect.center().y;
+            if lead.checked {
+                let square = egui::Rect::from_center_size(egui::pos2(rect.min.x + pad.x + CHECK_SLOT / 2.0, y), egui::vec2(12.0, 12.0));
+                crate::ui::widgets::check_icon(ui.painter(), square, crate::engine::CheckState::Done);
+            }
+            if let Some(color) = lead.color {
+                ui.painter().circle_filled(egui::pos2(rect.min.x + pad.x + CHECK_SLOT + 8.0, y), 4.5, color);
+            }
+        }
+        ui.painter().galley(rect.min + pad + egui::vec2(slot, 0.0), galley, theme::TEXT);
         if let Some(g) = detail {
             let clip = egui::Rect::from_min_max(egui::pos2(rect.right() - detail_w, rect.top()), rect.max);
             ui.painter().with_clip_rect(clip).galley(egui::pos2(rect.right() - pad.x - g.size().x, rect.center().y - g.size().y / 2.0), g, theme::DIM);

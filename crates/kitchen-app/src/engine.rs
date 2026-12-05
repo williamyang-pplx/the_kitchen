@@ -181,6 +181,8 @@ pub enum UiCommand {
     ReloadViewer { tab_id: String, worktree: String },
     /// The switch numbered `seq` failed (already toasted): stop showing it as loading.
     ViewFailed { tab_id: String, seq: u64 },
+    /// Show a plugin's picker (`kitchen.pick`) in the palette's place.
+    Pick { pick: crate::plugins::PluginPick, spec: crate::plugins::PickSpec },
     Screenshot { path: String, reply: std::sync::mpsc::Sender<Result<(), String>> },
     /// Feed input events to the window (`kitchenctl debug keys`).
     Keys(Vec<egui::Event>),
@@ -288,6 +290,9 @@ pub struct ViewEntry {
     /// under its reviewers.
     #[serde(default, deserialize_with = "crate::plugins::decor::list_or_empty_table")]
     pub gates: Vec<Check>,
+    /// Its labels, as pills under its checks in the viewer's file list.
+    #[serde(default, deserialize_with = "crate::plugins::decor::list_or_empty_table")]
+    pub labels: Vec<Label>,
     /// Its description (Markdown): a row above the file list's changed
     /// files shows it rendered, as GitHub does.
     #[serde(default)]
@@ -312,6 +317,20 @@ pub struct Reviewer {
     /// A team's members, e.g. "Paul Fryzel", "@max".
     #[serde(default, deserialize_with = "crate::plugins::decor::list_or_empty_table")]
     pub members: Vec<String>,
+}
+
+/// A PR's label, as the file list's Labels show it: a pill in its color,
+/// the description on hover.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Label {
+    /// e.g. "run-ci"
+    pub name: String,
+    /// "#rrggbb"; "" or anything else: the theme's text color.
+    #[serde(default)]
+    pub color: String,
+    /// e.g. "Override the deep-stack CI skip"
+    #[serde(default)]
+    pub description: String,
 }
 
 /// A check on a PR, as the file list's Checks show it: the state's icon,

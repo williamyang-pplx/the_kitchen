@@ -8,15 +8,18 @@
 -- section per stack, then the PRs opened in the tab with ⌘⇧P; an open PR's
 -- row has a check once its code owners approved it. Atop the viewer's file
 -- list, the PR's reviewers and their state (a team's members, whom to ping, on
--- hover), the required checks that block its merge, and a row that shows
--- the PR's description, rendered as on GitHub (⌘⇧K from the first file).
--- ⌘⇧O opens the shown PR (in the ⌘⇧S menu, the row under the cursor) in
--- Chrome, keeping the kitchen in front.
+-- hover), the required checks that block its merge, its labels, and a row
+-- that shows the PR's description, rendered as on GitHub (⌘⇧K from the first
+-- file). ⌘⇧G picks a label to add to or remove from the shown PR, and ⌘⇧O
+-- opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S menu,
+-- the row under the cursor).
 
 local M = {}
 
 -- Re-read a PR's comments when a file opens and they're older than this.
 local REFRESH = 60
+-- Re-list a repo's labels for ⌘⇧G when the list is older than this.
+local LABELS_REFRESH = 600
 -- One compact JSON object per comment (nulls dropped).
 local JQ = ".[] | {id, in_reply_to_id, path, line, original_line, start_line, side, subject_type,"
   .. " user: .user.login, body, created_at} | with_entries(select(.value != null)) | @json"
@@ -178,6 +181,7 @@ end
 
 local FIELDS = "number title body url state isDraft headRefName headRefOid baseRefName baseRefOid additions deletions reviewDecision"
   .. " author { login }"
+  .. " labels(first: 30) { nodes { name color description } }"
   .. " reviewRequests(first: 20) { nodes { asCodeOwner requestedReviewer {"
   .. " ... on User { login name } ... on Team { slug members(first: 100) { nodes { login name } } } } } }"
   .. " latestOpinionatedReviews(first: 20) { nodes { state author { login } } }"
@@ -310,6 +314,23 @@ function M.approved(p)
   return p.reviewDecision == "APPROVED"
 end
 
+-- The labels of PR `p` (a GraphQL node, or gh's --json labels), A–Z, for
+-- the viewer's file list: { name, color = "#rrggbb", description }.
+function M.labels(p)
+  local list = p.labels and (p.labels.nodes or p.labels) or {}
+  local out = {}
+  for _, l in ipairs(list) do
+    if l.name then
+      local color = (l.color or "") ~= "" and "#" .. l.color or ""
+      table.insert(out, { name = l.name, color = color, description = l.description or "" })
+    end
+  end
+  table.sort(out, function(a, b)
+    return a.name:lower() < b.name:lower()
+  end)
+  return out
+end
+
 -- One menu row for PR `p` (a GraphQL node) under `section`, with its state
 -- (open, draft, merged, closed: the menu draws GitHub's icon for it), its
 -- page (for ⌘⇧O), M.approved, M.reviewers, M.gates and M.description. The open PR whose head is `branch` (checked out in the tab's worktree) is live:
@@ -340,6 +361,7 @@ local function row(tab, p, section, place, branch, dflt)
     approved = M.approved(p),
     reviewers = p.state == "OPEN" and M.reviewers(p) or {},
     gates = p.state == "OPEN" and M.gates(p) or {},
+    labels = M.labels(p),
     description = M.description(p),
     view = view,
   }
@@ -432,10 +454,20 @@ function M.remember_live(ev, slug, listed)
   prs[key] = n and { slug = slug, n = n, branch = ev.branch, files = {}, drafts = {} } or nil
 end
 
+-- Per tab: the last views event (to fetch its menu again after ⌘⇧G) and the
+-- number of its newest menu query; an answer to an older query is dropped.
+local asked = {} -- tab → { ev, seq }
+
 -- ⌘⇧S: the tab's PR list, plus its ⌘⇧P PRs, into kitchen.views. Every path
--- ends in kitchen.views, so the menu stops saying "loading PRs…".
+-- ends in kitchen.views, so the menu stops saying "loading PRs…", unless a
+-- newer query for the tab has started.
 local function menu(ev)
+  local seq = (asked[ev.tab] and asked[ev.tab].seq or 0) + 1
+  asked[ev.tab] = { ev = ev, seq = seq }
   local function done(entries)
+    if asked[ev.tab].seq ~= seq then
+      return
+    end
     kitchen.views({ tab = ev.tab, entries = entries })
   end
   local ws
@@ -807,5 +839,134 @@ kitchen.command("open_in_browser", function(ctx)
 end, { desc = "open the shown PR on GitHub in Chrome (in the ⌘⇧S menu: the row under the cursor)" })
 
 kitchen.keymap("cmd+shift+o", "github.open_in_browser", { when = "viewer" })
+
+-- Labels (⌘⇧G) -------------------------------------------------------------
+
+-- Each repo's labels, by lowercase slug: { at = os.time(), list = M.labels
+-- shape } (in memory; a reload forgets them).
+local repo_labels = {}
+
+-- The repo's labels, listed again after LABELS_REFRESH: cb(list), or cb(nil)
+-- after a toast.
+local function labels_of(slug, cb)
+  local key = slug:lower()
+  local known = repo_labels[key]
+  if known and os.time() - known.at < LABELS_REFRESH then
+    return cb(known.list)
+  end
+  gh({ "label", "list", "-R", slug, "--limit", "1000", "--json", "name,color,description" }, function(res)
+    local ok, list = pcall(kitchen.json.decode, res.stdout or "")
+    if res.code ~= 0 or not ok or type(list) ~= "table" then
+      kitchen.notify("couldn't list " .. slug .. "'s labels: " .. why(res), "warn")
+      return cb(nil)
+    end
+    repo_labels[key] = { at = os.time(), list = M.labels({ labels = list }) }
+    cb(repo_labels[key].list)
+  end)
+end
+
+-- The ⌘⇧G picker's rows for a PR with labels `current` (M.labels shape),
+-- the `favorites` (names) and the repo's labels `all`: its own labels
+-- checked, then the favorites it lacks, then the rest A–Z, each once.
+-- Returns the items for kitchen.pick and, parallel, the label each names.
+function M.label_items(current, favorites, all)
+  local by_name, seen, items, labels = {}, {}, {}, {}
+  for _, l in ipairs(all) do
+    by_name[l.name] = l
+  end
+  local function add(l, checked)
+    if seen[l.name] then
+      return
+    end
+    seen[l.name] = true
+    table.insert(items, { label = l.name, detail = l.description, checked = checked, color = named(l.color) })
+    table.insert(labels, l)
+  end
+  for _, l in ipairs(current) do
+    add(l, true)
+  end
+  for _, name in ipairs(favorites) do
+    if by_name[name] then
+      add(by_name[name], false)
+    end
+  end
+  for _, l in ipairs(all) do
+    add(l, false)
+  end
+  return items, labels
+end
+
+-- `s` for a URL path segment: every byte outside A–Z a–z 0–9 . _ ~ - as %XX.
+local function path_segment(s)
+  return (s:gsub("[^%w._~-]", function(c)
+    return ("%%%02X"):format(c:byte())
+  end))
+end
+
+-- The REST call that adds (`on`) or removes `name` on PR `n` of `slug`.
+-- (`gh pr edit --add-label` loads project fields over GraphQL and has
+-- broken on that across gh releases; the issues API takes any label.)
+function M.label_args(slug, n, name, on)
+  local path = "repos/" .. slug .. "/issues/" .. n .. "/labels"
+  if on then
+    return { "api", "-X", "POST", path, "-f", "labels[]=" .. name, "--silent" }
+  end
+  return { "api", "-X", "DELETE", path .. "/" .. path_segment(name), "--silent" }
+end
+
+-- The PR ⌘⇧G works on: cb(slug, ref) — in the ⌘⇧S menu, the row under the
+-- cursor (`ref` its number); else the PR the viewer shows (see shown_pr).
+local function label_target(ctx, cb)
+  local menu_row = ctx.viewer.menu
+  if menu_row then
+    local slug, n = M.parse(menu_row.url or "")
+    if not n then
+      return kitchen.notify("that row isn't a PR", "warn")
+    end
+    return cb(slug, n)
+  end
+  shown_pr(ctx, cb)
+end
+
+-- ⌘⇧G: pick a label to add to or remove from the PR — in the ⌘⇧S menu, the
+-- row under the cursor; else the PR the viewer shows. Once GitHub has it,
+-- the tab's menu is fetched again, so the file list's labels follow.
+kitchen.command("labels", function(ctx)
+  if not ctx.viewer then
+    return
+  end
+  label_target(ctx, function(slug, ref)
+    gh({ "pr", "view", tostring(ref), "-R", slug, "--json", "number,labels" }, function(res)
+      local ok, info = pcall(kitchen.json.decode, res.stdout or "")
+      if res.code ~= 0 or not ok or type(info) ~= "table" or not info.number then
+        return kitchen.notify("no PR for " .. ref .. ": " .. why(res), "warn")
+      end
+      local n = info.number
+      labels_of(slug, function(all)
+        if not all then
+          return
+        end
+        local items, labels = M.label_items(M.labels(info), kitchen.config.favorite_labels or {}, all)
+        kitchen.pick({ title = "Labels · #" .. n, items = items }, function(i)
+          if not i then
+            return
+          end
+          local name, on = labels[i].name, not items[i].checked
+          gh(M.label_args(slug, n, name, on), function(r)
+            if r.code ~= 0 then
+              return kitchen.notify("couldn't " .. (on and "add " or "remove ") .. name .. ": " .. why(r), "error")
+            end
+            kitchen.notify("#" .. n .. (on and " +" or " −") .. name)
+            if asked[ctx.tab] then
+              menu(asked[ctx.tab].ev)
+            end
+          end)
+        end)
+      end)
+    end)
+  end)
+end, { desc = "add or remove a label on the shown PR (in the ⌘⇧S menu: the row under the cursor)" })
+
+kitchen.keymap("cmd+shift+g", "github.labels", { when = "viewer" })
 
 return M

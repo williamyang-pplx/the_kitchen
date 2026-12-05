@@ -19,7 +19,7 @@ use super::jobs::{self, JobSpec};
 use super::procs::{self, Proc, ProcSpec, Stream};
 use crate::keybindings::Binding;
 use super::timers::{self, TimerSpec};
-use super::{ChordEntry, CommandEntry, FileEvent, Location, MAX_TEXT, PROVIDER_KINDS, PluginHost, ProviderEntry, ToPlugin, ViewerMap, When};
+use super::{ChordEntry, CommandEntry, FileEvent, Location, MAX_TEXT, PROVIDER_KINDS, PickSpec, PluginHost, PluginPick, ProviderEntry, ToPlugin, ViewerMap, When};
 use crate::engine::UiCommand;
 
 /// Lua instructions one callback may run before it is stopped.
@@ -215,17 +215,17 @@ fn run(host: Arc<PluginHost>, name: &str, dir: &Path, config: serde_json::Value,
                 if g != generation {
                     continue; // from before a reload
                 }
-                let r = (|| -> mlua::Result<()> {
-                    let callbacks: Table = state(&lua)?.get("callbacks")?;
-                    let f: Option<Function> = callbacks.get(callback)?;
-                    callbacks.set(callback, Value::Nil)?;
-                    if let Some(f) = f {
-                        f.call::<()>(to_lua(&lua, &result)?)?;
-                    }
-                    Ok(())
-                })();
-                if let Err(e) = r {
+                if let Err(e) = to_lua(&lua, &result).and_then(|v| call_back(&lua, callback, v)) {
                     host.report_error(name, &format!("job callback: {e}"));
+                }
+            }
+            ToPlugin::Picked { generation: g, callback, choice } => {
+                if g != generation {
+                    continue; // from before a reload
+                }
+                let arg = choice.map_or(Value::Nil, |i| Value::Integer(i as i64 + 1));
+                if let Err(e) = call_back(&lua, callback, arg) {
+                    host.report_error(name, &format!("pick callback: {e}"));
                 }
             }
         }
@@ -233,6 +233,17 @@ fn run(host: Arc<PluginHost>, name: &str, dir: &Path, config: serde_json::Value,
     let procs: Vec<Proc> = cx.procs.borrow_mut().drain().map(|(_, p)| p).collect();
     procs::shutdown_all(procs, STOP_GRACE);
     host.log(name, "stopped");
+}
+
+/// Run callback `id` of the plugin's callbacks table with `arg`, and forget it.
+fn call_back(lua: &Lua, id: u64, arg: Value) -> mlua::Result<()> {
+    let callbacks: Table = state(lua)?.get("callbacks")?;
+    let f: Option<Function> = callbacks.get(id)?;
+    callbacks.set(id, Value::Nil)?;
+    match f {
+        Some(f) => f.call::<()>(arg),
+        None => Ok(()),
+    }
 }
 
 /// Internal per-plugin tables: handlers, commands, job callbacks.
@@ -661,6 +672,21 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
                 serde_json::from_value(to_json(lua, Value::Table(spec))?).map_err(|e| mlua::Error::runtime(format!("kitchen.views: {e}")))?;
             let Some(e) = c.host.engine() else { return Ok(()) };
             e.set_views(set).map_err(|e| mlua::Error::runtime(format!("kitchen.views: {e:#}")))
+        })?,
+    )?;
+
+    // Pickers: a fuzzy list in the palette's place; cb(i) with the chosen
+    // item (1-based), cb(nil) on Esc (see docs/plugins.md "Pickers").
+    let c = cx.clone();
+    k.set(
+        "pick",
+        lua.create_function(move |lua, (spec, cb): (Table, Function)| {
+            let spec: PickSpec = serde_json::from_value(to_json(lua, Value::Table(spec))?).map_err(|e| mlua::Error::runtime(format!("kitchen.pick: {e}")))?;
+            let Some(e) = c.host.engine() else { return Ok(()) };
+            let id = NEXT_CALLBACK.fetch_add(1, Ordering::Relaxed);
+            state(lua)?.get::<Table>("callbacks")?.set(id, cb)?;
+            e.push_ui(UiCommand::Pick { pick: PluginPick { plugin: c.name.clone(), generation: c.generation, callback: id }, spec });
+            Ok(())
         })?,
     )?;
 
