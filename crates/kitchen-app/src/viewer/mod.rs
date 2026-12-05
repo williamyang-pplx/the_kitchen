@@ -222,7 +222,7 @@ pub struct Viewer {
     select_entry: Option<String>,
     /// The first file list decided where the viewer opens.
     routed: bool,
-    /// Keyboard is in the file list (⌘⇧H), not the code (⌘⇧L).
+    /// Keyboard is in the file list (⌘⇧H), not the code (⌘⇧G).
     list_focus: bool,
     /// Keyboard cursor in the file list: changed files, then folder entries.
     list_cursor: usize,
@@ -2483,16 +2483,16 @@ mod tests {
         });
     }
 
-    /// ⌘⇧L from the file list: the list's chain reaches the viewer's chords.
+    /// ⌘⇧G from the file list: the list's chain reaches the viewer's chords.
     #[test]
-    fn cmd_shift_l_leaves_the_file_list() {
+    fn cmd_shift_g_leaves_the_file_list() {
         let h = Harness::new(TestRepo::new("mkdir -p aster && echo 1 > aster/x.py"));
         let mut v = h.viewer();
         h.settle(&mut v, &|v| v.files_state.is_some());
         v.command(PanelCmd::FocusList);
         h.frame(&mut v);
         assert_eq!(v.key_focus(), KeyFocus::FileList);
-        let p = crate::keybindings::Binding::parse("cmd+shift+l", &[]).unwrap().0[0];
+        let p = crate::keybindings::Binding::parse("cmd+shift+g", &[]).unwrap().0[0];
         assert_eq!(crate::keybindings::current().lookup(v.key_focus(), &p), Some(&Cmd::App(Action::FocusCode)));
         v.command(PanelCmd::FocusCode);
         assert_eq!(v.key_focus(), KeyFocus::Viewer);

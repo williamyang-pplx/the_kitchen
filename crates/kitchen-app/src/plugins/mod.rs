@@ -1165,7 +1165,7 @@ mod tests {
         assert!(to_json(pr_of.call(at()).unwrap()).is_null(), "#1 is merged: nothing live, the mapping goes");
     }
 
-    /// github ⌘⇧G: each row's labels (A–Z, `#` added), the picker's rows,
+    /// github ⌘⇧L: each row's labels (A–Z, `#` added), the picker's rows,
     /// and the REST calls that add and remove one.
     #[test]
     fn github_plugin_labels() {

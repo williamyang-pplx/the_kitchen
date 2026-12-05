@@ -746,7 +746,7 @@ mod tests {
         let km = Keymap::defaults();
         assert_eq!(km.lookup(KeyFocus::Viewer, &chord("cmd+d")), Some(&Cmd::App(Action::ToggleDiff)));
         assert_eq!(km.lookup(KeyFocus::Terminal, &chord("cmd+d")), Some(&Cmd::App(Action::Dashboard)));
-        assert_eq!(km.lookup(KeyFocus::FileList, &chord("cmd+shift+l")), Some(&Cmd::App(Action::FocusCode)));
+        assert_eq!(km.lookup(KeyFocus::FileList, &chord("cmd+shift+g")), Some(&Cmd::App(Action::FocusCode)));
         assert_eq!(km.lookup(KeyFocus::FileList, &Press::Char('j')), Some(&Cmd::List(ListCmd::Down)));
         assert_eq!(km.lookup(KeyFocus::Viewer, &Press::Char('j')), Some(&Cmd::Vim(VimCmd::Down)));
         assert_eq!(km.lookup(KeyFocus::Dialog, &chord("cmd+n")), None, "dialogs take no global chords");

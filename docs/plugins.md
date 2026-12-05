@@ -148,7 +148,7 @@ Shows a fuzzy picker where the ⌘⇧P palette goes. Another pick, or ⌘⇧P,
 closes it, and its `cb` gets nil; `cb` runs once, unless the plugin reloads
 first (then a choice is a toast). `detail` is dimmed on the right,
 `checked` draws a check before the label, `color` (`#rrggbb`) a swatch.
-Items keep their order until the user types. See `github.labels` (⌘⇧G) in
+Items keep their order until the user types. See `github.labels` (⌘⇧L) in
 `plugins/github/init.lua`.
 
 ### Diagnostics and highlights

@@ -64,7 +64,7 @@ focus_terminal = ["cmd+escape"]
 [viewer]               # the file viewer, any part of it; plugin leader maps land here too
 file_picker = ["cmd+p"]
 focus_file_list = ["cmd+shift+h"]
-focus_code = ["cmd+shift+l"]
+focus_code = ["cmd+shift+g"]
 next_file = ["cmd+shift+j"]
 prev_file = ["cmd+shift+k"]
 
