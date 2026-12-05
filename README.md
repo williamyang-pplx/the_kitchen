@@ -34,10 +34,18 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   next to a tree of just the changed files: j/k in the tree, or ⌘⇧J/⌘⇧K and
   `]c`/`[c` in the code, step through them; `a` in the list switches to the
   whole repo, ⌘B hides the list. On a PR the list starts with its
-  reviewers, the checks blocking its merge, its labels and a Description row
-  that shows the PR's description rendered (⌘⇧K from the first changed
-  file). ⌘⇧L adds or removes a label: the PR's own come first, checked, then
-  `favorite_labels` (run-ci), then the repo's others A–Z. Its
+  reviewers, the checks blocking its merge, its labels and a Conversation
+  row (⌘⇧K from the first changed file): the PR's description, then its
+  thread (comments and review summaries), one entry per row, opened on the
+  newest and re-read every 15 s while shown. j/k step through the entries,
+  Enter (zo / zc, zR / zM) shows or clips a long one. ⌘M there, or ⌘⇧M from
+  any page of the PR, opens a box under the newest entry; ⌘Enter posts it
+  to the thread. `\ap`, `\aa` and `\au` fill the box with `atlantis plan`,
+  `atlantis apply` or `atlantis unlock` without posting, and the box suggests
+  each project's command from Atlantis's latest comments (⌃Space shows or
+  hides the list, ↑/↓ move, Tab or Enter fills in). ⌘⇧L adds or removes a
+  label: the PR's own come first, checked, then `favorite_labels` (run-ci),
+  then the repo's others A–Z. Its
   review comments show under their lines, and ⌘M … ⌘Enter posts a comment (or a reply, on a
   commented line) to the PR on GitHub. Comments and ⌘⇧A answers render as
   Markdown, as GitHub renders them (GitHub's renderer and CSS, laid out by

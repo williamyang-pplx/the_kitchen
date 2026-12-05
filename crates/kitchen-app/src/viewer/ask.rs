@@ -40,7 +40,7 @@ impl Viewer {
         let what = if end > start || last > first { format!("lines {first}–{last}") } else { format!("line {last}") };
         let who = self.engine.find_tab(&self.tab_id).map_or_else(|| self.engine.settings().ask_model, |_| "the agent".into());
         let label = ask_thread::ask_label(&format!("Ask {who} about {what}"));
-        self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false });
+        self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false, suggest: None });
     }
 
     /// Send the question field to the model; its card shows "thinking… Ns" until it answers.

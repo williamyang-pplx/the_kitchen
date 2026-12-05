@@ -1,7 +1,7 @@
 name = "github"
 version = "0.1.0"
-description = "Review a GitHub PR in the current tab: paste its link into ⌘⇧P to see its diff and review comments; ⌘M posts to the PR; ⌘⇧S switches between the tab's PRs (a check on approved ones); the viewer's file list shows the PR's reviewers (a team's members on hover), the checks blocking its merge, its labels, and a row that shows the PR's description; ⌘⇧L adds or removes a label; ⌘⇧O opens it in Chrome"
-api = 17
+description = "Review a GitHub PR in the current tab: paste its link into ⌘⇧P to see its diff and review comments; ⌘M posts to the PR; ⌘⇧S switches between the tab's PRs (a check on approved ones); the viewer's file list shows the PR's reviewers (a team's members on hover), the checks blocking its merge, its labels, and a Conversation row with the PR's description and thread (⌘⇧M comments on the PR; \\ap / \\aa / \\au fill in Atlantis commands, with each project as a suggestion); ⌘⇧L adds or removes a label; ⌘⇧O opens it in Chrome"
+api = 18
 
 [config]
 # Where gh lives when the kitchen was started from Finder (minimal PATH).

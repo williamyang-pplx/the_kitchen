@@ -36,6 +36,8 @@ pub enum Action {
     RenameTab,
     RenameWorkspace,
     Comment,
+    /// Viewer: comment on the PR's main thread (its Conversation page).
+    CommentOnPr,
     /// Viewer / plan: ask the agent about the cursor line / selection.
     Ask,
     Submit,

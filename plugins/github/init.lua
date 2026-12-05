@@ -8,11 +8,15 @@
 -- section per stack, then the PRs opened in the tab with ⌘⇧P; an open PR's
 -- row has a check once its code owners approved it. Atop the viewer's file
 -- list, the PR's reviewers and their state (a team's members, whom to ping, on
--- hover), the required checks that block its merge, its labels, and a row
--- that shows the PR's description, rendered as on GitHub (⌘⇧K from the first
--- file). ⌘⇧L picks a label to add to or remove from the shown PR, and ⌘⇧O
--- opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S menu,
--- the row under the cursor).
+-- hover), the required checks that block its merge, its labels, and a
+-- Conversation row (⌘⇧K from the first file): the PR's description and its
+-- thread (comments and review summaries), rendered as on GitHub and re-read
+-- every 15 s while shown. ⌘M there (⌘⇧M from any page of the PR) posts to
+-- the thread; \ap, \aa and \au fill the box with an Atlantis command, and
+-- the box suggests each project's plan / apply from Atlantis's latest
+-- comments. ⌘⇧L picks a label to add to or remove from the shown PR, and
+-- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S
+-- menu, the row under the cursor).
 
 local M = {}
 
@@ -27,7 +31,7 @@ local JQ = ".[] | {id, in_reply_to_id, path, line, original_line, start_line, si
 -- The PRs whose worktrees the viewer has shown, by "<host>:<worktree path>"
 -- (a repo can be a workspace both here and on a devbox). A tab's own
 -- worktree is in it while ⌘⇧S last found it live, with the PR's `branch`.
-local prs = {} -- key → { slug, n, branch, threads, at, files = {path → file}, drafts = {path → items} }
+local prs = {} -- key → { slug, n, branch, where, threads, at, files = {path → file}, drafts = {path → items}, posts, watch_until }
 
 -- PRs opened with ⌘⇧P, by tab id: { [tab] = { n, … } } (in memory; a reload forgets them).
 local viewed = {}
@@ -75,7 +79,7 @@ function M.pr_of(f)
   local repo, n = basename(f.worktree):match("^(.+)%-kitchen%-pr%-(%d+)$")
   for _, w in ipairs(repo and kitchen.workspaces() or {}) do
     if w.host == f.host and w.github_slug and basename(w.repo_path) == repo then
-      prs[key] = { slug = w.github_slug, n = tonumber(n), files = {}, drafts = {} }
+      prs[key] = { slug = w.github_slug, n = tonumber(n), where = { host = f.host, worktree = f.worktree }, files = {}, drafts = {}, posts = {} }
       return prs[key]
     end
   end
@@ -451,7 +455,7 @@ function M.remember_live(ev, slug, listed)
   for _, file in pairs(old and old.files or {}) do
     kitchen.comments.clear(file)
   end
-  prs[key] = n and { slug = slug, n = n, branch = ev.branch, files = {}, drafts = {} } or nil
+  prs[key] = n and { slug = slug, n = n, branch = ev.branch, where = { host = ev.host, worktree = ev.worktree }, files = {}, drafts = {}, posts = {} } or nil
 end
 
 -- Per tab: the last views event (to fetch its menu again after ⌘⇧L) and the
@@ -659,6 +663,9 @@ kitchen.on("comment", function(ev)
     kitchen.notify("comments go to GitHub PRs: paste a PR link into ⌘⇧P to view one", "warn")
     return
   end
+  if ev.conversation then
+    return M.post(pr, ev.text)
+  end
   pr.files[ev.path] = ev.file
   local draft = { line = ev.line, side = ev.side, title = "posting to #" .. pr.n .. "…", body = ev.text, repo = pr.slug, dim = true }
   pr.drafts[ev.path] = pr.drafts[ev.path] or {}
@@ -720,10 +727,322 @@ kitchen.command("own_changes", function(ctx)
   kitchen.view({ tab = ctx.tab })
 end, { desc = "show this tab's own worktree in its viewer again" })
 
+-- The Conversation page ---------------------------------------------------
+
+-- While a PR's Conversation page is on screen, and for WATCH seconds after a
+-- post from the kitchen (Atlantis answers minutes later), its thread is
+-- re-read every POLL seconds.
+local POLL = 15
+local WATCH = 300
+-- One compact JSON object per thread comment / review (nulls dropped).
+local ISSUE_JQ = ".[] | {id, user: .user.login, body, created_at} | with_entries(select(.value != null)) | @json"
+local REVIEW_JQ = ".[] | {id, user: .user.login, body, state, submitted_at} | with_entries(select(.value != null)) | @json"
+local REVIEW_STATES = { APPROVED = "approved", CHANGES_REQUESTED = "changes requested", COMMENTED = "reviewed", DISMISSED = "dismissed" }
+
+-- GitHub's "2026-12-04T17:03:11Z" in this mac's time: "2026-12-04 12:03".
+function M.when(iso)
+  local y, mo, d, h, mi, sec = (iso or ""):match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+  if not y then
+    return iso or ""
+  end
+  local utc = os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = sec })
+  local offset = os.time() - os.time(os.date("!*t"))
+  return os.date("%Y-%m-%d %H:%M", utc + offset)
+end
+
+-- The PR thread as kitchen.conversation entries, oldest first: its
+-- comments (gh's issue comments) and the reviews that have text.
+function M.conversation(comments, reviews)
+  local all = {}
+  for _, c in ipairs(comments or {}) do
+    local body = (c.body or ""):gsub("\r\n", "\n")
+    table.insert(all, { at = c.created_at or "", id = "c" .. c.id, title = "@" .. (c.user or "?") .. " · " .. M.when(c.created_at), body = body })
+  end
+  for _, r in ipairs(reviews or {}) do
+    if (r.body or ""):find("%S") and r.state ~= "PENDING" then
+      local body = r.body:gsub("\r\n", "\n")
+      local title = "@" .. (r.user or "?") .. " · " .. (REVIEW_STATES[r.state] or "reviewed") .. " · " .. M.when(r.submitted_at)
+      table.insert(all, { at = r.submitted_at or "", id = "r" .. r.id, title = title, body = body })
+    end
+  end
+  table.sort(all, function(a, b)
+    if a.at ~= b.at then
+      return a.at < b.at
+    end
+    return a.id < b.id
+  end)
+  for _, e in ipairs(all) do
+    e.at = nil
+  end
+  return all
+end
+
+-- An Atlantis comment's projects: { key, flags, state, detail } each, in
+-- order, or nil for any other comment. It is one project ("Ran Plan for
+-- dir: `x` workspace: `default`") or several, each under a "### 1. …"
+-- heading. `flags` pick the project in a command ("-p name", or "-d dir"
+-- and "-w ws" off the default workspace); `state` is planned, no changes,
+-- plan failed, applied or apply failed.
+function M.atlantis_comment(body)
+  local kind, head = body:match("^%s*Ran (%a+) for ([^\n]*)")
+  if not (kind == "Plan" or kind == "Apply") then
+    return nil
+  end
+  -- Several projects: one "### 1. <project>" heading each, up to the next
+  -- heading ("### Plan Summary" after the last).
+  local heads, from = {}, 1
+  while true do
+    local s, e, id = body:find("\n###%s*%d+%.%s*([^\n]*)", from)
+    if not s then
+      break
+    end
+    table.insert(heads, { s = s, e = e, id = id })
+    from = e + 1
+  end
+  local sections = {}
+  for i, h in ipairs(heads) do
+    local text = body:sub(h.e + 1, heads[i + 1] and heads[i + 1].s - 1 or #body)
+    local other = text:find("\n###")
+    table.insert(sections, { id = h.id, text = other and text:sub(1, other - 1) or text })
+  end
+  if #heads == 0 then
+    sections[1] = { id = head, text = body }
+  end
+  local out = {}
+  for _, sec in ipairs(sections) do
+    local project, dir, ws = sec.id:match("project: `([^`]+)`"), sec.id:match("dir: `([^`]+)`"), sec.id:match("workspace: `([^`]+)`")
+    if project or dir then
+      local flags = project and ("-p " .. project) or ("-d " .. dir .. ((ws and ws ~= "default") and (" -w " .. ws) or ""))
+      local t, state, detail = sec.text
+      if kind == "Plan" then
+        local add, change, destroy = t:match("Plan: (%d+) to add, (%d+) to change, (%d+) to destroy")
+        if t:find("Plan Error") or t:find("Plan Failed") then
+          state, detail = "plan failed", "plan failed"
+        elseif add then
+          state, detail = "planned", "+" .. add .. " ~" .. change .. " −" .. destroy
+        elseif t:find("No changes%.") then
+          state, detail = "no changes", "no changes"
+        else
+          state, detail = "planned", "planned"
+        end
+      else
+        if t:find("Apply Error") or t:find("Apply Failed") then
+          state, detail = "apply failed", "apply failed"
+        else
+          state, detail = "applied", "applied"
+        end
+      end
+      table.insert(out, { key = project or (dir .. ":" .. (ws or "default")), flags = flags, state = state, detail = detail })
+    end
+  end
+  return out
+end
+
+-- Each project's latest Atlantis state from `comments` (oldest first, as gh
+-- lists them): { key, flags, state, detail, at }, in the order Atlantis
+-- first named them. nil when Atlantis never commented.
+function M.atlantis(comments)
+  local by_key, order = {}, nil
+  for _, c in ipairs(comments or {}) do
+    local projects = M.atlantis_comment((c.body or ""):gsub("\r\n", "\n"))
+    for _, p in ipairs(projects or {}) do
+      order = order or {}
+      if not by_key[p.key] then
+        table.insert(order, p.key)
+      end
+      p.at = M.when(c.created_at):sub(12)
+      by_key[p.key] = p
+    end
+  end
+  if not order then
+    return nil
+  end
+  local out = {}
+  for _, k in ipairs(order) do
+    table.insert(out, by_key[k])
+  end
+  return out
+end
+
+-- The comment box's suggestions for Atlantis `projects` (M.atlantis): first
+-- the applies, projects with a plan to apply (or a failed apply) before the
+-- rest, then "atlantis apply" for all of them; then the plans, failed ones
+-- first; then "atlantis unlock". Done projects are dimmed. Nil `projects`
+-- (Atlantis never commented): none.
+function M.suggestions(projects)
+  if not projects then
+    return {}
+  end
+  local out = {}
+  local function add(text, p, dim)
+    table.insert(out, { text = text, detail = p and (p.detail .. " · " .. p.at) or "", dim = dim or false })
+  end
+  local open = 0
+  for _, pass in ipairs({ true, false }) do
+    for _, p in ipairs(projects) do
+      local todo = p.state == "planned" or p.state == "apply failed"
+      if todo == pass then
+        add("atlantis apply " .. p.flags, p, not todo)
+        open = open + (todo and 1 or 0)
+      end
+    end
+  end
+  table.insert(out, { text = "atlantis apply", detail = open .. (open == 1 and " plan to apply" or " plans to apply"), dim = open == 0 })
+  table.insert(out, { text = "atlantis plan", detail = "every project", dim = false })
+  for _, pass in ipairs({ true, false }) do
+    for _, p in ipairs(projects) do
+      if (p.state == "plan failed") == pass then
+        add("atlantis plan " .. p.flags, p, false)
+      end
+    end
+  end
+  table.insert(out, { text = "atlantis unlock", detail = "drop the PR's locks", dim = false })
+  return out
+end
+
+-- Hand `pr`'s thread (pr.thread, from the last fetch) and the posts still
+-- going to it to its viewers.
+local function show_conversation(pr)
+  if not pr.where then
+    return
+  end
+  local entries = {}
+  for _, e in ipairs(pr.thread or {}) do
+    table.insert(entries, e)
+  end
+  for _, d in ipairs(pr.posts) do
+    if not d.posted then
+      table.insert(entries, d)
+    end
+  end
+  kitchen.conversation.set(pr.where, { repo = pr.slug, entries = entries, suggestions = pr.suggestions or {} })
+end
+
+-- Lines of `res` (gh … --jq '… | @json') as tables.
+local function json_lines(res)
+  local list = {}
+  for line in (res.stdout or ""):gmatch("[^\n]+") do
+    local ok, c = pcall(kitchen.json.decode, line)
+    if ok and type(c) == "table" then
+      table.insert(list, c)
+    end
+  end
+  return list
+end
+
+-- Re-read `pr`'s thread (comments and reviews) and show it.
+function M.fetch_conversation(pr)
+  if pr.conv_fetching then
+    pr.conv_again = true
+    return
+  end
+  pr.conv_fetching = true
+  local got, failed = {}, nil
+  local function done()
+    if not (got.comments and got.reviews) then
+      return
+    end
+    pr.conv_fetching = false
+    -- Said once, not every POLL seconds while offline.
+    if failed and not pr.conv_failed then
+      kitchen.notify("couldn't read #" .. pr.n .. "'s conversation: " .. failed, "warn")
+    end
+    pr.conv_failed = failed ~= nil
+    if not failed then
+      pr.thread = M.conversation(got.comments, got.reviews)
+      pr.suggestions = M.suggestions(M.atlantis(got.comments))
+      -- Posted comments are in the thread now.
+      for i = #pr.posts, 1, -1 do
+        if pr.posts[i].posted then
+          table.remove(pr.posts, i)
+        end
+      end
+      show_conversation(pr)
+    end
+    if pr.conv_again then
+      pr.conv_again = false
+      M.fetch_conversation(pr)
+    end
+  end
+  for name, args in pairs({
+    comments = { "api", "--paginate", "repos/" .. pr.slug .. "/issues/" .. pr.n .. "/comments", "--jq", ISSUE_JQ },
+    reviews = { "api", "--paginate", "repos/" .. pr.slug .. "/pulls/" .. pr.n .. "/reviews", "--jq", REVIEW_JQ },
+  }) do
+    gh(args, function(res)
+      if res.code ~= 0 then
+        failed = failed or why(res)
+      end
+      got[name] = json_lines(res)
+      done()
+    end)
+  end
+end
+
+-- Post `text` to `pr`'s thread: a faded "posting…" entry until the thread
+-- is read again; a failed post stays, so the text isn't lost.
+function M.post(pr, text)
+  local post = { id = "post-" .. os.time() .. "-" .. #pr.posts, title = "_posting to #" .. pr.n .. "…_", body = text }
+  table.insert(pr.posts, post)
+  show_conversation(pr)
+  gh({ "api", "-X", "POST", "repos/" .. pr.slug .. "/issues/" .. pr.n .. "/comments", "-f", "body=" .. text }, function(res)
+    if res.code == 0 then
+      post.posted = true
+      pr.watch_until = os.time() + WATCH
+      kitchen.notify("comment posted to " .. pr.slug .. "#" .. pr.n)
+      M.fetch_conversation(pr)
+    else
+      post.title = "⚠ not posted: " .. why(res)
+      kitchen.notify("comment not posted: " .. why(res), "error")
+      show_conversation(pr)
+    end
+  end)
+end
+
+kitchen.on("conversation", function(ev)
+  local pr = ev.open and M.pr_of(ev)
+  if pr then
+    M.fetch_conversation(pr)
+  end
+end)
+
+kitchen.every("conversation", POLL, function()
+  local now, polled = os.time(), {}
+  for _, v in ipairs(kitchen.conversation.showing()) do
+    local pr = M.pr_of(v)
+    if pr then
+      polled[pr] = true
+      M.fetch_conversation(pr)
+    end
+  end
+  for _, pr in pairs(prs) do
+    if not polled[pr] and (pr.watch_until or 0) > now then
+      M.fetch_conversation(pr)
+    end
+  end
+  return {}
+end, { desc = "re-read the thread of the PR on screen (and of one just commented on)" })
+
+-- \ap, \aa, \au: the shown PR's comment box, filled with an Atlantis
+-- command. It never posts: pick a project from the suggestions, ⌘Enter.
+local function atlantis(text)
+  return function(ctx)
+    if not (ctx.viewer and M.pr_of({ host = ctx.host, worktree = ctx.viewer.worktree })) then
+      return kitchen.notify("the viewer isn't showing a PR", "warn")
+    end
+    kitchen.conversation.compose(ctx.tab, text)
+  end
+end
+kitchen.command("atlantis_plan", atlantis("atlantis plan "), { desc = "Atlantis: the PR's comment box with “atlantis plan” (pick a project; ⌘Enter posts)" })
+kitchen.command("atlantis_apply", atlantis("atlantis apply "), { desc = "Atlantis: the PR's comment box with “atlantis apply” (pick a project; ⌘Enter posts)" })
+kitchen.command("atlantis_unlock", atlantis("atlantis unlock"), { desc = "Atlantis: the PR's comment box with “atlantis unlock” (⌘Enter posts)" })
+kitchen.keymap("viewer", "<leader>ap", "github.atlantis_plan")
+kitchen.keymap("viewer", "<leader>aa", "github.atlantis_apply")
+kitchen.keymap("viewer", "<leader>au", "github.atlantis_unlock")
+
 -- The PR description ------------------------------------------------------
 
 -- The description page for PR `info` (a GraphQL node): title, a line of
--- facts, then the body. The file list's Description row shows it, rendered
+-- facts, then the body. The Conversation page starts with it, rendered
 -- as GitHub does in the workspace's repo (its #12, @al and SHAs linked).
 function M.description(info)
   local state = info.isDraft and "draft" or (info.state or ""):lower()

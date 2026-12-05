@@ -77,7 +77,7 @@ enabled = false
 
 Extra plugin folders: settings `plugin_dirs` (e.g. `~/Documents/dotfiles/kitchen-plugins`).
 
-## API (level 17)
+## API (level 18)
 
 A manifest's `api = N` is the level it needs: a kitchen with a lower level
 refuses the plugin (logged).
@@ -96,6 +96,7 @@ kitchen.on("stop", function() end)            -- before a reload or stop kills i
 kitchen.on("open", function(ev) end)          -- a link typed into ⌘⇧P (see Views)
 kitchen.on("comment", function(ev) end)       -- ⌘M … ⌘Enter in the viewer (see Comments)
 kitchen.on("dashboard", function(ev) end)     -- a dashboard was shown / hidden (see Dashboard)
+kitchen.on("conversation", function(ev) end)  -- a PR's Conversation page was shown / hidden (see Conversation)
 ```
 
 `ev.file = {host, worktree, path, abs}` identifies the file (pass it back to
@@ -351,8 +352,10 @@ author), a `name` (`team = true` draws it in that team's own color), a
 on hover). Its `gates` follow under "Checks": what blocks the PR's merge,
 each a `state`, a `label`, and a `note` shown on hover, or one done row
 saying nothing does. Its `labels` follow under "Labels": a pill each in
-its `color` (`#rrggbb`), its `description` on hover. Its `description` (Markdown) adds a "Description"
-row above the changed files that shows it rendered as GitHub does; ⌘⇧K
+its `color` (`#rrggbb`), its `description` on hover. Its `description`
+(Markdown) adds a "Conversation" row above the changed files: a page with
+the description rendered as GitHub does, then the entries plugins set for
+it (see Conversation); ⌘⇧K
 from the first changed file goes there. A viewer on screen sends `views` itself too (when it
 opens, when it shows a view the menu lacks, and every 2 minutes), so these
 keep up without ⌘⇧S. Rows with the same `section` go together under that header. The kitchen adds a last row for the tab's
@@ -401,6 +404,46 @@ end)
 * `kitchen.workspaces()` returns the workspaces (and their tabs) as in the
   `open` event, e.g. to find the tab a file's worktree belongs to.
 * `plugins/github` uses this for PR review comments (stored on GitHub).
+* On a PR's Conversation page the box posts to the PR's thread:
+  `ev = { conversation = true, file = { host, worktree }, text, tab }`, no
+  path or line (see Conversation).
+
+### Conversation
+
+```lua
+kitchen.conversation.set({ host = "local", worktree = "/…/repo-kitchen-pr-12" }, {
+  repo = "o/r",
+  entries = { { id = "c123", title = "@al · 2026-12-04 12:03", body = "atlantis plan" } },
+  suggestions = { { text = "atlantis apply -p infra-prod", detail = "+1 ~2 −0 · 12:05", dim = false } },
+})
+kitchen.conversation.showing()            -- { { host, worktree }, … } whose page is on screen
+kitchen.conversation.compose(tab, text)   -- the tab's viewer: its PR's page, the box filled with `text`
+kitchen.on("conversation", function(ev) end)   -- ev = { host, worktree, tab, open }
+```
+
+* A PR view (`{host, worktree}`: the worktree the viewer shows, as in
+  `ctx.viewer.worktree`) whose menu entry has a `description` has a
+  Conversation page: the description, then each entry (`title` in bold
+  over its Markdown `body`, rendered as comments are, in `repo`) as one
+  row. Each call replaces the plugin's entries and suggestions for that
+  view; the plugin's part goes when it unloads.
+* The page opens on the newest entry, and the cursor stays on its entry
+  (by `id`) when the entries change; on the newest, it follows new ones.
+  An entry with more than 30 lines or a `<details>` block is clipped to 20
+  rows until Enter (zo) shows it all, with its `<details>` open; zc, zR and
+  zM clip and show again. The page waits while its box is open.
+* ⌘M on the page, ⌘⇧M from any page of the PR, or `compose` opens the box
+  under the newest entry; ⌘Enter sends `comment` with `conversation = true`.
+  Under the box, the `suggestions` whose `text` holds every word of the
+  box's first line drop down as it changes (⌃Space shows or hides them,
+  ↑/↓ or ⌃p/⌃n move, Tab or Enter fills the box in, Esc closes the list);
+  `dim` ones are drawn faded.
+* `conversation` fires when the page comes on screen (`open = true`) and
+  leaves it (the selected tab's viewer stops showing it); refresh then and
+  from a timer for `showing()` views, as for the dashboard.
+* `plugins/github` sets the PR's thread (comments and review summaries with
+  text), re-reads it every 15 s while shown and for 5 minutes after a post,
+  and suggests Atlantis commands per project from Atlantis's comments.
 
 ### Renderings
 

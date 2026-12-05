@@ -186,6 +186,9 @@ pub enum UiCommand {
     Screenshot { path: String, reply: std::sync::mpsc::Sender<Result<(), String>> },
     /// Feed input events to the window (`kitchenctl debug keys`).
     Keys(Vec<egui::Event>),
+    /// `kitchen.conversation.compose`: the tab's viewer opens its PR's
+    /// Conversation page with the comment box filled with `text`.
+    Compose { tab_id: String, text: String },
 }
 
 #[derive(Debug, Clone)]

@@ -225,6 +225,11 @@ pub enum MenuCmd {
 pub enum FieldCmd {
     Submit,
     Cancel,
+    /// The comment box's suggestion list: show / hide, move, fill in.
+    Suggest,
+    SuggestionUp,
+    SuggestionDown,
+    AcceptSuggestion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -307,15 +312,16 @@ static PANEL: [ActionDef; 6] = [
     app("focus_terminal", Action::FocusTerminal, "back to the terminal"),
 ];
 
-static VIEWER: [ActionDef; 5] = [
+static VIEWER: [ActionDef; 6] = [
     app("file_picker", Action::FilePicker, "find a file"),
     app("focus_file_list", Action::FocusFileList, "to the file list"),
     app("focus_code", Action::FocusCode, "to the code"),
     app("next_file", Action::NextFile, "next changed file"),
     app("prev_file", Action::PrevFile, "previous changed file"),
+    app("comment_on_pr", Action::CommentOnPr, "comment on the PR (its Conversation page)"),
 ];
 
-static VIM: [ActionDef; 60] = [
+static VIM: [ActionDef; 61] = [
     vim("down", VimCmd::Down, "down"),
     vim("up", VimCmd::Up, "up"),
     vim("left", VimCmd::Left, "left"),
@@ -353,6 +359,7 @@ static VIM: [ActionDef; 60] = [
     vim("scroll_top", VimCmd::ScrollTop, "cursor line to the top"),
     vim("scroll_bottom", VimCmd::ScrollBottom, "cursor line to the bottom"),
     vim("open_fold", VimCmd::OpenFold, "open the fold"),
+    vim("close_fold", VimCmd::CloseFold, "close the fold (a long comment)"),
     vim("open_all_folds", VimCmd::OpenAllFolds, "open every fold"),
     vim("close_all_folds", VimCmd::CloseAllFolds, "fold the file again"),
     vim("enter", VimCmd::Enter, "open (outline: the symbol)"),
@@ -402,7 +409,14 @@ static MENU: [ActionDef; 2] = [def("up", Cmd::Menu(MenuCmd::Up), "up"), def("dow
 
 static DIALOG: [ActionDef; 2] = [def("submit", Cmd::Field(FieldCmd::Submit), "submit"), def("cancel", Cmd::Field(FieldCmd::Cancel), "cancel")];
 
-static INPUT: [ActionDef; 2] = [def("submit", Cmd::Field(FieldCmd::Submit), "ask / search"), def("cancel", Cmd::Field(FieldCmd::Cancel), "close")];
+static INPUT: [ActionDef; 6] = [
+    def("submit", Cmd::Field(FieldCmd::Submit), "ask / search"),
+    def("cancel", Cmd::Field(FieldCmd::Cancel), "close"),
+    def("suggest", Cmd::Field(FieldCmd::Suggest), "show / hide the comment box's suggestions"),
+    def("suggestion_up", Cmd::Field(FieldCmd::SuggestionUp), "previous suggestion"),
+    def("suggestion_down", Cmd::Field(FieldCmd::SuggestionDown), "next suggestion"),
+    def("accept_suggestion", Cmd::Field(FieldCmd::AcceptSuggestion), "fill in the suggestion"),
+];
 
 static EDIT: [ActionDef; 6] = [
     def("copy", Cmd::Edit(EditCmd::Copy), "copy"),

@@ -67,6 +67,7 @@ focus_file_list = ["cmd+shift+h"]
 focus_code = ["cmd+shift+g"]
 next_file = ["cmd+shift+j"]
 prev_file = ["cmd+shift+k"]
+comment_on_pr = ["cmd+shift+m"]   # the PR's Conversation page, its comment box open
 
 [vim]                  # normal mode in the viewer's code and in the plan
 down = ["j", "<Down>"]
@@ -106,6 +107,7 @@ scroll_center = ["zz"]
 scroll_top = ["zt"]
 scroll_bottom = ["zb"]
 open_fold = ["zo"]
+close_fold = ["zc"]
 open_all_folds = ["zR"]
 close_all_folds = ["zM"]
 enter = ["<CR>"]
@@ -161,6 +163,10 @@ cancel = ["<Esc>"]
 [input]                # the ask field under a line, the / and ? search prompt
 submit = ["<CR>"]              # ask / search (a comment is sent with panel.submit)
 cancel = ["<Esc>"]
+suggest = ["<C-Space>"]        # the comment box's suggestions (Atlantis commands): show / hide
+suggestion_up = ["<Up>", "<C-p>"]
+suggestion_down = ["<Down>", "<C-n>"]
+accept_suggestion = ["<Tab>"]   # (Enter too, while the list is open)
 
 [edit]                 # everywhere: text fields and the terminal
 copy = ["cmd+c"]

@@ -14,8 +14,10 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, CornerRadius, FontId, Galley, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 
 use super::doc::{Doc, Fold, LineKind};
+use super::suggest::{self, Suggest};
 use super::vim::{Vim, VimAction, VimCmd, Viewport};
 use crate::keybindings::{self, Cmd, FieldCmd, KeyFocus};
+use crate::plugins::conversation::Suggestion;
 use crate::plugins::decor::Reply;
 use crate::theme;
 use crate::web;
@@ -134,6 +136,8 @@ pub struct Editor {
     pub ask: bool,
     /// A ⌘⇧A follow-up: drawn under the line's cards (the thread), not above them.
     pub follow_up: bool,
+    /// The PR Conversation box: [`CodeView::suggestions`] drop down under it.
+    pub suggest: Option<Suggest>,
 }
 
 #[derive(Debug, Default)]
@@ -168,6 +172,8 @@ pub struct CodeView<'a> {
     /// `owner/repo` the doc's rendered Markdown links `#12` and `@al` to
     /// (GitHub renders it in that repo's context).
     pub repo: Option<&'a str>,
+    /// What the editor's suggestion list offers (with `Editor::suggest`).
+    pub suggestions: &'a [Suggestion],
     pub id: egui::Id,
     /// Viewer or Plan: which keys drive `vim`.
     pub focus: KeyFocus,
@@ -175,6 +181,8 @@ pub struct CodeView<'a> {
 
 /// Comment field height before it is first painted: its label and four rows.
 const EDITOR_HEIGHT: f32 = 118.0;
+/// A clipped rendered row (a long comment) shows this many text rows of it.
+const CLIP_ROWS: f32 = 20.0;
 /// Space above a card or the comment field, and under it.
 const BLOCK_TOP: f32 = 4.0;
 const BLOCK_GAP: f32 = 12.0;
@@ -229,10 +237,26 @@ impl Geometry<'_> {
                 let part = web::Part { header: None, markdown: &r.markdown };
                 let look = web::Look { size: font_size + 1.0, dim: false };
                 let mut links = Vec::new();
-                let h = web::show(&ui.painter_at(rect), paint, &[part], self.repo, &look, at, rect.right() - at.x - 16.0, &mut links);
+                let painter = ui.painter_at(rect);
+                let max = line.clip.then_some(self.row_h * CLIP_ROWS);
+                let full = web::show(&painter, paint, &[part], self.repo, &look, at, rect.right() - at.x - 16.0, max, &mut links);
                 if paint {
                     self.links.borrow_mut().extend(links);
                 }
+                let h = match max.filter(|&m| full > m) {
+                    // Clipped: a footer under the cut says how to see the rest.
+                    Some(m) => {
+                        if paint {
+                            let label = match keybindings::hint(keybindings::Place::Vim, VimCmd::Enter) {
+                                k if k.is_empty() => "▸ more".to_string(),
+                                k => format!("▸ more ({k} shows all)"),
+                            };
+                            painter.text(Pos2::new(at.x, at.y + m + 4.0), egui::Align2::LEFT_TOP, label, FontId::proportional(font_size - 1.0), theme::SUBTLE);
+                        }
+                        m + self.row_h + 4.0
+                    }
+                    None => full,
+                };
                 (None, at, (h + 8.0).max(self.row_h))
             }
             None => {
@@ -282,7 +306,7 @@ impl Geometry<'_> {
 
 impl CodeView<'_> {
     pub fn show(self, ui: &mut Ui) -> Output {
-        let CodeView { doc, vim, state, blocks, mut editor, focused, font_size, two_gutters, relative, overlay, repo, id, focus } = self;
+        let CodeView { doc, vim, state, blocks, mut editor, focused, font_size, two_gutters, relative, overlay, repo, suggestions, id, focus } = self;
         let mut out = Output::default();
         let rect = ui.available_rect_before_wrap();
         let resp = ui.interact(rect, id.with("area"), Sense::click());
@@ -618,6 +642,46 @@ impl CodeView<'_> {
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(er));
                 child.set_clip_rect(rect.intersect(ui.clip_rect()));
                 child.label(egui::RichText::new(&ed.label).font(theme::ui_font(font_size - 1.0)).color(theme::ACCENT));
+                // Taken before the field sees it, which would add a new line
+                // (⇧Enter is let through: a new line).
+                let km = keybindings::current();
+                let bound = |p: &keybindings::Press, c: FieldCmd| km.lookup(focus.input(), p) == Some(&Cmd::Field(c));
+                if ed.ask && editor_focused && ui.input_mut(|i| !i.modifiers.shift && keybindings::presses(i).into_iter().find(|p| bound(p, FieldCmd::Submit)).is_some_and(|p| keybindings::take(i, &p, true))) {
+                    out.submit_editor = true;
+                }
+                // The Conversation box's suggestions take their keys before the field does.
+                let mut fill = None;
+                let mut list = None;
+                if let Some(sg) = ed.suggest.as_mut() {
+                    sg.update(&ed.text);
+                    let matches = Suggest::matches(suggestions, &ed.text);
+                    if editor_focused {
+                        let visible = sg.visible(suggestions, &ed.text, &matches);
+                        let key_of = |p: &keybindings::Press| match km.lookup(focus.input(), p) {
+                            Some(Cmd::Field(FieldCmd::Suggest)) => Some(suggest::Key::Toggle),
+                            Some(Cmd::Field(FieldCmd::SuggestionUp)) => Some(suggest::Key::Up),
+                            Some(Cmd::Field(FieldCmd::SuggestionDown)) => Some(suggest::Key::Down),
+                            Some(Cmd::Field(FieldCmd::AcceptSuggestion | FieldCmd::Submit)) => Some(suggest::Key::Accept),
+                            Some(Cmd::Field(FieldCmd::Cancel)) => Some(suggest::Key::Close),
+                            _ => None,
+                        };
+                        let keys: Vec<suggest::Key> = ui.input_mut(|i| {
+                            keybindings::presses(i)
+                                .into_iter()
+                                .filter_map(|p| key_of(&p).filter(|&k| Suggest::wants(k, visible)).filter(|_| keybindings::take(i, &p, true)))
+                                .collect()
+                        });
+                        for k in keys {
+                            fill = fill.or(sg.key(k, &matches));
+                        }
+                    }
+                    if fill.is_none() && sg.visible(suggestions, &ed.text, &matches) {
+                        list = Some(matches);
+                    }
+                }
+                if let Some(i) = fill {
+                    ed.text = suggestions[i].text.clone();
+                }
                 let te = egui::TextEdit::multiline(&mut ed.text)
                     .id(editor_id)
                     .hint_text(if ed.ask { "Ask about this code…" } else { "Write a comment…" })
@@ -626,14 +690,24 @@ impl CodeView<'_> {
                     .font(FontId::proportional(font_size))
                     .background_color(theme::BG)
                     .text_color(theme::TEXT);
-                // Taken before the field sees it, which would add a new line
-                // (⇧Enter is let through: a new line).
-                let km = keybindings::current();
-                let bound = |p: &keybindings::Press, c: FieldCmd| km.lookup(focus.input(), p) == Some(&Cmd::Field(c));
-                if ed.ask && editor_focused && ui.input_mut(|i| !i.modifiers.shift && keybindings::presses(i).into_iter().find(|p| bound(p, FieldCmd::Submit)).is_some_and(|p| keybindings::take(i, &p, true))) {
-                    out.submit_editor = true;
-                }
                 let r = child.add(te);
+                if let (Some(m), Some(sg)) = (&list, ed.suggest.as_mut()) {
+                    if let Some(i) = sg.ui(ui.ctx(), editor_id.with("suggest"), er, rect, suggestions, m) {
+                        ed.text = suggestions[i].text.clone();
+                        fill = Some(i);
+                        r.request_focus();
+                    }
+                }
+                if let (Some(_), Some(sg)) = (fill, ed.suggest.as_mut()) {
+                    sg.accepted(&ed.text);
+                }
+                // A filled-in or prefilled box puts the cursor after its text.
+                if fill.is_some() || (ed.needs_focus && !ed.text.is_empty()) {
+                    let mut st = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(ed.text.chars().count()))));
+                    egui::TextEdit::store_state(ui.ctx(), editor_id, st);
+                    ui.ctx().request_repaint();
+                }
                 // The field grows with its text: the rows below move down next frame.
                 let h = child.min_rect().height();
                 if state.editor_h != Some(h) {
@@ -870,7 +944,7 @@ fn draw_card(painter: &egui::Painter, paint: bool, b: &Block, at: Pos2, width: f
     parts.extend(b.replies.iter().map(|r| web::Part { header: Some(r.title.as_str()), markdown: &r.body }));
     if !parts.is_empty() {
         let look = web::Look { size: font_size, dim: b.dim };
-        y += web::show(painter, paint, &parts, b.repo.as_deref(), &look, Pos2::new(left, y), inner, links);
+        y += web::show(painter, paint, &parts, b.repo.as_deref(), &look, Pos2::new(left, y), inner, None, links);
     }
     y + CARD_PAD_Y - at.y
 }

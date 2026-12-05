@@ -216,7 +216,7 @@ impl PlanView {
         let what = if end > start { format!("lines {}–{}", start + 1, end + 1) } else { format!("line {}", start + 1) };
         let who = self.engine.find_tab(&self.tab_id).map_or_else(|| self.engine.settings().ask_model, |_| "the planning agent".into());
         let label = ask_thread::ask_label(&format!("Ask {who} about {what}"));
-        self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false });
+        self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false, suggest: None });
     }
 
     /// Send the question field, with the plan, to a fork of the planning
@@ -334,6 +334,7 @@ impl PlanView {
                     needs_focus: true,
                     follow_up: false,
                     ask: false,
+                    suggest: None,
                 });
             }
             PanelCmd::Ask => self.start_ask(),
@@ -360,7 +361,7 @@ impl PlanView {
                 self.reload_comments();
                 self.poll_file(true);
             }
-            PanelCmd::ToggleDiff | PanelCmd::ToggleOutline | PanelCmd::FilePicker | PanelCmd::FocusList | PanelCmd::FocusCode | PanelCmd::ToggleFiles | PanelCmd::NextFile | PanelCmd::PrevFile | PanelCmd::Diagnostics | PanelCmd::Render(_) | PanelCmd::Open { .. } | PanelCmd::ViewMenu => {
+            PanelCmd::ToggleDiff | PanelCmd::ToggleOutline | PanelCmd::FilePicker | PanelCmd::FocusList | PanelCmd::FocusCode | PanelCmd::ToggleFiles | PanelCmd::NextFile | PanelCmd::PrevFile | PanelCmd::Diagnostics | PanelCmd::Render(_) | PanelCmd::Open { .. } | PanelCmd::ViewMenu | PanelCmd::CommentOnPr { .. } => {
                 let keys = keybindings::hint_line(&[(Place::Panel, Action::Comment.into(), "comment"), (Place::Panel, Action::Ask.into(), "ask"), (Place::Panel, Action::Submit.into(), "submit / send to agent")]);
                 self.status = Some((format!("plan reviewer: {keys}"), false));
             }
@@ -432,6 +433,7 @@ impl PlanView {
                 relative: self.engine.settings().relative_line_numbers,
                 overlay: None,
                 repo: None,
+                suggestions: &[],
                 id: egui::Id::new(("plan", &self.tab_id)),
                 focus: KeyFocus::Plan,
             }

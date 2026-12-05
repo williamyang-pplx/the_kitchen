@@ -103,6 +103,8 @@ pub struct KitchenApp {
     dashboard: HashSet<String>,
     /// The workspace plugins were last told has its dashboard on screen.
     dashboard_shown: Option<String>,
+    /// The tab and PR view plugins were last told has its Conversation page on screen.
+    conversation_shown: Option<(String, crate::plugins::conversation::PrView)>,
     /// The tab whose terminal this frame painted; the others' output does
     /// not repaint (see `hide_unpainted_terminals`).
     painted_terminal: Option<String>,
@@ -157,6 +159,7 @@ impl KitchenApp {
             palette: None,
             dashboard: HashSet::new(),
             dashboard_shown: None,
+            conversation_shown: None,
             painted_terminal: None,
         }
     }
@@ -291,6 +294,10 @@ impl KitchenApp {
                     self.injected.extend(events);
                     ctx.request_repaint();
                 }
+                UiCommand::Compose { tab_id, text } => {
+                    self.open_side_for(&tab_id, SideKind::Viewer);
+                    self.panel_command_for(&tab_id, SideKind::Viewer, PanelCmd::CommentOnPr { text: Some(text) });
+                }
             }
         }
     }
@@ -395,6 +402,7 @@ impl KitchenApp {
             Action::FilePicker => self.side_command(PanelCmd::FilePicker),
             Action::OpenPlan => self.open_side(SideKind::Plan, Some(PanelCmd::Reload)),
             Action::Comment => self.side_command(PanelCmd::Comment),
+            Action::CommentOnPr => self.side_command(PanelCmd::CommentOnPr { text: None }),
             Action::Ask => self.side_command(PanelCmd::Ask),
             Action::Submit => self.side_command(PanelCmd::Submit),
             Action::ToggleDiff => self.side_command(PanelCmd::ToggleDiff),
@@ -434,6 +442,27 @@ impl KitchenApp {
         if let Some(ws) = self.engine.selected_workspace() {
             self.dashboard.remove(&ws.row.id);
         }
+    }
+
+    /// Tell plugins which PR's Conversation page is on screen: the selected
+    /// tab's viewer, when the viewer side shows and its page is up.
+    fn sync_conversation(&mut self, tab: Option<&str>) {
+        let now = tab.filter(|_| self.side() == Some(SideKind::Viewer)).and_then(|t| {
+            let v = self.viewer_key(t).and_then(|k| self.viewers.get(&k))?;
+            Some((t.to_string(), v.conversation_view()?))
+        });
+        if now == self.conversation_shown {
+            return;
+        }
+        if let Some(plugins) = self.engine.plugins() {
+            if let Some((tab, view)) = &self.conversation_shown {
+                plugins.conversation_shown(view, tab, false);
+            }
+            if let Some((tab, view)) = &now {
+                plugins.conversation_shown(view, tab, true);
+            }
+        }
+        self.conversation_shown = now;
     }
 
     /// Tell plugins which workspace's dashboard is on screen (at most the selected one).
@@ -1441,6 +1470,7 @@ impl eframe::App for KitchenApp {
         let ws = self.engine.selected_workspace();
         let tab = ws.as_ref().and_then(|w| w.selected().cloned());
         self.sync_dashboard(ws.as_ref().map(|w| w.row.id.as_str()));
+        self.sync_conversation(tab.as_ref().map(|t| t.row.id.as_str()));
 
         egui::Panel::top("titlebar")
             .exact_size(TITLEBAR_HEIGHT)

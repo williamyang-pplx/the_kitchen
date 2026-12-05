@@ -37,10 +37,20 @@ pub struct Part<'a> {
 /// Draws `parts` at `at`, `width` wide, with `painter` (with `paint`;
 /// without, only measures) and returns the height. Links land in `links` in screen
 /// coordinates. Until WebKit's image is ready the source text stands in,
-/// so the card has a size.
+/// so the card has a size. With `max_height`, only the top `max_height`
+/// points are drawn and their links kept; the full height is still returned.
 #[allow(clippy::too_many_arguments)]
-pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, look: &Look, at: Pos2, width: f32, links: &mut Vec<(Rect, String)>) -> f32 {
+pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, look: &Look, at: Pos2, width: f32, max_height: Option<f32>, links: &mut Vec<(Rect, String)>) -> f32 {
     let width = width.max(40.0).round();
+    let clipped;
+    let painter = match max_height {
+        Some(h) => {
+            clipped = painter.with_clip_rect(painter.clip_rect().intersect(Rect::from_min_size(at, egui::vec2(width, h))));
+            &clipped
+        }
+        None => painter,
+    };
+    let bottom = max_height.map_or(f32::INFINITY, |h| at.y + h);
     let mut slot = std::collections::hash_map::DefaultHasher::new();
     let mut key = std::collections::hash_map::DefaultHasher::new();
     let htmls: Vec<_> = parts.iter().map(|p| html::get(p.markdown, repo)).collect();
@@ -69,11 +79,11 @@ pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, 
                 painter.image(texture.id(), rect.translate(at.to_vec2()), uv, Color32::WHITE);
             }
         }
-        links.extend(s.links.iter().map(|(r, href)| (r.translate(at.to_vec2()), href.clone())));
+        links.extend(s.links.iter().map(|(r, href)| (r.translate(at.to_vec2()), href.clone())).filter(|(r, _)| r.top() < bottom));
         return s.size.y;
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = page;
+    let _ = (page, bottom);
     placeholder(painter, paint, parts, look, at, width)
 }
 

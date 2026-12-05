@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, UserData, UserDataMethods, Value, Variadic, VmState};
 
+use super::conversation::{Conversation, PrView};
 use super::dashboard::Section;
 use super::decor::{self, FileKey};
 use super::jobs::{self, JobSpec};
@@ -609,6 +610,35 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
     let c = cx.clone();
     dash.set("showing", lua.create_function(move |_, ()| Ok(c.host.dashboard.showing()))?)?;
     k.set("dashboard", dash)?;
+
+    // A PR's Conversation page: kitchen.conversation.set(view, c) / .showing() / .compose(tab, text).
+    let conv = lua.create_table()?;
+    let c = cx.clone();
+    conv.set(
+        "set",
+        lua.create_function(move |lua, (view, value): (Value, Value)| {
+            let view: PrView = serde_json::from_value(to_json(lua, view)?).map_err(|e| mlua::Error::runtime(format!("kitchen.conversation.set: expected a view {{ host, worktree }}: {e}")))?;
+            let value: Conversation = serde_json::from_value(to_json(lua, value)?)
+                .map_err(|e| mlua::Error::runtime(format!("kitchen.conversation.set: expected {{ entries = {{ {{ id, title, body }} }}, suggestions = {{ {{ text, detail?, dim? }} }}, repo? }}: {e}")))?;
+            c.host.conversation.set(&c.name, view, value);
+            c.host.repaint();
+            Ok(())
+        })?,
+    )?;
+    let c = cx.clone();
+    conv.set("showing", lua.create_function(move |lua, ()| to_lua(lua, &c.host.conversation.showing()))?)?;
+    let c = cx.clone();
+    conv.set(
+        "compose",
+        lua.create_function(move |_, (tab_id, text): (String, String)| {
+            if let Some(e) = c.host.engine() {
+                e.push_ui(UiCommand::Compose { tab_id, text });
+                e.ctx.request_repaint();
+            }
+            Ok(())
+        })?,
+    )?;
+    k.set("conversation", conv)?;
 
     // UI.
     let c = cx.clone();

@@ -6,6 +6,7 @@
 //! [`decor::DecorStore`]). The host tracks everything a plugin registers, so
 //! a reload (or crash) cleans up without the plugin's help.
 
+pub mod conversation;
 pub mod dashboard;
 pub mod decor;
 pub mod jobs;
@@ -26,19 +27,21 @@ use kitchen_core::util::content_hash;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
+use conversation::{ConversationStore, PrView};
 use dashboard::DashboardStore;
 use decor::{DecorStore, FileKey};
 use crate::keybindings::Binding;
 use timers::{Fire, TimerSpec, TimerState, Timers};
 
 /// The plugin API level this build implements.
-pub const API_LEVEL: u32 = 17;
+pub const API_LEVEL: u32 = 18;
 /// Events the kitchen hands to the plugins that listen (`kitchen.on`):
 /// `open` (a link typed into ⌘⇧P, with the tab's command ctx), `comment`
 /// (a viewer comment to post), `dashboard` (a workspace's dashboard was shown
 /// or hidden), `views` (⌘⇧S wants the tab's PR menu: the tab's command ctx
-/// plus `prs`, the lines of its PR list, and `branch`, the one checked out).
-pub const EMITTED: &[&str] = &["open", "comment", "dashboard", "views"];
+/// plus `prs`, the lines of its PR list, and `branch`, the one checked out),
+/// `conversation` (a PR's Conversation page was shown or hidden).
+pub const EMITTED: &[&str] = &["open", "comment", "dashboard", "views", "conversation"];
 /// File text above this is not handed to plugins (`ev.text()` returns nil).
 pub const MAX_TEXT: usize = 2 * 1024 * 1024;
 /// Most held files replayed to a plugin after it reloads (the newest are kept).
@@ -297,6 +300,7 @@ pub struct PluginHost {
     pub decor: DecorStore,
     pub timers: Arc<Timers>,
     pub dashboard: DashboardStore,
+    pub conversation: ConversationStore,
     scheduler: AtomicBool,
     registry: Mutex<Arc<Registry>>,
     registry_gen: AtomicU64,
@@ -339,6 +343,7 @@ impl PluginHost {
             decor: DecorStore::default(),
             timers: Arc::default(),
             dashboard: DashboardStore::default(),
+            conversation: ConversationStore::default(),
             scheduler: AtomicBool::new(false),
             registry: Mutex::new(Arc::new(Registry::default())),
             registry_gen: AtomicU64::new(0),
@@ -432,6 +437,7 @@ impl PluginHost {
         self.decor.clear_owner(name);
         self.timers.drop_plugin(name);
         self.dashboard.clear_owner(name);
+        self.conversation.clear_owner(name);
         self.fail_requests(name);
     }
 
@@ -807,6 +813,14 @@ impl PluginHost {
         }
     }
 
+    /// The UI showed or hid PR view `view`'s Conversation page in tab `tab`;
+    /// tell the plugins.
+    pub fn conversation_shown(&self, view: &PrView, tab: &str, open: bool) {
+        if self.conversation.set_showing(view, open) {
+            self.emit("conversation", serde_json::json!({ "host": view.host, "worktree": view.worktree, "tab": tab, "open": open }));
+        }
+    }
+
     fn repaint(&self) {
         if let Some(e) = self.engine() {
             e.ctx.request_repaint();
@@ -1034,7 +1048,7 @@ mod tests {
     fn github_plugin_views() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
-        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, config = {}, json = {} }").exec().unwrap();
+        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
         preload_util(&lua);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
         let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
@@ -1109,7 +1123,7 @@ mod tests {
     fn github_plugin_menu() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
-        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, config = {}, json = {} }").exec().unwrap();
+        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
         preload_util(&lua);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
         let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
@@ -1171,7 +1185,7 @@ mod tests {
     fn github_plugin_labels() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
-        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, config = {}, json = {} }").exec().unwrap();
+        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
         preload_util(&lua);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
         let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
@@ -1300,7 +1314,7 @@ end)
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
         lua.load(
-            r#"kitchen = { on = function() end, command = function() end, keymap = function() end, json = {},
+            r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, json = {},
                 config = { owners_status = "[Blocking] Ownership Requirements" } }"#,
         )
         .exec()
@@ -1413,7 +1427,7 @@ end)
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
         lua.load(
-            r#"kitchen = { on = function() end, command = function() end, keymap = function() end, config = {}, json = {} }"#,
+            r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }"#,
         )
         .exec()
         .unwrap();
@@ -1431,6 +1445,82 @@ end)
         info["body"] = "Fixes #3.\r\n<!-- hint -->".into();
         let page: String = description.call(lua.to_value(&info).unwrap()).unwrap();
         assert!(page.ends_with("---\n\nFixes #3.\n<!-- hint -->\n"), "the body as GitHub has it: {page}");
+    }
+
+    /// github: the PR thread as Conversation entries (comments and reviews
+    /// with text, oldest first), each Atlantis project's latest state, and
+    /// the comment box's suggestions from it.
+    #[test]
+    fn github_plugin_conversation() {
+        use mlua::LuaSerdeExt;
+        let lua = mlua::Lua::new();
+        lua.load(r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }"#).exec().unwrap();
+        preload_util(&lua);
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
+        let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+        let call = |f: &str, args: serde_json::Value| -> serde_json::Value {
+            let f: mlua::Function = m.get(f).unwrap();
+            let args: Vec<mlua::Value> = args.as_array().unwrap().iter().map(|a| lua.to_value(a).unwrap()).collect();
+            let out: mlua::Value = f.call(mlua::MultiValue::from_vec(args)).unwrap();
+            lua.from_value(out).unwrap()
+        };
+
+        // Comments and reviews with text, by time; empty approvals and pending reviews stay out.
+        let comments = serde_json::json!([
+            { "id": 2, "user": "atlantis", "body": "Ran Plan for dir: `infra/prod` workspace: `default`\r\n\r\nPlan: 1 to add, 2 to change, 0 to destroy.", "created_at": "2026-12-04T12:05:00Z" },
+            { "id": 1, "user": "al", "body": "atlantis plan", "created_at": "2026-12-04T12:03:00Z" },
+        ]);
+        let reviews = serde_json::json!([
+            { "id": 7, "user": "bo", "body": "lgtm", "state": "APPROVED", "submitted_at": "2026-12-04T12:04:00Z" },
+            { "id": 8, "user": "cy", "body": "", "state": "APPROVED", "submitted_at": "2026-12-04T12:06:00Z" },
+            { "id": 9, "user": "dee", "body": "draft", "state": "PENDING" },
+        ]);
+        let entries = call("conversation", serde_json::json!([comments, reviews]));
+        let ids: Vec<&str> = entries.as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["c1", "r7", "c2"]);
+        assert!(entries[1]["title"].as_str().unwrap().starts_with("@bo · approved · 2026-12-04 "), "{}", entries[1]["title"]);
+        assert_eq!(entries[2]["body"], "Ran Plan for dir: `infra/prod` workspace: `default`\n\nPlan: 1 to add, 2 to change, 0 to destroy.");
+
+        // Atlantis: a multi-project plan, then an apply of one of them.
+        let multi = "Ran Plan for 3 projects:\n\n1. project: `infra-prod` dir: `infra/prod` workspace: `default`\n1. dir: `infra/staging` workspace: `staging`\n1. dir: `data` workspace: `default`\n\n---\n\n\
+### 1. project: `infra-prod` dir: `infra/prod` workspace: `default`\n<details><summary>Show Output</summary>\n\n```diff\n+ x\n```\n</details>\n\n* :arrow_forward: To **apply** this plan, comment:\n  ```shell\n  atlantis apply -p infra-prod\n  ```\n\nPlan: 1 to add, 0 to change, 0 to destroy.\n\n---\n\
+### 2. dir: `infra/staging` workspace: `staging`\n**Plan Error**\n```\nboom\n```\n\n---\n\
+### 3. dir: `data` workspace: `default`\n```diff\nNo changes. Your infrastructure matches the configuration.\n```\n\n---\n\
+### Plan Summary\n\n3 projects, 1 with changes, 1 with no changes, 1 failed\n\n* :fast_forward: To **apply** all unapplied plans from this Pull Request, comment:\n  ```shell\n  atlantis apply\n  ```\n";
+        let projects = call("atlantis_comment", serde_json::json!([multi]));
+        let got: Vec<(&str, &str, &str)> = projects.as_array().unwrap().iter().map(|p| (p["key"].as_str().unwrap(), p["flags"].as_str().unwrap(), p["state"].as_str().unwrap())).collect();
+        assert_eq!(got, [("infra-prod", "-p infra-prod", "planned"), ("infra/staging:staging", "-d infra/staging -w staging", "plan failed"), ("data:default", "-d data", "no changes")]);
+        assert_eq!(projects[0]["detail"], "+1 ~0 −0");
+        assert_eq!(call("atlantis_comment", serde_json::json!(["lgtm"])), serde_json::Value::Null, "not Atlantis");
+
+        let thread = serde_json::json!([
+            { "id": 1, "body": multi, "created_at": "2026-12-04T12:05:00Z" },
+            { "id": 2, "body": "Ran Apply for project: `infra-prod` dir: `infra/prod` workspace: `default`\n\n```diff\nApply complete!\n```", "created_at": "2026-12-04T12:20:00Z" },
+            { "id": 3, "body": "Ran Plan for dir: `infra/staging` workspace: `staging`\n\nPlan: 0 to add, 1 to change, 0 to destroy.", "created_at": "2026-12-04T12:30:00Z" },
+        ]);
+        let state = call("atlantis", serde_json::json!([thread]));
+        let got: Vec<(&str, &str)> = state.as_array().unwrap().iter().map(|p| (p["key"].as_str().unwrap(), p["state"].as_str().unwrap())).collect();
+        assert_eq!(got, [("infra-prod", "applied"), ("infra/staging:staging", "planned"), ("data:default", "no changes")], "each project's latest state, in first-named order");
+
+        let sugg = call("suggestions", serde_json::json!([state]));
+        let got: Vec<(&str, bool)> = sugg.as_array().unwrap().iter().map(|s| (s["text"].as_str().unwrap(), s["dim"].as_bool().unwrap())).collect();
+        assert_eq!(
+            got,
+            [
+                ("atlantis apply -d infra/staging -w staging", false),
+                ("atlantis apply -p infra-prod", true),
+                ("atlantis apply -d data", true),
+                ("atlantis apply", false),
+                ("atlantis plan", false),
+                ("atlantis plan -p infra-prod", false),
+                ("atlantis plan -d infra/staging -w staging", false),
+                ("atlantis plan -d data", false),
+                ("atlantis unlock", false),
+            ]
+        );
+        assert!(sugg[0]["detail"].as_str().unwrap().starts_with("+0 ~1 −0 · "), "{}", sugg[0]["detail"]);
+        assert_eq!(sugg[3]["detail"], "1 plan to apply");
+        assert_eq!(call("suggestions", serde_json::json!([])), serde_json::json!({}), "no Atlantis on the PR: no suggestions (an empty table)");
     }
 
     fn prune_module(lua: &mlua::Lua) -> mlua::Table {
@@ -2981,6 +3071,54 @@ end)
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// `kitchen.conversation`: a plugin answers the `conversation` event
+    /// with a PR view's entries and suggestions; `showing()` lists the
+    /// views on screen; `compose` asks the tab's viewer for its comment box;
+    /// a reload clears the plugin's part.
+    #[test]
+    fn plugin_conversation() {
+        let root = std::env::temp_dir().join(format!("kt-conv-{}", kitchen_core::util::new_id()));
+        let dir = root.join("thread");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.toml"), "name = \"thread\"\napi = 18\n").unwrap();
+        std::fs::write(
+            dir.join("init.lua"),
+            r#"
+kitchen.on("conversation", function(ev)
+  if ev.open then
+    local n = #kitchen.conversation.showing()
+    kitchen.conversation.set({ host = ev.host, worktree = ev.worktree }, {
+      repo = "o/r",
+      entries = { { id = "c1", title = "@al · " .. ev.tab, body = "showing " .. n } },
+      suggestions = { { text = "atlantis plan", detail = "every project" } },
+    })
+    kitchen.conversation.compose(ev.tab, "atlantis apply ")
+  end
+end)
+"#,
+        )
+        .unwrap();
+        let engine = Engine::new(egui::Context::default(), kitchen_core::db::Db::open_in_memory().unwrap()).unwrap();
+        let host = host_with(&engine, vec![root.clone()]);
+        wait(&|| !host.listeners("conversation").is_empty());
+        let view = PrView { host: "local".into(), worktree: "/w/repo-kitchen-pr-12".into() };
+        host.conversation_shown(&view, "t1", true);
+        wait(&|| host.conversation.get(&view).is_some());
+        let c = host.conversation.get(&view).unwrap();
+        assert_eq!((c.entries[0].title.as_str(), c.entries[0].body.as_str()), ("@al · t1", "showing 1"));
+        assert_eq!((c.suggestions[0].text.as_str(), c.repo.as_deref()), ("atlantis plan", Some("o/r")));
+        let pushed = std::cell::RefCell::new(Vec::new());
+        wait(&|| {
+            pushed.borrow_mut().extend(engine.take_ui_commands());
+            pushed.borrow().iter().any(|c| matches!(c, crate::engine::UiCommand::Compose { tab_id, text } if tab_id == "t1" && text == "atlantis apply "))
+        });
+        host.conversation_shown(&view, "t1", false);
+        assert!(host.conversation.showing().is_empty());
+        host.reload(Some("thread")).unwrap();
+        assert!(host.conversation.get(&view).is_none(), "cleared on unload");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_reload_drops_a_plugin_chord_that_now_collides() {
         let root = std::env::temp_dir().join(format!("kt-plugins-{}", kitchen_core::util::new_id()));
@@ -3011,7 +3149,7 @@ end)
         let repo_plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let engine = Engine::new(egui::Context::default(), kitchen_core::db::Db::open_in_memory().unwrap()).unwrap();
         let host = host_with(&engine, vec![repo_plugins]);
-        wait(&|| host.list().len() == 11 && host.registry().viewer_maps.len() == 2 && host.registry().providers.len() == 2 && host.listeners("open") == ["github"]);
+        wait(&|| host.list().len() == 11 && host.registry().viewer_maps.len() == 5 && host.registry().providers.len() == 2 && host.listeners("open") == ["github"]);
         assert!(host.has_provider("definition", "py") && !host.has_provider("definition", "rs"));
         for p in host.list() {
             assert_eq!(p.status, Status::Running, "{}", p.name);

@@ -51,6 +51,7 @@ pub enum VimCmd {
     ScrollTop,
     ScrollBottom,
     OpenFold,
+    CloseFold,
     OpenAllFolds,
     CloseAllFolds,
     Enter,
@@ -102,6 +103,8 @@ pub enum VimAction {
     Bottom,
     /// zo: open the fold under the cursor (Enter on a fold row does too).
     OpenFold,
+    /// zc: close it again (a long comment on a PR's Conversation page).
+    CloseFold,
     /// zR / zM: open every fold in the file / fold the file again.
     OpenAllFolds,
     CloseAllFolds,
@@ -423,6 +426,7 @@ impl Vim {
             VimCmd::ScrollTop => out.push(VimAction::Top),
             VimCmd::ScrollBottom => out.push(VimAction::Bottom),
             VimCmd::OpenFold => out.push(VimAction::OpenFold),
+            VimCmd::CloseFold => out.push(VimAction::CloseFold),
             VimCmd::OpenAllFolds => out.push(VimAction::OpenAllFolds),
             VimCmd::CloseAllFolds => out.push(VimAction::CloseAllFolds),
             VimCmd::JumpToDef => out.extend(self.word_under_cursor(lines).map(VimAction::JumpToDef)),
@@ -892,7 +896,7 @@ mod tests {
         assert_eq!(keys(&mut v, &b, "]c[f"), vec![VimAction::NextHunk, VimAction::PrevFile]);
         assert_eq!(keys(&mut v, &b, "zz"), vec![VimAction::Center]);
         let at = (v.line, v.col);
-        assert_eq!(keys(&mut v, &b, "zozRzM"), vec![VimAction::OpenFold, VimAction::OpenAllFolds, VimAction::CloseAllFolds]);
+        assert_eq!(keys(&mut v, &b, "zozczRzM"), vec![VimAction::OpenFold, VimAction::CloseFold, VimAction::OpenAllFolds, VimAction::CloseAllFolds]);
         assert_eq!((v.line, v.col), at, "fold keys don't move the cursor");
         keys(&mut v, &b, "V");
         assert_eq!(v.visual_lines(), Some((0, 0)));

@@ -60,7 +60,7 @@ impl Thread {
     /// The follow-up field, under the thread's cards at doc row `row`.
     pub fn editor(&self, row: usize) -> Editor {
         let label = ask_label(&format!("Follow up on “{}”", self.turns[0].question));
-        Editor { start: row, end: row, text: String::new(), label, needs_focus: true, ask: true, follow_up: true }
+        Editor { start: row, end: row, text: String::new(), label, needs_focus: true, ask: true, follow_up: true, suggest: None }
     }
 
     /// The cards under row `after`, oldest first. Asks for a repaint while

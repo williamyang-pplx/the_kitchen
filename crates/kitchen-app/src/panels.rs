@@ -40,6 +40,9 @@ pub enum PanelCmd {
     Open { path: Option<String>, line: Option<usize>, diff: Option<bool> },
     /// ⌘⇧S: open (or close) the viewer's PR menu.
     ViewMenu,
+    /// ⌘⇧M (`text: None`) or `kitchen.conversation.compose`: the PR's
+    /// Conversation page, with its comment box open (filled with `text`).
+    CommentOnPr { text: Option<String> },
 }
 
 pub struct PanelCtx<'a> {

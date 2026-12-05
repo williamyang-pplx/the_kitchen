@@ -754,6 +754,19 @@ mod tests {
         assert_eq!(km.lookup(KeyFocus::ViewerInput, &enter), Some(&Cmd::Field(FieldCmd::Submit)));
     }
 
+    /// The Conversation page's keys: ⌘⇧M in the viewer, and the comment
+    /// box's suggestion keys in its field (zc: the vim tests).
+    #[test]
+    fn conversation_keys_have_defaults() {
+        let km = Keymap::defaults();
+        assert_eq!(km.lookup(KeyFocus::Viewer, &chord("cmd+shift+m")), Some(&Cmd::App(Action::CommentOnPr)));
+        let key = |key, ctrl| Press::Key { key, mods: Mods { ctrl, ..Default::default() } };
+        assert_eq!(km.lookup(KeyFocus::ViewerInput, &key(Key::Space, true)), Some(&Cmd::Field(FieldCmd::Suggest)));
+        assert_eq!(km.lookup(KeyFocus::ViewerInput, &key(Key::Tab, false)), Some(&Cmd::Field(FieldCmd::AcceptSuggestion)));
+        assert_eq!(km.lookup(KeyFocus::ViewerInput, &key(Key::ArrowDown, false)), Some(&Cmd::Field(FieldCmd::SuggestionDown)));
+        assert_eq!(km.lookup(KeyFocus::ViewerInput, &key(Key::P, true)), Some(&Cmd::Field(FieldCmd::SuggestionUp)));
+    }
+
     #[test]
     fn plugin_keys_join_by_place_and_your_plugins_line_replaces_them() {
         use crate::plugins::{ChordEntry, CommandEntry, ViewerMap, When};

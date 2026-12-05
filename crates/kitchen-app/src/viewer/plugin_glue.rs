@@ -64,7 +64,7 @@ fn local_meta(path: &str) -> Option<String> {
 }
 
 /// "{what} — ⌘Enter sends it to {who} · Esc cancels", with the live keys.
-fn comment_label(what: &str, who: &str) -> String {
+pub(super) fn comment_label(what: &str, who: &str) -> String {
     use crate::keybindings::{FieldCmd, Place, app::Action, labelled};
     let send = format!("sends it to {who}");
     labelled(what, &[(Place::Panel, Action::Submit.into(), &send), (Place::Input, FieldCmd::Cancel.into(), "cancels")])
@@ -338,8 +338,13 @@ impl Viewer {
     }
 
     /// ⌘M: a comment field under the cursor line or visual selection. On a
-    /// line with a comment it replies to that comment.
+    /// line with a comment it replies to that comment. On the PR's
+    /// Conversation page: the box under its newest entry.
     pub(super) fn start_comment(&mut self) {
+        if self.describing {
+            self.comment_on_pr(String::new());
+            return;
+        }
         if self.browsing || self.outline || !self.current.as_ref().is_some_and(|p| self.files.contains_key(p)) {
             self.status = Some(("open a file to comment on it".into(), false));
             return;
@@ -360,7 +365,7 @@ impl Viewer {
         };
         self.reply_to = thread.and_then(|(_, id)| id);
         self.list_focus = false;
-        self.editor = Some(Editor { start, end, text: String::new(), label: comment_label(&what, &who.join(", ")), needs_focus: true, ask: false, follow_up: false });
+        self.editor = Some(Editor { start, end, text: String::new(), label: comment_label(&what, &who.join(", ")), needs_focus: true, ask: false, follow_up: false, suggest: None });
     }
 
     /// Hand the comment field to the `comment` listeners.
@@ -369,6 +374,19 @@ impl Viewer {
         let text = ed.text.trim().to_string();
         if text.is_empty() {
             self.editor = Some(ed);
+            return;
+        }
+        if self.describing {
+            // To the PR's thread: no file, no line.
+            let Some(view) = self.conversation_view() else { return };
+            let ev = serde_json::json!({
+                "conversation": true,
+                "file": { "host": view.host, "worktree": view.worktree },
+                "text": text,
+                "tab": crate::plugins::command_context(&self.engine, &self.tab_id, None),
+            });
+            let sent = self.engine.plugins().is_some_and(|p| p.emit("comment", ev));
+            self.status = Some(if sent { ("comment sent".into(), false) } else { ("no plugin took the comment".into(), true) });
             return;
         }
         let Some(path) = self.current.clone() else { return };

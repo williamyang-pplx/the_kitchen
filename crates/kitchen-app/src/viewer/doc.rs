@@ -74,11 +74,14 @@ pub struct DocLine {
     /// search, `gd` and the plugin `word` see nothing), `kind` is `Normal`,
     /// and `old_no` / `new_no` are `None` (no gutter numbers).
     pub fold: Option<Fold>,
+    /// A rendered row drawn only up to a few lines high, with a footer
+    /// saying there is more (a long comment on a PR's Conversation page).
+    pub clip: bool,
 }
 
 impl DocLine {
     pub fn plain(text: String, new_no: usize) -> Self {
-        Self { text, kind: LineKind::Normal, old_no: Some(new_no), new_no: Some(new_no), suffix: None, spans: Vec::new(), render: None, fold: None }
+        Self { text, kind: LineKind::Normal, old_no: Some(new_no), new_no: Some(new_no), suffix: None, spans: Vec::new(), render: None, fold: None, clip: false }
     }
 
     /// The first current-file line this row shows (a fold: the first one it hides).
@@ -165,7 +168,7 @@ impl Doc {
                 _ => new_no.and_then(|n| new_spans.and_then(|s| s.get(n - 1))),
             };
             let spans = spans.cloned().unwrap_or_default();
-            lines.push(DocLine { text: expand_tabs(raw), kind, old_no, new_no, suffix: None, spans, render: None, fold: None });
+            lines.push(DocLine { text: expand_tabs(raw), kind, old_no, new_no, suffix: None, spans, render: None, fold: None, clip: false });
         }
         Doc { lines }
     }
@@ -202,7 +205,7 @@ impl Doc {
             // The row's text is its source on one line, for search.
             let text: String = r.markdown.chars().map(|c| if c == '\n' || c == '\t' { ' ' } else { c }).collect();
             let kind = if added[i] { LineKind::Added } else { LineKind::Normal };
-            lines.push(DocLine { text, kind, old_no: None, new_no: Some(r.line), suffix: None, spans: Vec::new(), render: Some(Arc::new(r.clone())), fold: None });
+            lines.push(DocLine { text, kind, old_no: None, new_no: Some(r.line), suffix: None, spans: Vec::new(), render: Some(Arc::new(r.clone())), fold: None, clip: false });
         }
         Doc { lines }
     }
@@ -254,7 +257,7 @@ impl Doc {
                     // from the first row that has one, in lines.
                     let old_first = run.iter().find_map(|l| Some(l.old_no? - (l.first_no()? - first)));
                     let fold = Fold { first, last, old_first };
-                    lines.push(DocLine { text: String::new(), kind: LineKind::Normal, old_no: None, new_no: None, suffix: None, spans: Vec::new(), render: None, fold: Some(fold) });
+                    lines.push(DocLine { text: String::new(), kind: LineKind::Normal, old_no: None, new_no: None, suffix: None, spans: Vec::new(), render: None, fold: Some(fold), clip: false });
                 }
                 _ => lines.extend_from_slice(run),
             }

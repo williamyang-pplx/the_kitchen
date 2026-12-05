@@ -15,6 +15,8 @@ pub mod highlight;
 mod nav;
 pub mod picker;
 mod plugin_glue;
+mod suggest;
+mod conversation;
 mod view_menu;
 pub mod vim;
 
@@ -29,6 +31,7 @@ use kitchen_core::summaries;
 use kitchen_symbols::Symbol;
 
 use crate::engine::{Engine, MenuRow, Shown, View};
+use crate::plugins::conversation::Conversation;
 use crate::keybindings::app::Action;
 use crate::keybindings::{self, Cmd, KeyFocus, ListCmd, Matcher, Place, Step};
 use crate::links::Link;
@@ -216,6 +219,18 @@ pub struct Viewer {
     describing: bool,
     /// The description `doc` was built from.
     description_shown: Option<String>,
+    /// The conversation `doc` was built from (`kitchen.conversation.set`).
+    conversation_shown: Option<Arc<Conversation>>,
+    /// The Conversation page's rows (see `conversation::page`).
+    conv_rows: Vec<conversation::PageRow>,
+    /// `doc` is the Conversation page.
+    conv_doc: bool,
+    /// Where the page's cursor goes when it is shown again.
+    conv_spot: conversation::Spot,
+    /// Long entries of the page shown in full, by id.
+    expanded: HashSet<String>,
+    /// Text for the page's comment box, opened once the page is built.
+    compose: Option<String>,
     /// Rows of the folder doc while browsing.
     entries: Vec<Entry>,
     /// Entry to put the cursor on once the folder doc is built.
@@ -369,6 +384,12 @@ impl Viewer {
             browsing: true,
             describing: false,
             description_shown: None,
+            conversation_shown: None,
+            conv_rows: Vec::new(),
+            conv_doc: false,
+            conv_spot: conversation::Spot::Newest,
+            expanded: HashSet::new(),
+            compose: None,
             entries: Vec::new(),
             select_entry: None,
             routed: false,
@@ -733,6 +754,7 @@ impl Viewer {
                 self.fwd.clear();
             }
         }
+        self.leave_conversation();
         self.browsing = false;
         self.describing = false;
         self.goto_raw = false;
@@ -782,6 +804,7 @@ impl Viewer {
     /// Show folder `dir` in the main area, cursor on `select` if given.
     fn browse(&mut self, dir: &str, select: Option<String>) {
         self.dir = dir.trim_matches('/').to_string();
+        self.leave_conversation();
         self.browsing = true;
         self.describing = false;
         self.outline = false;
@@ -893,6 +916,9 @@ impl Viewer {
 
     /// Show the PR's description in the main area, rendered: no file is open.
     fn describe(&mut self, record: bool) {
+        if self.describing {
+            return;
+        }
         if record {
             if let Some(here) = self.here() {
                 if self.back.last() != Some(&here) {
@@ -954,6 +980,12 @@ impl Viewer {
         for a in actions {
             match a {
                 VimAction::Enter if self.browsing => self.open_entry(self.vim.line),
+                // The Conversation page: a long entry shows in full, or clips again.
+                VimAction::Enter | VimAction::OpenFold if self.describing && self.expand_entry(self.vim.line, (a == VimAction::OpenFold).then_some(true)) => {}
+                VimAction::CloseFold if self.describing && self.expand_entry(self.vim.line, Some(false)) => {}
+                VimAction::OpenAllFolds if self.describing => self.expand_all(true),
+                VimAction::CloseAllFolds if self.describing => self.expand_all(false),
+                VimAction::CloseFold => self.status = Some(("zc clips a long comment on a PR's Conversation page".into(), false)),
                 VimAction::Parent => self.browse_parent(),
                 VimAction::NextDiag => self.step_diag(true),
                 VimAction::PrevDiag => self.step_diag(false),
@@ -1015,18 +1047,7 @@ impl Viewer {
 
     fn rebuild_doc(&mut self) {
         if self.describing {
-            let entry = self.described_entry();
-            let md = entry.as_ref().and_then(|(menu, i)| menu[*i].0.description.as_deref());
-            let key = ("\0description".to_string(), false, false, true);
-            if self.doc_key.as_ref() == Some(&key) && self.description_shown.as_deref() == md {
-                return;
-            }
-            self.doc_key = Some(key);
-            self.description_shown = md.map(str::to_string);
-            self.doc = md.map(description_doc).unwrap_or_default();
-            self.doc_rev += 1;
-            self.doc_shown = None;
-            self.render_shown = None;
+            self.rebuild_conversation();
             return;
         }
         if self.browsing {
@@ -1285,6 +1306,7 @@ impl Viewer {
     pub fn command(&mut self, cmd: PanelCmd) {
         match cmd {
             PanelCmd::Comment => self.start_comment(),
+            PanelCmd::CommentOnPr { text } => self.comment_on_pr(text.unwrap_or_default()),
             PanelCmd::Ask => self.start_ask(),
             // Submit after this frame's typing reaches the editor.
             PanelCmd::Submit if self.editor.is_some() => self.submit_pending = true,
@@ -1424,7 +1446,7 @@ impl Viewer {
         let path = if self.browsing {
             format!("{}/", self.dir)
         } else if self.describing {
-            "PR description".to_string()
+            "PR conversation".to_string()
         } else {
             self.current.clone().unwrap_or_else(|| keybindings::labelled("no file", &[(Place::Viewer, Action::FilePicker.into(), "to pick")]))
         };
@@ -1578,6 +1600,7 @@ impl Viewer {
                 relative: cx.engine.settings().relative_line_numbers,
                 overlay,
                 repo: repo.as_deref(),
+                suggestions: self.conversation_shown.as_ref().filter(|_| self.describing).map_or(&[], |c| c.suggestions.as_slice()),
                 id: egui::Id::new(("viewer", &self.tab_id)),
                 focus: KeyFocus::Viewer,
             }
@@ -1834,11 +1857,12 @@ impl Viewer {
         let mut all = false;
         let (reviewers, gates, labels) = self.shown_review();
         let described = self.described_entry();
+        let comments = self.conversation().map_or(0, |c| c.entries.len());
         egui::ScrollArea::vertical().id_salt(("changes", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(theme::SPACE_S);
             review_section(ui, &reviewers, &gates, &labels);
             if let Some((menu, i)) = &described {
-                let resp = description_row(ui, &menu[*i].0.label, self.describing && self.list_focus, self.describing);
+                let resp = description_row(ui, &menu[*i].0.label, comments, self.describing && self.list_focus, self.describing);
                 if scroll && self.describing {
                     resp.scroll_to_me(None);
                 }
@@ -1914,7 +1938,7 @@ impl Viewer {
             ui.add_space(theme::SPACE_S);
             review_section(ui, &reviewers, &gates, &labels);
             if let Some((menu, i)) = &described {
-                let r = description_row(ui, &menu[*i].0.label, cursor == Some(0), self.describing);
+                let r = description_row(ui, &menu[*i].0.label, self.conversation().map_or(0, |c| c.entries.len()), cursor == Some(0), self.describing);
                 if scroll && cursor == Some(0) {
                     r.scroll_to_me(None);
                 }
@@ -2090,24 +2114,23 @@ fn label_color(hex: &str) -> egui::Color32 {
     c.lerp_to_gamma(theme::TEXT, (0.45 - luminance) / 0.45)
 }
 
-/// The PR's "DESCRIPTION": one row with its menu `label` ("#12 add
-/// retries"), which shows the description; `open` while it is shown.
-fn description_row(ui: &mut Ui, label: &str, cursor: bool, open: bool) -> egui::Response {
+/// The PR's "CONVERSATION": one row with its menu `label` ("#12 add
+/// retries") and how many `comments` its thread has, which shows the
+/// Conversation page; `open` while it is shown.
+fn description_row(ui: &mut Ui, label: &str, comments: usize, cursor: bool, open: bool) -> egui::Response {
     ui.horizontal(|ui| {
         ui.add_space(theme::SPACE_M);
-        ui.label(widgets::section_label("Description", theme::SUBTLE));
+        let mut job = widgets::section_label("Conversation", theme::SUBTLE);
+        if comments > 0 {
+            job.append(&comments.to_string(), 8.0, egui::TextFormat { font_id: theme::ui_font_semibold(theme::TEXT_SMALL), color: theme::MUTED, ..Default::default() });
+        }
+        ui.label(job);
     });
     ui.add_space(2.0);
     let text = RichText::new(label).font(theme::ui_font(theme::TEXT_BODY)).color(if open { theme::TEXT } else { theme::MUTED });
-    let r = row(ui, cursor, open, text).on_hover_text("The PR's description, as on GitHub");
+    let r = row(ui, cursor, open, text).on_hover_text("The PR's description and its thread, as on GitHub (⌘⇧M comments)");
     ui.add_space(theme::SPACE_S);
     r
-}
-
-/// PR description `md` as a doc: one row, rendered as GitHub renders it.
-fn description_doc(md: &str) -> Doc {
-    let rows = [crate::plugins::decor::RenderRow { line: 1, end_line: Some(md.lines().count().max(1)), markdown: md.to_string() }];
-    Doc::rendered(&Doc::plain(md, None), &rows)
 }
 
 /// "CHANGED FILES  n" and the lines the changes add and remove in all.

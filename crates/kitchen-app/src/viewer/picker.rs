@@ -475,7 +475,7 @@ fn footer(moves: Place, choose: &'static str) -> Vec<(String, &'static str)> {
 /// One result: the label, and its detail right-aligned and dimmer. `icon`:
 /// drawn in the `ICON_SLOT` before the label's character at that index.
 /// `lead`: a check and a swatch in the room of a menu row's icon and check.
-fn picker_row(ui: &mut egui::Ui, selected: bool, label: egui::text::LayoutJob, detail: &str, icon: Option<(RowIcon, usize, f32)>, lead: Option<Lead>) -> egui::Response {
+pub(super) fn picker_row(ui: &mut egui::Ui, selected: bool, label: egui::text::LayoutJob, detail: &str, icon: Option<(RowIcon, usize, f32)>, lead: Option<Lead>) -> egui::Response {
     let width = ui.available_width();
     let pad = egui::vec2(10.0, 5.0);
     let slot = lead.map_or(0.0, |_| ICON_SLOT + CHECK_SLOT);
