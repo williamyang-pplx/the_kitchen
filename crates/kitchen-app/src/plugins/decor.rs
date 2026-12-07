@@ -102,6 +102,78 @@ pub enum Side {
     Old,
 }
 
+/// Who wrote a post or reacted to it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Author {
+    /// "al", "atlantis".
+    pub name: String,
+    /// Picture URL (https); initials without one.
+    #[serde(default)]
+    pub avatar: Option<String>,
+    /// An app or agent: drawn with a square picture.
+    #[serde(default)]
+    pub bot: bool,
+}
+
+/// A label's color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Default,
+    Accent,
+    Success,
+    Attention,
+    Danger,
+}
+
+/// A small rounded label in a card header ("Member", "bot", "plan ready", "Outdated").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub text: String,
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+/// One kind of reaction on a post.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reaction {
+    /// What is drawn ("👍").
+    pub emoji: String,
+    /// The plugin's name for it ("THUMBS_UP"), handed back in `react`.
+    pub key: String,
+    pub count: u32,
+    /// You are among those who reacted: the pill is drawn in the accent color.
+    #[serde(default)]
+    pub mine: bool,
+    /// The first few who reacted, drawn as tiny pictures.
+    #[serde(default, deserialize_with = "list_or_empty_table")]
+    pub who: Vec<Author>,
+}
+
+/// What turns a comment into a GitHub-style card: its author, time and
+/// labels in a header, its reactions under the body. Flattened into
+/// [`Comment`], [`Reply`] and conversation entries; without `author` the
+/// plain drawing (title over body) stays.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Post {
+    #[serde(default)]
+    pub author: Option<Author>,
+    /// RFC 3339; drawn relative to now ("4 minutes ago").
+    #[serde(default)]
+    pub at: Option<String>,
+    /// After the name: "commented", "approved these changes".
+    #[serde(default)]
+    pub verb: Option<String>,
+    #[serde(default, deserialize_with = "list_or_empty_table")]
+    pub labels: Vec<Label>,
+    #[serde(default, deserialize_with = "list_or_empty_table")]
+    pub reactions: Vec<Reaction>,
+    /// The id handed back in the `react` event; no reaction button without it.
+    #[serde(default)]
+    pub react: Option<String>,
+}
+
 /// A note drawn under a line, e.g. a review comment thread.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comment {
@@ -127,16 +199,27 @@ pub struct Comment {
     /// `owner/repo`: `#12`, `@al` and commit SHAs in the text link there.
     #[serde(default)]
     pub repo: Option<String>,
+    /// The thread's first post, as a card (with `author`).
+    #[serde(flatten)]
+    pub post: Post,
+    /// The thread card's header line, e.g. "Comment on lines +40 to +41".
+    #[serde(default)]
+    pub heading: Option<String>,
+    /// Labels on the whole thread ("Outdated", "Resolved").
+    #[serde(default, deserialize_with = "list_or_empty_table")]
+    pub tags: Vec<Label>,
 }
 
 /// One reply in a comment thread.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Reply {
-    /// Its header, e.g. `@bo · 2026-10-02`.
+    /// Its header, e.g. `@bo · 2026-10-02` (unused once `post.author` is set).
     pub title: String,
     /// Markdown.
     pub body: String,
+    #[serde(flatten)]
+    pub post: Post,
 }
 
 /// One row of a plugin's rendering of a file (`kitchen.render`, e.g. the

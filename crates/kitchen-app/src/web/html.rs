@@ -72,6 +72,13 @@ pub fn set_repaint(ctx: &egui::Context) {
 }
 static REPAINT: OnceLock<egui::Context> = OnceLock::new();
 
+/// Repaint the app (something drawn from the background landed).
+pub(super) fn repaint() {
+    if let Some(ctx) = REPAINT.get() {
+        ctx.request_repaint();
+    }
+}
+
 struct Fetch {
     key: u64,
     markdown: String,

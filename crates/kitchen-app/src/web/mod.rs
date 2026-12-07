@@ -3,6 +3,7 @@
 //! off-screen page and drawn by egui as an image. Cards (review threads,
 //! ⌘⇧A answers, plan comments) and rendered documents (⌘⇧V, a PR's description) use it.
 
+pub mod avatars;
 pub mod html;
 #[cfg(target_os = "macos")]
 mod shot;
@@ -28,35 +29,40 @@ impl Hash for Look {
     }
 }
 
-/// One piece of what a card shows: a reply's header line, then Markdown.
+/// One piece of what a page shows: Markdown, between raw HTML around it
+/// (a comment card's header and footer; trusted, built by the viewer).
+#[derive(Clone, Copy, Default)]
 pub struct Part<'a> {
-    pub header: Option<&'a str>,
+    pub before: &'a str,
     pub markdown: &'a str,
+    pub after: &'a str,
+}
+
+impl<'a> Part<'a> {
+    /// Just Markdown.
+    pub fn text(markdown: &'a str) -> Self {
+        Part { markdown, ..Default::default() }
+    }
+}
+
+/// A plain reply's header line, as HTML for [`Part::before`].
+pub fn reply_header(title: &str) -> String {
+    format!("<div class=\"kitchen-reply\">{}</div>", html::escape(title))
 }
 
 /// Draws `parts` at `at`, `width` wide, with `painter` (with `paint`;
 /// without, only measures) and returns the height. Links land in `links` in screen
 /// coordinates. Until WebKit's image is ready the source text stands in,
-/// so the card has a size. With `max_height`, only the top `max_height`
-/// points are drawn and their links kept; the full height is still returned.
+/// so the card has a size.
 #[allow(clippy::too_many_arguments)]
-pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, look: &Look, at: Pos2, width: f32, max_height: Option<f32>, links: &mut Vec<(Rect, String)>) -> f32 {
+pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, look: &Look, at: Pos2, width: f32, links: &mut Vec<(Rect, String)>) -> f32 {
     let width = width.max(40.0).round();
-    let clipped;
-    let painter = match max_height {
-        Some(h) => {
-            clipped = painter.with_clip_rect(painter.clip_rect().intersect(Rect::from_min_size(at, egui::vec2(width, h))));
-            &clipped
-        }
-        None => painter,
-    };
-    let bottom = max_height.map_or(f32::INFINITY, |h| at.y + h);
     let mut slot = std::collections::hash_map::DefaultHasher::new();
     let mut key = std::collections::hash_map::DefaultHasher::new();
     let htmls: Vec<_> = parts.iter().map(|p| html::get(p.markdown, repo)).collect();
     for (p, h) in parts.iter().zip(&htmls) {
-        (p.header, p.markdown).hash(&mut slot);
-        (p.header, &**h).hash(&mut key);
+        (p.before, p.markdown, p.after).hash(&mut slot);
+        (p.before, &**h, p.after).hash(&mut key);
     }
     for h in [&mut slot, &mut key] {
         (repo, width.to_bits(), look).hash(h);
@@ -64,10 +70,9 @@ pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, 
     let page = || {
         let mut out = String::new();
         for (p, h) in parts.iter().zip(&htmls) {
-            if let Some(header) = p.header {
-                out.push_str(&format!("<div class=\"kitchen-reply\">{}</div>", html::escape(header)));
-            }
+            out.push_str(p.before);
             out.push_str(h);
+            out.push_str(p.after);
         }
         out
     };
@@ -79,18 +84,18 @@ pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, 
                 painter.image(texture.id(), rect.translate(at.to_vec2()), uv, Color32::WHITE);
             }
         }
-        links.extend(s.links.iter().map(|(r, href)| (r.translate(at.to_vec2()), href.clone())).filter(|(r, _)| r.top() < bottom));
+        links.extend(s.links.iter().map(|(r, href)| (r.translate(at.to_vec2()), href.clone())));
         return s.size.y;
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (page, bottom);
+    let _ = page;
     placeholder(painter, paint, parts, look, at, width)
 }
 
 /// The source text, faded, in place of an image that isn't ready.
 fn placeholder(painter: &Painter, paint: bool, parts: &[Part], look: &Look, at: Pos2, width: f32) -> f32 {
     let text: Vec<&str> = parts.iter().map(|p| p.markdown.trim()).collect();
-    let galley = painter.layout(text.join("\n\n"), theme::ui_font(look.size - 1.0), theme::SUBTLE, width);
+    let galley = painter.layout(text.join("\n\n"), egui::FontId::monospace(look.size - 1.0), theme::SUBTLE, width);
     let h = galley.size().y;
     if paint {
         painter.galley(at, galley, theme::SUBTLE);

@@ -77,7 +77,7 @@ enabled = false
 
 Extra plugin folders: settings `plugin_dirs` (e.g. `~/Documents/dotfiles/kitchen-plugins`).
 
-## API (level 18)
+## API (level 19)
 
 A manifest's `api = N` is the level it needs: a kitchen with a lower level
 refuses the plugin (logged).
@@ -97,6 +97,7 @@ kitchen.on("open", function(ev) end)          -- a link typed into ⌘⇧P (see 
 kitchen.on("comment", function(ev) end)       -- ⌘M … ⌘Enter in the viewer (see Comments)
 kitchen.on("dashboard", function(ev) end)     -- a dashboard was shown / hidden (see Dashboard)
 kitchen.on("conversation", function(ev) end)  -- a PR's description or comments was shown / hidden (see Conversation)
+kitchen.on("react", function(ev) end)         -- a reaction picked on a comment card (see Cards)
 ```
 
 `ev.file = {host, worktree, path, abs}` identifies the file (pass it back to
@@ -404,6 +405,10 @@ end)
 * `kitchen.workspaces()` returns the workspaces (and their tabs) as in the
   `open` event, e.g. to find the tab a file's worktree belongs to.
 * `plugins/github` uses this for PR review comments (stored on GitHub).
+* With an `author`, a comment is drawn as a GitHub-style thread card
+  instead (see Cards): `heading` ("Comment on lines +40 to +41") and
+  `tags` (`Outdated`, `Resolved`) atop it, then a row per post, the first
+  from the comment's own card fields, then each reply's.
 * On a PR's Comments page the box posts to the PR's thread:
   `ev = { conversation = true, file = { host, worktree }, text, tab }`, no
   path or line (see Conversation).
@@ -447,6 +452,41 @@ kitchen.on("conversation", function(ev) end)   -- ev = { host, worktree, tab, op
 * `plugins/github` sets the PR's thread (comments and review summaries with
   text), re-reads it every 15 s while shown and for 5 minutes after a post,
   and suggests Atlantis commands per project from Atlantis's comments.
+
+### Cards
+
+```lua
+-- On a comment, each reply, and a conversation entry:
+{ author = { name = "al", avatar = "https://avatars.githubusercontent.com/u/1?s=80", bot = false },
+  at = "2026-12-04T12:03:00Z", verb = "commented",
+  labels = { { text = "Member" }, { text = "plan ready", tone = "success" } },   -- tone: accent, success, attention, danger
+  reactions = { { emoji = "👍", key = "THUMBS_UP", count = 3, mine = true,
+                  who = { { name = "bo", avatar = "https://…" } } } },
+  react = "IC_kwDO…" }                                      -- handed back in `react`
+-- A conversation entry only:  review = "approved" | "changes_requested" | "commented" | "dismissed"
+
+kitchen.reactions({ { emoji = "👍", key = "THUMBS_UP" }, … })   -- what a card's smiley offers
+kitchen.on("react", function(ev)
+  -- ev = { target = <react>, key, add, conversation, file = { host, worktree, path? }, tab }
+end)
+```
+
+* A post with an `author` is drawn after GitHub's comment card, in the
+  kitchen's colors: the author's picture (round; a rounded square for a
+  `bot`), bold name, `verb` and `at` as GitHub says it ("4 minutes ago",
+  "yesterday", "Dec 4"), the `labels` as pills (a `bot` gets a "bot" one),
+  then the body, then the `reactions` as pills with the first three in
+  `who` as tiny pictures (a lone bot by name; yours in the accent color).
+  On the Comments page each card sits beside a timeline rail; an entry
+  with a `review` is a badge on the rail with its `verb`.
+* Pictures are downloaded once into `~/.kitchen/cache/avatars/` and drawn
+  from there (initials until they land; a day-old copy is fetched again).
+* A post with `react` gets a smiley: a click opens a row of the
+  `kitchen.reactions` choices on its card; picking one, or clicking a
+  reaction pill, sends `react` (`add = false` for one you gave) and closes
+  the row. The plugin adds or removes it and sets the posts again.
+* Every rendered Markdown (comments, the PR description, ⌘⇧V files) is
+  set in Menlo, like the kitchen's terminal and code view.
 
 ### Renderings
 
@@ -609,4 +649,7 @@ The reasons behind the API, for whoever changes the host. History is in git.
   widgets couldn't match GitHub's spacing, list markers and bold, and live
   web views would lag the code by a frame while scrolling, cover egui's menus
   and take keys from vim. The cost: no text selection inside rendered
-  Markdown.
+  Markdown. Comment cards are HTML around the rendered body, built by the
+  host from plugin data (`viewer/cards.rs`), so any plugin gets the same
+  cards; their clicks come back as `kitchen:` links. Pictures are `data:`
+  URLs from a disk cache, so a snapshot never waits on the network.

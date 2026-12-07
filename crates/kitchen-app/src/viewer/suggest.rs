@@ -99,10 +99,7 @@ impl Suggest {
                 ui.set_width(field.width());
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 for (row, &i) in matches.iter().enumerate().skip(first).take(shown) {
-                    let s = &items[i];
-                    let color = if s.dim { theme::DIM } else { theme::TEXT };
-                    let label = egui::text::LayoutJob::simple_singleline(s.text.clone(), egui::FontId::monospace(12.5), color);
-                    if super::picker::picker_row(ui, row == self.sel, label, &s.detail, None, None).clicked() {
+                    if suggestion_row(ui, &items[i], row == self.sel).clicked() {
                         clicked = Some(i);
                     }
                 }
@@ -110,6 +107,26 @@ impl Suggest {
         });
         clicked
     }
+}
+
+/// One row of the list: the suggestion's text, its detail dimmed at the
+/// right, both in Menlo like the box above it.
+fn suggestion_row(ui: &mut egui::Ui, s: &Suggestion, selected: bool) -> egui::Response {
+    let font = egui::FontId::monospace(12.5);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if selected { theme::SELECTED } else if resp.hovered() { theme::HOVER } else { egui::Color32::TRANSPARENT };
+        ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+        let detail = ui.painter().layout_no_wrap(s.detail.clone(), egui::FontId::monospace(11.5), theme::SUBTLE);
+        let right = rect.right() - 10.0;
+        ui.painter().galley(Pos2::new(right - detail.size().x, rect.center().y - detail.size().y / 2.0), detail.clone(), theme::SUBTLE);
+        let width = (right - detail.size().x - 16.0 - (rect.left() + 10.0)).max(20.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(s.text.clone(), font, if s.dim { theme::DIM } else { theme::TEXT });
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        let text = ui.painter().layout_job(job);
+        ui.painter().galley(Pos2::new(rect.left() + 10.0, rect.center().y - text.size().y / 2.0), text, theme::TEXT);
+    }
+    resp
 }
 
 #[cfg(test)]

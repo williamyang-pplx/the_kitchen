@@ -54,6 +54,65 @@ html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
 .markdown-body > :first-child { margin-top: 0 !important; }
 .markdown-body > :last-child { margin-bottom: 0 !important; }
 .kitchen-reply { margin: 14px 0 6px; padding-top: 10px; border-top: 1px solid #3b4261; color: #737aa2; font-size: 0.85em; }
+/* One font for everything the viewer renders: Menlo, as in the kitchen's terminal and code view. */
+.markdown-body, .markdown-body * { font-family: Menlo, "Apple Color Emoji", "Apple Symbols", monospace !important; }
+/* Comment cards (viewer/cards.rs), after GitHub's, in the kitchen's palette. */
+.kc-entry { position: relative; display: flex; align-items: flex-start; gap: 24px; }
+.kc-gutter { flex: none; width: 40px; }
+.kc-av { display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; vertical-align: middle; flex: none; object-fit: cover; color: #1a1b26; font-weight: 700; }
+.kc-av.kc-sq { border-radius: 25%; }
+.kc-card { position: relative; flex: 1; min-width: 0; border: 1px solid #3b4261; border-radius: 6px; background: #1a1b26; }
+.kc-caret::before, .kc-caret::after { content: ""; position: absolute; width: 0; height: 0; border-style: solid; border-color: transparent; }
+.kc-caret::before { top: 12px; left: -8px; border-width: 8px 8px 8px 0; border-right-color: #3b4261; }
+.kc-caret::after { top: 13px; left: -7px; border-width: 7px 7px 7px 0; border-right-color: #1f2335; }
+.kc-head, .kc-thead, .kc-phead, .kc-event { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kc-head { padding: 6px 12px; background: #1f2335; border-bottom: 1px solid #3b4261; border-radius: 6px 6px 0 0; font-size: 0.92em; }
+.kc-name { color: #c0caf5; font-weight: 700; }
+.kc-muted { color: #737aa2; }
+.kc-sp { flex: 1; }
+.kc-body { padding: 10px 12px; }
+.kc-body > :first-child { margin-top: 0 !important; }
+.kc-body > :last-child { margin-bottom: 0 !important; }
+.kc-clip { max-height: 22em; overflow: hidden; position: relative; }
+.kc-clip::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4em; background: linear-gradient(rgba(26,27,38,0), #1a1b26); }
+.kc-more { padding: 0 12px 8px; color: #737aa2; font-size: 0.85em; }
+.kc-btn { border: 1px solid #3b4261; border-radius: 6px; padding: 1px 8px; color: #7aa2f7; }
+.kc-label { display: inline-flex; align-items: center; height: 1.6em; padding: 0 0.55em; border: 1px solid #3b4261; border-radius: 999px; font-size: 0.82em; color: #737aa2; line-height: 1; white-space: nowrap; }
+.kc-label.kc-accent { color: #7aa2f7; border-color: #3d59a1; }
+.kc-label.kc-success { color: #9ece6a; border-color: #4f6b35; }
+.kc-label.kc-attention { color: #e0af68; border-color: #7a5d2e; }
+.kc-label.kc-danger { color: #f7768e; border-color: #7d3b4a; }
+.markdown-body a.kc-smiley { display: inline-flex; color: #737aa2; text-decoration: none; padding: 1px 3px; border-radius: 6px; }
+.kc-reacts, .kc-picker { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; }
+.kc-post .kc-reacts, .kc-post .kc-picker { padding: 6px 0 0 32px; }
+.markdown-body a.kc-pill, .kc-pill { display: inline-flex; align-items: center; gap: 4px; height: 1.85em; padding: 0 0.6em; border: 1px solid #3b4261; border-radius: 999px; background: #1f2335; color: #737aa2; font-size: 0.85em; text-decoration: none; }
+.kc-pill b { color: #c0caf5; }
+.kc-pill.kc-mine { border-color: #3d59a1; background: rgba(122,162,247,0.14); }
+.kc-pill.kc-mine b { color: #7aa2f7; }
+.kc-who { display: inline-flex; }
+.kc-who .kc-av { margin-left: -4px; border: 1.5px solid #1f2335; }
+.kc-who .kc-av:first-child { margin-left: 0; }
+.kc-picker { padding-top: 2px; }
+.markdown-body a.kc-pick { display: inline-flex; align-items: center; justify-content: center; width: 2em; height: 2em; border: 1px solid #3b4261; border-radius: 6px; background: #16161e; text-decoration: none; }
+.markdown-body a.kc-pick.kc-mine { border-color: #3d59a1; background: rgba(122,162,247,0.14); }
+.kc-review { display: block; padding-left: 82px; }
+.kc-review .kc-sub { margin-left: -18px; }
+.kc-badge { position: absolute; left: 40px; top: 0; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid #1a1b26; background: #292e42; color: #737aa2; font-weight: 700; }
+.kc-badge.kc-approved { background: #2b3a24; color: #9ece6a; }
+.kc-badge.kc-changes { background: #3d2430; color: #f7768e; }
+.kc-event { min-height: 32px; color: #737aa2; font-size: 0.92em; }
+.kc-event b { color: #c0caf5; }
+.kc-sub { margin-top: 6px; }
+.kc-thread { border: 1px solid #3b4261; border-radius: 6px; background: #1a1b26; }
+.kc-thread.kc-faded { opacity: 0.7; }
+.kc-thead { padding: 6px 12px; background: #1f2335; border-bottom: 1px solid #3b4261; border-radius: 6px 6px 0 0; color: #737aa2; font-size: 0.85em; }
+.kc-post { padding: 8px 12px; border-bottom: 1px solid #292e42; }
+.kc-phead { margin-bottom: 4px; font-size: 0.92em; }
+.kc-pbody { padding-left: 32px; }
+.kc-pbody > :first-child { margin-top: 0 !important; }
+.kc-pbody > :last-child { margin-bottom: 0 !important; }
+.kc-tfoot { padding: 8px 12px; }
+.kc-reply { display: block; border: 1px solid #3b4261; border-radius: 6px; padding: 3px 10px; color: #565f89; background: #16161e; font-size: 0.9em; }
 </style></head><body><article class="markdown-body" id="c"></article><script>
 function kitchenReport(key) {
   const c = document.getElementById('c');

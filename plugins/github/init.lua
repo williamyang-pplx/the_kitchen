@@ -14,7 +14,8 @@
 -- as on GitHub; the thread is re-read every 15 s while either is shown. ⌘M there (⌘⇧M from any page of the PR) posts to
 -- the thread; \ap, \aa and \au fill the box with an Atlantis command, and
 -- the box suggests each project's plan / apply from Atlantis's latest
--- comments. ⌘⇧; picks a label to add to or remove from the shown PR, and
+-- comments. Comments draw as GitHub's cards (pictures, roles, Atlantis
+-- status, reactions; a comment's smiley or a pill reacts). ⌘⇧; picks a label to add to or remove from the shown PR, and
 -- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S
 -- menu, the row under the cursor).
 
@@ -24,9 +25,6 @@ local M = {}
 local REFRESH = 60
 -- Re-list a repo's labels for ⌘⇧; when the list is older than this.
 local LABELS_REFRESH = 600
--- One compact JSON object per comment (nulls dropped).
-local JQ = ".[] | {id, in_reply_to_id, path, line, original_line, start_line, side, subject_type,"
-  .. " user: .user.login, body, created_at} | with_entries(select(.value != null)) | @json"
 
 -- The PRs whose worktrees the viewer has shown, by "<host>:<worktree path>"
 -- (a repo can be a workspace both here and on a devbox). A tab's own
@@ -527,57 +525,216 @@ kitchen.on("views", menu)
 
 -- Review comments ---------------------------------------------------------
 
--- gh comments → threads (a root comment and its replies), oldest first.
-function M.threads(list)
-  table.sort(list, function(a, b)
-    return a.created_at < b.created_at
-  end)
-  local by_id, roots = {}, {}
-  for _, c in ipairs(list) do
-    local parent = c.in_reply_to_id and by_id[c.in_reply_to_id]
-    if parent then
-      table.insert(parent.replies, c)
-      by_id[c.id] = parent
-    else
-      local t = { root = c, replies = {} }
-      by_id[c.id] = t
-      table.insert(roots, t)
-    end
+-- A PR's comments as the viewer draws them ---------------------------------
+
+-- A JSON null (`kitchen.json.null`) as nil.
+local function val(v)
+  if v == kitchen.json.null then
+    return nil
   end
-  return roots
+  return v
 end
 
--- Threads on `path` as kitchen.comments items: the root as the card, each
--- reply under its own header, and `slug` for the #12 / @al / SHA links.
-function M.items(threads, path, slug)
+-- The nodes of GraphQL connection `c` (or none).
+local function nodes(c)
+  return type(val(c)) == "table" and type(val(c.nodes)) == "table" and c.nodes or {}
+end
+
+-- GitHub's reactions, in its picker's order, and what they draw.
+local REACTIONS = {
+  { key = "THUMBS_UP", emoji = "👍" },
+  { key = "THUMBS_DOWN", emoji = "👎" },
+  { key = "LAUGH", emoji = "😄" },
+  { key = "HOORAY", emoji = "🎉" },
+  { key = "CONFUSED", emoji = "😕" },
+  { key = "HEART", emoji = "❤️" },
+  { key = "ROCKET", emoji = "🚀" },
+  { key = "EYES", emoji = "👀" },
+}
+kitchen.reactions(REACTIONS)
+
+-- Author associations as GitHub labels them.
+local ASSOCIATIONS = {
+  OWNER = "Owner",
+  MEMBER = "Member",
+  COLLABORATOR = "Collaborator",
+  CONTRIBUTOR = "Contributor",
+  FIRST_TIME_CONTRIBUTOR = "First-time contributor",
+  FIRST_TIMER = "First-time contributor",
+}
+
+local ACTOR = "__typename login avatarUrl(size: 80)"
+local POST = "id databaseId author { " .. ACTOR .. " } authorAssociation body"
+  .. " reactionGroups { content viewerHasReacted reactors(first: 3) { totalCount nodes { __typename ... on Actor { login avatarUrl(size: 32) } } } }"
+
+-- The GraphQL query for PR `n` of `slug`: who you are, its author, its
+-- thread (the last 100 comments and reviews) and its review threads (the
+-- first 100, each with its first 100 comments), with authors, roles and
+-- reactions.
+function M.thread_query(slug, n)
+  local owner, name = slug:match("^([^/]+)/(.+)$")
+  return "query { viewer { login avatarUrl(size: 80) } repository(owner: " .. gql_string(owner) .. ", name: " .. gql_string(name) .. ") {"
+    .. " pullRequest(number: " .. n .. ") { author { login }"
+    .. " comments(last: 100) { nodes { " .. POST .. " createdAt } }"
+    .. " reviews(last: 100) { nodes { " .. POST .. " state submittedAt } }"
+    .. " reviewThreads(first: 100) { nodes { isResolved isOutdated path line originalLine startLine originalStartLine diffSide subjectType"
+    .. " comments(first: 100) { nodes { " .. POST .. " createdAt } } } } } } }"
+end
+
+-- GraphQL actor `a` as a card's author: name, picture, bot.
+function M.author(a)
+  a = val(a)
+  if type(a) ~= "table" then
+    return { name = "ghost" }
+  end
+  return { name = a.login or "?", avatar = val(a.avatarUrl), bot = a.__typename == "Bot" }
+end
+
+-- GraphQL reaction groups as pills: GitHub's order, only those someone gave.
+function M.reactions(groups)
+  local by = {}
+  for _, g in ipairs(val(groups) or {}) do
+    by[g.content] = g
+  end
   local out = {}
-  for _, t in ipairs(threads) do
-    local c = t.root
-    if c.path == path then
-      local outdated = c.line == nil and c.subject_type ~= "file"
-      local last = c.line or c.original_line
-      local where = (c.start_line and last and ("L" .. c.start_line .. "–" .. last)) or (last and ("L" .. last)) or "file"
-      local title = "@" .. (c.user or "?") .. " · " .. where .. " · " .. (c.created_at or ""):sub(1, 10)
+  for _, r in ipairs(REACTIONS) do
+    local g = by[r.key]
+    local reactors = g and val(g.reactors)
+    local count = reactors and reactors.totalCount or 0
+    if count > 0 then
+      local who = {}
+      for _, a in ipairs(nodes(reactors)) do
+        table.insert(who, M.author(a))
+      end
+      table.insert(out, { emoji = r.emoji, key = r.key, count = count, mine = val(g.viewerHasReacted) == true, who = who })
+    end
+  end
+  return out
+end
+
+-- The status label an Atlantis comment's `projects` (M.atlantis_comment) get.
+function M.status_label(projects)
+  local seen = {}
+  for _, p in ipairs(projects) do
+    seen[p.state] = true
+  end
+  if seen["apply failed"] then
+    return { text = "apply failed", tone = "danger" }
+  elseif seen["plan failed"] then
+    return { text = "plan failed", tone = "danger" }
+  elseif seen["planned"] then
+    return { text = "plan ready", tone = "success" }
+  elseif seen["applied"] then
+    return { text = "applied", tone = "success" }
+  end
+  return { text = "no changes" }
+end
+
+-- A post's labels: Author (the PR's), its association, and an Atlantis
+-- comment's status.
+function M.post_labels(node, pr_author)
+  local out = {}
+  local a = val(node.author)
+  if type(a) == "table" and a.login == pr_author then
+    table.insert(out, { text = "Author" })
+  end
+  local assoc = ASSOCIATIONS[val(node.authorAssociation) or ""]
+  if assoc then
+    table.insert(out, { text = assoc })
+  end
+  local projects = M.atlantis_comment(((val(node.body) or ""):gsub("\r\n", "\n")))
+  if projects and #projects > 0 then
+    table.insert(out, M.status_label(projects))
+  end
+  return out
+end
+
+-- GraphQL comment or review `node` as a card's post: author, time `at`,
+-- `verb`, labels, reactions, and its node id to react with.
+function M.post_of(node, verb, at, pr_author)
+  return {
+    author = M.author(node.author),
+    at = val(at),
+    verb = verb,
+    labels = M.post_labels(node, pr_author),
+    reactions = M.reactions(node.reactionGroups),
+    react = val(node.id),
+  }
+end
+
+-- How a review's state reads, and its badge.
+local REVIEWS = {
+  APPROVED = { "approved these changes", "approved" },
+  CHANGES_REQUESTED = { "requested changes", "changes_requested" },
+  COMMENTED = { "reviewed", "commented" },
+  DISMISSED = { "dismissed a review", "dismissed" },
+}
+
+-- PR node `p`'s thread as kitchen.conversation entries, oldest first: its
+-- comments and the reviews that have text.
+function M.conversation(p)
+  local pr_author = val(p.author) and p.author.login
+  local all = {}
+  for _, c in ipairs(nodes(p.comments)) do
+    local e = M.post_of(c, "commented", c.createdAt, pr_author)
+    e.id, e.body = c.id, ((val(c.body) or ""):gsub("\r\n", "\n"))
+    table.insert(all, e)
+  end
+  for _, r in ipairs(nodes(p.reviews)) do
+    local how = REVIEWS[r.state]
+    if how and (val(r.body) or ""):find("%S") then
+      local e = M.post_of(r, how[1], r.submittedAt, pr_author)
+      e.id, e.body, e.review = r.id, r.body:gsub("\r\n", "\n"), how[2]
+      table.insert(all, e)
+    end
+  end
+  table.sort(all, function(a, b)
+    if (a.at or "") ~= (b.at or "") then
+      return (a.at or "") < (b.at or "")
+    end
+    return a.id < b.id
+  end)
+  return all
+end
+
+-- Review threads `threads` (GraphQL nodes) on `path` as kitchen.comments
+-- items: one card per thread, headed by the lines it is on and labelled
+-- Outdated / Resolved, a row per comment; `slug` for the #12 / @al / SHA
+-- links. Its id (the first comment's) is what a reply goes to.
+function M.items(threads, path, slug, pr_author)
+  local out = {}
+  for _, t in ipairs(threads or {}) do
+    local list = nodes(t.comments)
+    local root = list[1]
+    if t.path == path and root then
+      local outdated = t.isOutdated == true
+      local line, last = val(t.line), val(t.line) or val(t.originalLine)
+      local first = val(t.startLine) or val(t.originalStartLine)
+      local sign = t.diffSide == "LEFT" and "-" or "+"
+      local heading = (t.subjectType == "FILE" or not last) and "Comment on the file"
+        or (first and first ~= last) and ("Comment on lines " .. sign .. first .. " to " .. sign .. last)
+        or ("Comment on line " .. sign .. last)
+      local tags = {}
       if outdated then
-        title = title .. " · outdated"
+        table.insert(tags, { text = "Outdated", tone = "attention" })
       end
-      if #t.replies > 0 then
-        title = title .. " · " .. #t.replies .. (#t.replies == 1 and " reply" or " replies")
+      if t.isResolved == true then
+        table.insert(tags, { text = "Resolved", tone = "success" })
       end
-      local replies = {}
-      for _, r in ipairs(t.replies) do
-        table.insert(replies, { title = "@" .. (r.user or "?") .. " · " .. (r.created_at or ""):sub(1, 10), body = r.body or "" })
+      local item = M.post_of(root, nil, root.createdAt, pr_author)
+      item.id = tostring(root.databaseId)
+      item.line = (not outdated) and line or nil
+      item.side = t.diffSide == "LEFT" and "old" or "new"
+      item.title = "@" .. item.author.name .. " · " .. heading
+      item.body = ((val(root.body) or ""):gsub("\r\n", "\n"))
+      item.repo, item.dim, item.heading, item.tags = slug, outdated or t.isResolved == true, heading, tags
+      item.replies = {}
+      for i = 2, #list do
+        local r = M.post_of(list[i], nil, list[i].createdAt, pr_author)
+        r.title, r.body = "@" .. r.author.name, ((val(list[i].body) or ""):gsub("\r\n", "\n"))
+        table.insert(item.replies, r)
       end
-      table.insert(out, {
-        id = tostring(c.id),
-        line = (not outdated) and c.line or nil,
-        side = c.side == "LEFT" and "old" or "new",
-        title = title,
-        body = c.body or "",
-        replies = replies,
-        repo = slug,
-        dim = outdated,
-      })
+      table.insert(out, item)
     end
   end
   return out
@@ -609,40 +766,12 @@ end
 
 local function render(pr)
   for path, file in pairs(pr.files) do
-    local items = pr.threads and M.items(pr.threads, path, pr.slug) or {}
+    local items = pr.review_threads and M.items(pr.review_threads, path, pr.slug, pr.author) or {}
     for _, d in ipairs(pr.drafts[path] or {}) do
       table.insert(items, d)
     end
     kitchen.comments.set(file, items)
   end
-end
-
-local function fetch(pr)
-  if pr.fetching then
-    pr.again = true
-    return
-  end
-  pr.fetching = true
-  gh({ "api", "--paginate", "repos/" .. pr.slug .. "/pulls/" .. pr.n .. "/comments", "--jq", JQ }, function(res)
-    pr.fetching = false
-    if res.code ~= 0 then
-      kitchen.notify("couldn't read #" .. pr.n .. "'s comments: " .. why(res), "warn")
-    else
-      local list = {}
-      for line in res.stdout:gmatch("[^\n]+") do
-        local ok, c = pcall(kitchen.json.decode, line)
-        if ok and type(c) == "table" then
-          table.insert(list, c)
-        end
-      end
-      pr.threads, pr.at = M.threads(list), os.time()
-      render(pr)
-    end
-    if pr.again then
-      pr.again = false
-      fetch(pr)
-    end
-  end)
 end
 
 kitchen.on("file_opened", function(ev)
@@ -652,8 +781,8 @@ kitchen.on("file_opened", function(ev)
   end
   pr.files[ev.file.path] = ev.file
   render(pr)
-  if not pr.threads or os.time() - pr.at >= REFRESH then
-    fetch(pr)
+  if not pr.review_threads or os.time() - (pr.at or 0) >= REFRESH then
+    M.fetch(pr)
   end
 end)
 
@@ -680,7 +809,7 @@ kitchen.on("comment", function(ev)
         end
       end
       kitchen.notify("comment posted to " .. pr.slug .. "#" .. pr.n)
-      fetch(pr)
+      M.fetch(pr)
     else
       draft.title, draft.dim = "⚠ not posted: " .. why(res) .. " (⌘M to try again)", false
       kitchen.notify("comment not posted: " .. why(res), "error")
@@ -717,11 +846,11 @@ end)
 kitchen.command("refresh_comments", function(ctx)
   local pr = ctx.viewer and M.pr_of({ host = ctx.host, worktree = ctx.viewer.worktree })
   if pr then
-    fetch(pr)
+    M.fetch(pr)
   else
     kitchen.notify("the viewer isn't showing a PR", "warn")
   end
-end, { desc = "re-read the shown PR's review comments from GitHub" })
+end, { desc = "re-read the shown PR's comments from GitHub" })
 
 kitchen.command("own_changes", function(ctx)
   kitchen.view({ tab = ctx.tab })
@@ -734,10 +863,6 @@ end, { desc = "show this tab's own worktree in its viewer again" })
 -- re-read every POLL seconds.
 local POLL = 15
 local WATCH = 300
--- One compact JSON object per thread comment / review (nulls dropped).
-local ISSUE_JQ = ".[] | {id, user: .user.login, body, created_at} | with_entries(select(.value != null)) | @json"
-local REVIEW_JQ = ".[] | {id, user: .user.login, body, state, submitted_at} | with_entries(select(.value != null)) | @json"
-local REVIEW_STATES = { APPROVED = "approved", CHANGES_REQUESTED = "changes requested", COMMENTED = "reviewed", DISMISSED = "dismissed" }
 
 -- GitHub's "2026-12-04T17:03:11Z" in this mac's time: "2026-12-04 12:03".
 function M.when(iso)
@@ -748,33 +873,6 @@ function M.when(iso)
   local utc = os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = sec })
   local offset = os.time() - os.time(os.date("!*t"))
   return os.date("%Y-%m-%d %H:%M", utc + offset)
-end
-
--- The PR thread as kitchen.conversation entries, oldest first: its
--- comments (gh's issue comments) and the reviews that have text.
-function M.conversation(comments, reviews)
-  local all = {}
-  for _, c in ipairs(comments or {}) do
-    local body = (c.body or ""):gsub("\r\n", "\n")
-    table.insert(all, { at = c.created_at or "", id = "c" .. c.id, title = "@" .. (c.user or "?") .. " · " .. M.when(c.created_at), body = body })
-  end
-  for _, r in ipairs(reviews or {}) do
-    if (r.body or ""):find("%S") and r.state ~= "PENDING" then
-      local body = r.body:gsub("\r\n", "\n")
-      local title = "@" .. (r.user or "?") .. " · " .. (REVIEW_STATES[r.state] or "reviewed") .. " · " .. M.when(r.submitted_at)
-      table.insert(all, { at = r.submitted_at or "", id = "r" .. r.id, title = title, body = body })
-    end
-  end
-  table.sort(all, function(a, b)
-    if a.at ~= b.at then
-      return a.at < b.at
-    end
-    return a.id < b.id
-  end)
-  for _, e in ipairs(all) do
-    e.at = nil
-  end
-  return all
 end
 
 -- An Atlantis comment's projects: { key, flags, state, detail } each, in
@@ -844,13 +942,13 @@ end
 function M.atlantis(comments)
   local by_key, order = {}, nil
   for _, c in ipairs(comments or {}) do
-    local projects = M.atlantis_comment((c.body or ""):gsub("\r\n", "\n"))
+    local projects = M.atlantis_comment(((val(c.body) or ""):gsub("\r\n", "\n")))
     for _, p in ipairs(projects or {}) do
       order = order or {}
       if not by_key[p.key] then
         table.insert(order, p.key)
       end
-      p.at = M.when(c.created_at):sub(12)
+      p.at = M.when(c.created_at or c.createdAt):sub(12)
       by_key[p.key] = p
     end
   end
@@ -918,70 +1016,69 @@ local function show_conversation(pr)
   kitchen.conversation.set(pr.where, { repo = pr.slug, entries = entries, suggestions = pr.suggestions or {} })
 end
 
--- Lines of `res` (gh … --jq '… | @json') as tables.
-local function json_lines(res)
-  local list = {}
-  for line in (res.stdout or ""):gmatch("[^\n]+") do
-    local ok, c = pcall(kitchen.json.decode, line)
-    if ok and type(c) == "table" then
-      table.insert(list, c)
-    end
-  end
-  return list
-end
-
--- Re-read `pr`'s thread (comments and reviews) and show it.
-function M.fetch_conversation(pr)
-  if pr.conv_fetching then
-    pr.conv_again = true
+-- Re-read `pr`'s comments (thread, reviews, review threads) in one
+-- GraphQL query and show them: its files' threads and its Comments page.
+function M.fetch(pr)
+  if pr.fetching then
+    pr.again = true
     return
   end
-  pr.conv_fetching = true
-  local got, failed = {}, nil
-  local function done()
-    if not (got.comments and got.reviews) then
-      return
-    end
-    pr.conv_fetching = false
-    -- Said once, not every POLL seconds while offline.
-    if failed and not pr.conv_failed then
-      kitchen.notify("couldn't read #" .. pr.n .. "'s conversation: " .. failed, "warn")
-    end
-    pr.conv_failed = failed ~= nil
-    if not failed then
-      pr.thread = M.conversation(got.comments, got.reviews)
-      pr.suggestions = M.suggestions(M.atlantis(got.comments))
+  pr.fetching = true
+  gh({ "api", "graphql", "-f", "query=" .. M.thread_query(pr.slug, pr.n) }, function(res)
+    pr.fetching = false
+    local ok, body = pcall(kitchen.json.decode, res.stdout or "")
+    local data = ok and type(body) == "table" and type(val(body.data)) == "table" and body.data
+    local p = data and type(val(data.repository)) == "table" and val(data.repository.pullRequest)
+    if type(p) ~= "table" then
+      -- Said once, not every POLL seconds while offline.
+      if not pr.failed then
+        kitchen.notify("couldn't read #" .. pr.n .. "'s comments: " .. why(res), "warn")
+      end
+      pr.failed = true
+    else
+      pr.failed, pr.at = false, os.time()
+      pr.viewer = val(data.viewer)
+      pr.author = val(p.author) and p.author.login
+      pr.review_threads = nodes(p.reviewThreads)
+      pr.thread = M.conversation(p)
+      pr.suggestions = M.suggestions(M.atlantis(nodes(p.comments)))
       -- Posted comments are in the thread now.
       for i = #pr.posts, 1, -1 do
         if pr.posts[i].posted then
           table.remove(pr.posts, i)
         end
       end
+      render(pr)
       show_conversation(pr)
     end
-    if pr.conv_again then
-      pr.conv_again = false
-      M.fetch_conversation(pr)
+    if pr.again then
+      pr.again = false
+      M.fetch(pr)
     end
-  end
-  for name, args in pairs({
-    comments = { "api", "--paginate", "repos/" .. pr.slug .. "/issues/" .. pr.n .. "/comments", "--jq", ISSUE_JQ },
-    reviews = { "api", "--paginate", "repos/" .. pr.slug .. "/pulls/" .. pr.n .. "/reviews", "--jq", REVIEW_JQ },
-  }) do
-    gh(args, function(res)
-      if res.code ~= 0 then
-        failed = failed or why(res)
-      end
-      got[name] = json_lines(res)
-      done()
-    end)
-  end
+  end)
 end
+
+kitchen.on("react", function(ev)
+  local pr = ev.file and M.pr_of(ev.file)
+  if not (pr and ev.target and ev.key) then
+    return
+  end
+  local field = ev.add and "addReaction" or "removeReaction"
+  local q = "mutation($s: ID!, $c: ReactionContent!) { " .. field .. "(input: { subjectId: $s, content: $c }) { clientMutationId } }"
+  gh({ "api", "graphql", "-f", "query=" .. q, "-f", "s=" .. ev.target, "-f", "c=" .. ev.key }, function(res)
+    if res.code ~= 0 then
+      kitchen.notify("reaction not " .. (ev.add and "added" or "removed") .. ": " .. why(res), "error")
+    end
+    M.fetch(pr)
+  end)
+end)
 
 -- Post `text` to `pr`'s thread: a faded "posting…" entry until the thread
 -- is read again; a failed post stays, so the text isn't lost.
 function M.post(pr, text)
-  local post = { id = "post-" .. os.time() .. "-" .. #pr.posts, title = "_posting to #" .. pr.n .. "…_", body = text }
+  local me = pr.viewer and { name = pr.viewer.login, avatar = val(pr.viewer.avatarUrl) } or nil
+  local post = { id = "post-" .. os.time() .. "-" .. #pr.posts, title = "_posting to #" .. pr.n .. "…_", body = text, author = me,
+    verb = "is posting…", labels = { { text = "posting", tone = "attention" } } }
   table.insert(pr.posts, post)
   show_conversation(pr)
   gh({ "api", "-X", "POST", "repos/" .. pr.slug .. "/issues/" .. pr.n .. "/comments", "-f", "body=" .. text }, function(res)
@@ -989,9 +1086,10 @@ function M.post(pr, text)
       post.posted = true
       pr.watch_until = os.time() + WATCH
       kitchen.notify("comment posted to " .. pr.slug .. "#" .. pr.n)
-      M.fetch_conversation(pr)
+      M.fetch(pr)
     else
       post.title = "⚠ not posted: " .. why(res)
+      post.verb, post.labels = "couldn't post", { { text = "not posted: " .. why(res), tone = "danger" } }
       kitchen.notify("comment not posted: " .. why(res), "error")
       show_conversation(pr)
     end
@@ -1001,7 +1099,7 @@ end
 kitchen.on("conversation", function(ev)
   local pr = ev.open and M.pr_of(ev)
   if pr then
-    M.fetch_conversation(pr)
+    M.fetch(pr)
   end
 end)
 
@@ -1011,12 +1109,12 @@ kitchen.every("conversation", POLL, function()
     local pr = M.pr_of(v)
     if pr then
       polled[pr] = true
-      M.fetch_conversation(pr)
+      M.fetch(pr)
     end
   end
   for _, pr in pairs(prs) do
     if not polled[pr] and (pr.watch_until or 0) > now then
-      M.fetch_conversation(pr)
+      M.fetch(pr)
     end
   end
   return {}

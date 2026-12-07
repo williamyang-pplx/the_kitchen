@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use super::decor::Post;
 use super::lock;
 
 /// The viewer a conversation belongs to: the PR's worktree on its host.
@@ -19,16 +20,41 @@ pub struct PrView {
 }
 
 /// One timeline entry: a comment, a review summary, or a pending post.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct Entry {
     /// The plugin's id; the viewer's cursor sticks to it across refreshes.
     pub id: String,
-    /// Markdown header line, e.g. "@al · approved · 2026-12-04 11:40".
+    /// Markdown header line, e.g. "@al · approved · 2026-12-04 11:40"
+    /// (unused once `post.author` is set).
     #[serde(default)]
     pub title: String,
     /// GitHub-flavored Markdown.
     #[serde(default)]
     pub body: String,
+    /// Its card: author, time, labels, reactions.
+    #[serde(flatten)]
+    pub post: Post,
+    /// A review summary: drawn as a badge on the timeline with its verb.
+    #[serde(default)]
+    pub review: Option<Review>,
+}
+
+/// A review's verdict, the badge it gets on the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+    Commented,
+    Dismissed,
+}
+
+/// A reaction the picker offers (`kitchen.reactions`).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Choice {
+    pub emoji: String,
+    /// Handed back in `react` ("THUMBS_UP").
+    pub key: String,
 }
 
 /// A completion the Comments page's comment box offers.
@@ -79,6 +105,8 @@ impl Parts {
 #[derive(Default)]
 pub struct ConversationStore {
     by_view: Mutex<HashMap<PrView, Parts>>,
+    /// The reactions a card's picker offers, by plugin (`kitchen.reactions`).
+    choices: Mutex<Vec<(String, Arc<Vec<Choice>>)>>,
     /// Views whose Comments page is on screen (set by the UI).
     showing: Mutex<BTreeSet<PrView>>,
 }
@@ -95,8 +123,21 @@ impl ConversationStore {
         parts.merge();
     }
 
+    /// Replace `plugin`'s reaction choices.
+    pub fn set_choices(&self, plugin: &str, list: Vec<Choice>) {
+        let mut choices = lock(&self.choices);
+        choices.retain(|(p, _)| p != plugin);
+        choices.push((plugin.to_string(), Arc::new(list)));
+    }
+
+    /// The choices of the plugin that set them last (empty: no picker).
+    pub fn choices(&self) -> Arc<Vec<Choice>> {
+        lock(&self.choices).last().map(|(_, c)| c.clone()).unwrap_or_default()
+    }
+
     /// The plugin unloaded: drop its part of every conversation.
     pub fn clear_owner(&self, plugin: &str) {
+        lock(&self.choices).retain(|(p, _)| p != plugin);
         let mut by_view = lock(&self.by_view);
         for parts in by_view.values_mut() {
             if parts.by_plugin.iter().any(|(p, _)| p == plugin) {
@@ -132,7 +173,7 @@ mod tests {
 
     fn conv(id: &str, suggest: &str) -> Conversation {
         Conversation {
-            entries: vec![Entry { id: id.into(), title: "@al".into(), body: "hi".into() }],
+            entries: vec![Entry { id: id.into(), title: "@al".into(), body: "hi".into(), ..Default::default() }],
             suggestions: vec![Suggestion { text: suggest.into(), detail: String::new(), dim: false }],
             repo: Some("o/r".into()),
         }
@@ -156,5 +197,30 @@ mod tests {
         assert_eq!(s.showing(), [view("a")]);
         assert!(s.set_showing(&view("a"), false));
         assert!(s.showing().is_empty());
+
+        s.set_choices("github", vec![Choice { emoji: "👍".into(), key: "THUMBS_UP".into() }]);
+        assert_eq!(s.choices()[0].key, "THUMBS_UP");
+        s.clear_owner("github");
+        assert!(s.choices().is_empty(), "cleared on unload");
+    }
+
+    /// An entry with a card's fields, as the github plugin sends it; one
+    /// without them still parses.
+    #[test]
+    fn entries_parse_with_and_without_a_card() {
+        let e: Entry = serde_json::from_value(serde_json::json!({
+            "id": "c1", "body": "lgtm", "at": "2026-12-04T12:03:00Z", "verb": "commented", "react": "IC_1",
+            "author": { "name": "al", "avatar": "https://x/al.png" },
+            "labels": [{ "text": "Member" }, { "text": "plan ready", "tone": "success" }],
+            "reactions": [{ "emoji": "👍", "key": "THUMBS_UP", "count": 2, "mine": true, "who": {} }],
+            "review": "changes_requested",
+        }))
+        .unwrap();
+        assert_eq!(e.post.author.as_ref().unwrap().name, "al");
+        assert_eq!(e.post.labels[1].tone, crate::plugins::decor::Tone::Success);
+        assert!(e.post.reactions[0].mine && e.post.reactions[0].who.is_empty(), "an empty Lua table is no one");
+        assert_eq!((e.review, e.post.react.as_deref()), (Some(Review::ChangesRequested), Some("IC_1")));
+        let old: Entry = serde_json::from_value(serde_json::json!({ "id": "c2", "title": "@al", "body": "hi" })).unwrap();
+        assert!(old.post.author.is_none() && old.review.is_none());
     }
 }

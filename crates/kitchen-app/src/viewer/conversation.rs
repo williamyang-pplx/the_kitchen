@@ -11,8 +11,10 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use super::Viewer;
+use super::cards::{self, Card, CardLink, Open};
 use super::code_view::Editor;
 use super::doc::Doc;
 use super::suggest::Suggest;
@@ -45,11 +47,14 @@ fn long(e: &Entry) -> bool {
     e.body.lines().count() > LONG_LINES || e.body.contains("<details")
 }
 
-/// `e` as Markdown: its title in bold over its body; expanded, with its
-/// `<details>` blocks open.
+/// `e` as Markdown: its body (with a card, the header is the card's; else
+/// its title in bold over it); expanded, with its `<details>` blocks open.
 fn markdown(e: &Entry, expanded: bool) -> String {
     let body = if expanded { e.body.replace("<details>", "<details open>") } else { e.body.clone() };
-    format!("**{}**\n\n{}", e.title, body.trim_end())
+    match e.post.author {
+        Some(_) => body.trim_end().to_string(),
+        None => format!("**{}**\n\n{}", e.title, body.trim_end()),
+    }
 }
 
 /// What the Comments page shows when the thread is empty (or not read yet).
@@ -63,19 +68,28 @@ pub(super) fn description_doc(md: &str) -> Doc {
 }
 
 /// The Comments page for `conv` (its entries oldest first, as plugins set
-/// them): one rendered row per entry, newest first, long ones clipped
-/// unless `expanded`; one "no comments" row without entries.
-pub(super) fn page(conv: Option<&Conversation>, expanded: &HashSet<String>) -> (Doc, Vec<PageRow>) {
+/// them): one rendered row per entry, newest first, each in its card (long
+/// ones clipped unless `expanded`, the picker as `open` says); one "no
+/// comments" row without entries.
+pub(super) fn page(conv: Option<&Conversation>, expanded: &HashSet<String>, open: Open, now: SystemTime) -> (Doc, Vec<PageRow>) {
     let entries = conv.map(|c| c.entries.as_slice()).unwrap_or_default();
-    let mut parts: Vec<(String, PageRow)> = entries.iter().rev().map(|e| (markdown(e, expanded.contains(&e.id)), PageRow { id: Some(e.id.clone()), long: long(e) })).collect();
+    let mut parts: Vec<(String, PageRow, Option<Arc<Card>>)> = entries
+        .iter()
+        .rev()
+        .map(|e| {
+            let (shown, long) = (expanded.contains(&e.id), long(e));
+            let card = e.post.author.as_ref().map(|_| Arc::new(cards::entry(e, long && !shown, open, now)));
+            (markdown(e, shown), PageRow { id: Some(e.id.clone()), long }, card)
+        })
+        .collect();
     if parts.is_empty() {
-        parts.push((NO_COMMENTS.to_string(), PageRow { id: None, long: false }));
+        parts.push((NO_COMMENTS.to_string(), PageRow { id: None, long: false }, None));
     }
     // One source text; each part covers its own lines of it.
     let mut text = String::new();
     let mut rows = Vec::new();
     let mut line = 1;
-    for (i, (md, _)) in parts.iter().enumerate() {
+    for (i, (md, _, _)) in parts.iter().enumerate() {
         let n = md.lines().count().max(1);
         if i > 0 {
             text.push('\n');
@@ -85,10 +99,10 @@ pub(super) fn page(conv: Option<&Conversation>, expanded: &HashSet<String>) -> (
         line += n;
     }
     let mut doc = Doc::rendered(&Doc::plain(&text, None), &rows);
-    for (l, (_, r)) in doc.lines.iter_mut().zip(&parts) {
-        l.clip = r.long && !r.id.as_ref().is_some_and(|id| expanded.contains(id));
+    for (l, (_, _, card)) in doc.lines.iter_mut().zip(&parts) {
+        l.card = card.clone();
     }
-    (doc, parts.into_iter().map(|(_, r)| r).collect())
+    (doc, parts.into_iter().map(|(_, r, _)| r).collect())
 }
 
 impl Viewer {
@@ -144,10 +158,14 @@ impl Viewer {
         }
         let conv = self.conversation();
         let key = ("\0comments".to_string(), false, false, true);
-        let same = self.doc_key.as_ref() == Some(&key) && self.description_shown == md && super::opt_ptr_eq(&conv, &self.conversation_shown);
+        // Cards change as pictures land and minutes pass (relative times).
+        let now = SystemTime::now();
+        let stamp = cards::stamp(now);
+        let same = self.doc_key.as_ref() == Some(&key) && self.description_shown == md && super::opt_ptr_eq(&conv, &self.conversation_shown) && self.cards_stamp == stamp;
         if same || (self.conv_doc && self.editor.is_some()) {
             return;
         }
+        self.cards_stamp = stamp;
         let spot = if self.conv_doc { self.spot_here() } else { std::mem::take(&mut self.conv_spot) };
         self.doc_key = Some(key);
         self.doc_rev += 1;
@@ -161,7 +179,9 @@ impl Viewer {
             self.conv_doc = false;
             return;
         }
-        (self.doc, self.conv_rows) = page(conv.as_deref(), &self.expanded);
+        let choices = self.engine.plugins().map(|p| p.conversation.choices()).unwrap_or_default();
+        let open = Open { picker: self.react_picker.as_deref(), choices: &choices };
+        (self.doc, self.conv_rows) = page(conv.as_deref(), &self.expanded, open, now);
         self.conv_doc = true;
         let row = match &spot {
             Spot::Newest => 0,
@@ -171,6 +191,37 @@ impl Viewer {
         if let Some(text) = self.compose.take() {
             self.open_pr_box(text);
         }
+    }
+
+    /// A link clicked in a comment card: the smiley opens (or closes) its
+    /// post's reaction picker; a pill or a picker choice hands `react` to
+    /// the plugins (on the Comments page with `conversation = true`, on a
+    /// file's thread with the file) and closes the picker.
+    pub(super) fn card_link(&mut self, link: CardLink) {
+        match link {
+            CardLink::Picker(target) => {
+                self.react_picker = if self.react_picker.as_deref() == Some(target.as_str()) { None } else { Some(target) };
+            }
+            CardLink::React { target, key, add } => {
+                self.react_picker = None;
+                let file = match (self.describing, self.current.as_deref()) {
+                    (true, _) | (_, None) => serde_json::json!({ "host": self.host.label(), "worktree": self.worktree }),
+                    (false, Some(path)) => {
+                        let k = self.file_key(path);
+                        serde_json::json!({ "host": k.host, "worktree": k.worktree, "path": k.path, "abs": k.abs() })
+                    }
+                };
+                let ev = serde_json::json!({
+                    "target": target, "key": key, "add": add, "file": file, "conversation": self.describing,
+                    "tab": crate::plugins::command_context(&self.engine, &self.tab_id, None),
+                });
+                let sent = self.engine.plugins().is_some_and(|p| p.emit("react", ev));
+                self.status = Some(if sent { ((if add { "reacting…" } else { "removing your reaction…" }).into(), false) } else { ("no plugin takes reactions".into(), true) });
+            }
+        }
+        // Cards draw the picker: build them again.
+        self.doc_key = None;
+        self.comments.key = None;
     }
 
     /// Show (`Some(true)`), clip (`Some(false)`) or toggle (`None`) the long
@@ -243,7 +294,13 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, body: &str) -> Entry {
-        Entry { id: id.into(), title: format!("@{id}"), body: body.into() }
+        let author = crate::plugins::decor::Author { name: id.into(), ..Default::default() };
+        Entry { id: id.into(), title: format!("@{id}"), body: body.into(), post: crate::plugins::decor::Post { author: Some(author), ..Default::default() }, review: None }
+    }
+
+    /// Whether row `l` is a card with its body cut off.
+    fn clipped(l: &super::super::doc::DocLine) -> bool {
+        l.card.as_ref().is_some_and(|c| c.before.contains("kc-clip"))
     }
 
     #[test]
@@ -253,17 +310,18 @@ mod tests {
             entries: vec![entry("a", "lgtm"), entry("b", &long_body), entry("c", "<details><summary>Show Output</summary>\n\nplan\n</details>")],
             ..Default::default()
         };
-        let (doc, rows) = page(Some(&conv), &HashSet::new());
+        let (doc, rows) = page(Some(&conv), &HashSet::new(), Open::default(), SystemTime::now());
         let md: Vec<&str> = doc.lines.iter().map(|l| l.render.as_ref().unwrap().markdown.as_str()).collect();
         assert_eq!(md.len(), 3, "one row per entry");
-        assert_eq!(md[2], "**@a**\n\nlgtm");
+        assert_eq!(md[2], "lgtm", "the body: the card has the header");
+        assert!(doc.lines.iter().all(|l| l.card.as_ref().is_some_and(|c| c.rail)), "every entry in a card on the timeline");
         assert_eq!(rows.iter().map(|r| r.id.as_deref()).collect::<Vec<_>>(), [Some("c"), Some("b"), Some("a")], "newest first");
-        assert_eq!(doc.lines.iter().map(|l| l.clip).collect::<Vec<_>>(), [true, true, false], "long and <details> entries clip");
+        assert_eq!(doc.lines.iter().map(clipped).collect::<Vec<_>>(), [true, true, false], "long and <details> entries clip");
         assert!(md[0].contains("<details>"));
 
         let expanded: HashSet<String> = ["b".to_string(), "c".to_string()].into();
-        let (doc, _) = page(Some(&conv), &expanded);
-        assert!(doc.lines.iter().all(|l| !l.clip), "expanded entries show in full");
+        let (doc, _) = page(Some(&conv), &expanded, Open::default(), SystemTime::now());
+        assert!(!doc.lines.iter().any(clipped), "expanded entries show in full");
         assert!(doc.lines[0].render.as_ref().unwrap().markdown.contains("<details open>"), "and their <details> open");
     }
 
@@ -306,7 +364,7 @@ end)"#,
         let store = &engine.plugins().unwrap().conversation;
         let long = (0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
         let entries = |ids: &[&str]| Conversation {
-            entries: ids.iter().map(|id| Entry { id: id.to_string(), title: format!("@{id}"), body: if *id == "b" { long.clone() } else { "hi".into() } }).collect(),
+            entries: ids.iter().map(|id| entry(id, if *id == "b" { &long } else { "hi" })).collect(),
             ..Default::default()
         };
 
@@ -319,7 +377,7 @@ end)"#,
         assert_eq!(v.conversation_view(), Some(view.clone()));
         assert_eq!((v.pr_page, v.doc.lines.len(), v.vim.line), (1, 2, 0), "the Comments page, the cursor on the newest, at the top");
         assert_eq!(v.conv_rows[0].id.as_deref(), Some("b"));
-        assert!(v.doc.lines[0].clip, "the long entry is clipped");
+        assert!(clipped(&v.doc.lines[0]), "the long entry is clipped");
 
         // ⌘⇧K: the Description page, just the description; ⌘⇧J: back on the newest comment.
         v.command(PanelCmd::PrevFile);
@@ -333,10 +391,10 @@ end)"#,
 
         v.handle_actions(vec![VimAction::Enter]);
         h.frame(&mut v);
-        assert!(!v.doc.lines[0].clip, "Enter shows it all");
+        assert!(!clipped(&v.doc.lines[0]), "Enter shows it all");
         v.handle_actions(vec![VimAction::CloseFold]);
         h.frame(&mut v);
-        assert!(v.doc.lines[0].clip, "zc clips it again");
+        assert!(clipped(&v.doc.lines[0]), "zc clips it again");
 
         // An entry arrives while the cursor is on "a": it stays there.
         v.vim.set_cursor(1, 0);
@@ -358,7 +416,7 @@ end)"#,
         h.settle(&mut v, &|v| v.conv_rows.iter().any(|r| r.id.as_deref() == Some("mine")));
         assert_eq!(v.conv_rows[0].id.as_deref(), Some("mine"));
         assert_eq!(v.vim.line, 0, "from the newest, the cursor follows to the new one");
-        assert!(v.doc.lines[0].render.as_ref().unwrap().markdown.ends_with("atlantis plan"));
+        assert!(v.doc.lines[0].render.as_ref().unwrap().markdown.ends_with("atlantis plan"), "a plain entry (no author): its title and body");
 
         // ⌘⇧M from a file, with text (a plugin's compose): the page, the box filled in.
         v.command(PanelCmd::NextFile);
@@ -372,10 +430,84 @@ end)"#,
         let _ = std::fs::remove_dir_all(&plugins);
     }
 
+    /// A card's smiley opens its post's picker (drawn on its card); a pick
+    /// hands `react` to the plugins, from the Comments page with
+    /// `conversation = true` and from a file's thread with the file.
+    #[test]
+    fn card_clicks_open_the_picker_and_react() {
+        use crate::panels::PanelCmd;
+        use crate::plugins::conversation::Choice;
+        use crate::plugins::decor::{Author, Comment, FileKey, Post};
+        use crate::test_util::{Harness, TestRepo};
+
+        let plugins = std::env::temp_dir().join(format!("kt-plugins-{}", kitchen_core::util::new_id()));
+        let plug = plugins.join("react");
+        std::fs::create_dir_all(&plug).unwrap();
+        std::fs::write(plug.join("plugin.toml"), "name = \"react\"\napi = 19\n").unwrap();
+        let out = plugins.join("events.txt");
+        std::fs::write(
+            plug.join("init.lua"),
+            format!(
+                r#"kitchen.reactions({{ {{ emoji = "👍", key = "THUMBS_UP" }}, {{ emoji = "👀", key = "EYES" }} }})
+kitchen.on("react", function(ev)
+  local f = io.open({out:?}, "a"); f:write(ev.target .. " " .. ev.key .. " " .. tostring(ev.add) .. " " .. tostring(ev.conversation) .. " " .. tostring(ev.file.path) .. "\n"); f:close()
+end)"#
+            ),
+        )
+        .unwrap();
+        let h = Harness::new(TestRepo::new("echo 1 > a"));
+        h.repo.sh("echo 2 > a && git commit -qam change");
+        let engine = &h.engine;
+        engine.set_plugins(crate::plugins::PluginHost::start(engine, vec![plugins.clone()]));
+        let set: crate::engine::ViewSet = serde_json::from_value(serde_json::json!({ "tab": "t", "entries": [
+            { "section": "main ← a", "label": "#8 b", "view": { "base": "origin/main" }, "description": "# b" },
+        ] }))
+        .unwrap();
+        engine.set_views(set).unwrap();
+        let host = engine.plugins().unwrap().clone();
+        let mut v = h.viewer();
+        let mut e = entry("c1", "lgtm");
+        e.post.react = Some("IC_1".into());
+        host.conversation.set("test", v.pr_view(), Conversation { entries: vec![e], ..Default::default() });
+        h.settle(&mut v, &|v| v.current.as_deref() == Some("a") && v.bases.contains_key("a") && !host.conversation.choices().is_empty());
+        assert_eq!(*host.conversation.choices(), vec![Choice { emoji: "👍".into(), key: "THUMBS_UP".into() }, Choice { emoji: "👀".into(), key: "EYES".into() }]);
+        let events = || std::fs::read_to_string(&out).unwrap_or_default();
+
+        // The Comments page: the smiley opens the picker on that card, a pick reacts.
+        v.command(PanelCmd::PrevFile);
+        h.settle(&mut v, &|v| v.conv_doc);
+        let card = |v: &Viewer| v.doc.lines[0].card.clone().unwrap();
+        assert!(card(&v).before.contains("kitchen:pick/IC_1") && !card(&v).after.contains("kc-picker"));
+        v.card_link(CardLink::Picker("IC_1".into()));
+        h.frame(&mut v);
+        assert!(card(&v).after.contains("kitchen:react/add/EYES/IC_1"), "the picker on its card: {}", card(&v).after);
+        v.card_link(cards::link("kitchen:react/add/EYES/IC_1").unwrap());
+        h.settle(&mut v, &|_| events().lines().count() == 1);
+        assert_eq!(events(), "IC_1 EYES true true nil\n");
+        h.frame(&mut v);
+        assert!(!card(&v).after.contains("kc-picker"), "a pick closes it");
+
+        // A file's thread with a card: a pill toggles yours, with the file.
+        v.command(PanelCmd::NextFile);
+        h.settle(&mut v, &|v| v.current.as_deref() == Some("a") && !v.describing);
+        let k = FileKey { host: "local".into(), worktree: v.worktree.clone(), path: "a".into() };
+        let post = Post { author: Some(Author { name: "al".into(), ..Default::default() }), react: Some("RC_1".into()), ..Default::default() };
+        let comment = Comment { id: Some("1".into()), line: Some(1), side: Default::default(), title: "@al".into(), body: "hm".into(), dim: false, replies: vec![], repo: None, post, heading: Some("Comment on line +1".into()), tags: vec![] };
+        host.decor.set_comments(&k, "test", vec![comment]);
+        h.frame(&mut v);
+        let blocks = v.comment_blocks();
+        let thread = blocks[0].0.card.clone().expect("a thread card");
+        assert!(thread[0].before.contains("Comment on line +1") && thread[0].before.contains("kitchen:pick/RC_1"));
+        v.card_link(CardLink::React { target: "RC_1".into(), key: "THUMBS_UP".into(), add: false });
+        h.settle(&mut v, &|_| events().lines().count() == 2);
+        assert_eq!(events().lines().nth(1), Some("RC_1 THUMBS_UP false false a"));
+        let _ = std::fs::remove_dir_all(&plugins);
+    }
+
     #[test]
     fn an_empty_thread_has_one_row_saying_so() {
         for conv in [None, Some(Conversation::default())] {
-            let (doc, rows) = page(conv.as_ref(), &HashSet::new());
+            let (doc, rows) = page(conv.as_ref(), &HashSet::new(), Open::default(), SystemTime::now());
             assert_eq!((doc.lines.len(), rows[0].id.clone()), (1, None));
             assert_eq!(doc.lines[0].render.as_ref().unwrap().markdown, NO_COMMENTS);
         }

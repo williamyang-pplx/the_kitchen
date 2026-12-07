@@ -34,14 +34,15 @@ use crate::keybindings::Binding;
 use timers::{Fire, TimerSpec, TimerState, Timers};
 
 /// The plugin API level this build implements.
-pub const API_LEVEL: u32 = 18;
+pub const API_LEVEL: u32 = 19;
 /// Events the kitchen hands to the plugins that listen (`kitchen.on`):
 /// `open` (a link typed into ⌘⇧P, with the tab's command ctx), `comment`
 /// (a viewer comment to post), `dashboard` (a workspace's dashboard was shown
 /// or hidden), `views` (⌘⇧S wants the tab's PR menu: the tab's command ctx
 /// plus `prs`, the lines of its PR list, and `branch`, the one checked out),
-/// `conversation` (a PR's Comments page was shown or hidden).
-pub const EMITTED: &[&str] = &["open", "comment", "dashboard", "views", "conversation"];
+/// `conversation` (a PR's description or comments were shown or hidden),
+/// `react` (a reaction picked or a reaction pill clicked on a comment card).
+pub const EMITTED: &[&str] = &["open", "comment", "dashboard", "views", "conversation", "react"];
 /// File text above this is not handed to plugins (`ev.text()` returns nil).
 pub const MAX_TEXT: usize = 2 * 1024 * 1024;
 /// Most held files replayed to a plugin after it reloads (the newest are kept).
@@ -1048,7 +1049,7 @@ mod tests {
     fn github_plugin_views() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
-        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
+        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }").exec().unwrap();
         preload_util(&lua);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
         let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
@@ -1085,26 +1086,30 @@ mod tests {
         let s = to_json(view.call(("t1", 12, info(serde_json::json!({"baseRefName": "dev", "baseRefOid": "b1", "headRefOid": "h1", "state": "MERGED"})), "main")).unwrap());
         assert_eq!(s["have"][1], serde_json::json!({ "rev": "b1", "commit": "b1" }), "merged: the base commit itself");
 
-        // Review comments: threads from gh's list, items for the viewer, post arguments.
-        let list = lua
+        // Review threads (GraphQL) as cards for the viewer, then post arguments.
+        let post = |id: &str, db: u64, who: &str, body: &str, at: &str| serde_json::json!({ "id": id, "databaseId": db, "author": { "__typename": "User", "login": who, "avatarUrl": format!("https://a/{who}") }, "authorAssociation": "MEMBER", "body": body, "createdAt": at, "reactionGroups": [] });
+        let threads = lua
             .to_value(&serde_json::json!([
-                { "id": 2, "in_reply_to_id": 1, "path": "a.py", "user": "bo", "body": "agreed", "created_at": "2026-10-02T00:00:00Z" },
-                { "id": 1, "path": "a.py", "line": 40, "side": "RIGHT", "user": "al", "body": "use a set", "created_at": "2026-10-01T00:00:00Z" },
-                { "id": 3, "path": "a.py", "original_line": 7, "side": "LEFT", "user": "cy", "body": "old", "created_at": "2026-10-03T00:00:00Z" },
-                { "id": 4, "path": "b.py", "line": 1, "user": "dee", "body": "x", "created_at": "2026-10-03T00:00:00Z" },
+                { "path": "a.py", "line": 40, "startLine": 38, "diffSide": "RIGHT", "subjectType": "LINE", "isOutdated": false, "isResolved": false,
+                  "comments": { "nodes": [post("RC_1", 1, "al", "use a set", "2026-10-01T00:00:00Z"), post("RC_2", 2, "bo", "agreed", "2026-10-02T00:00:00Z")] } },
+                { "path": "a.py", "originalLine": 7, "diffSide": "LEFT", "subjectType": "LINE", "isOutdated": true, "isResolved": true,
+                  "comments": { "nodes": [post("RC_3", 3, "cy", "old", "2026-10-03T00:00:00Z")] } },
+                { "path": "b.py", "line": 1, "diffSide": "RIGHT", "comments": { "nodes": [post("RC_4", 4, "dee", "x", "2026-10-03T00:00:00Z")] } },
             ]))
             .unwrap();
-        let threads: mlua::Value = m.get::<mlua::Function>("threads").unwrap().call(list).unwrap();
-        let items = to_json(m.get::<mlua::Function>("items").unwrap().call((threads, "a.py", "o/r")).unwrap());
-        assert_eq!(items.as_array().unwrap().len(), 2, "the reply joins its thread; b.py is elsewhere");
-        assert_eq!(items[0]["id"], "1");
-        assert_eq!(items[0]["line"], 40);
-        assert_eq!(items[0]["side"], "new");
-        assert_eq!(items[0]["title"], "@al · L40 · 2026-10-01 · 1 reply");
-        assert_eq!(items[0]["body"], "use a set");
-        assert_eq!(items[0]["replies"], serde_json::json!([{ "title": "@bo · 2026-10-02", "body": "agreed" }]), "each reply under its own header");
-        assert_eq!(items[0]["repo"], "o/r");
-        assert_eq!((items[1]["line"].clone(), items[1]["dim"].clone()), (serde_json::Value::Null, serde_json::json!(true)), "outdated: file level, faded");
+        let items = to_json(m.get::<mlua::Function>("items").unwrap().call((threads, "a.py", "o/r", "al")).unwrap());
+        assert_eq!(items.as_array().unwrap().len(), 2, "b.py's thread is elsewhere");
+        assert_eq!((items[0]["id"].as_str(), items[0]["line"].as_u64(), items[0]["side"].as_str()), (Some("1"), Some(40), Some("new")), "replies go to the first comment");
+        assert_eq!(items[0]["heading"], "Comment on lines +38 to +40");
+        assert_eq!(items[0]["author"], serde_json::json!({ "name": "al", "avatar": "https://a/al", "bot": false }));
+        assert_eq!(items[0]["labels"], serde_json::json!([{ "text": "Author" }, { "text": "Member" }]), "the PR's author, then the role");
+        assert_eq!((items[0]["react"].as_str(), items[0]["at"].as_str(), items[0]["repo"].as_str()), (Some("RC_1"), Some("2026-10-01T00:00:00Z"), Some("o/r")));
+        assert_eq!((items[0]["replies"][0]["body"].as_str(), items[0]["replies"][0]["react"].as_str()), (Some("agreed"), Some("RC_2")));
+        assert_eq!(items[1]["line"], serde_json::Value::Null, "outdated: file level");
+        assert_eq!((items[1]["dim"].as_bool(), items[1]["heading"].as_str()), (Some(true), Some("Comment on line -7")));
+        assert_eq!(items[1]["tags"], serde_json::json!([{ "text": "Outdated", "tone": "attention" }, { "text": "Resolved", "tone": "success" }]));
+        let q: String = m.get::<mlua::Function>("thread_query").unwrap().call(("o/r", 5)).unwrap();
+        assert!(q.contains(r#"repository(owner: "o", name: "r") { pullRequest(number: 5)"#) && q.contains("reviewThreads(first: 100)") && q.contains("reactionGroups"), "{q}");
         let post: mlua::Function = m.get("post_args").unwrap();
         let ev = lua.to_value(&serde_json::json!({ "path": "a.py", "line": 12, "side": "old", "start_line": 10, "start_side": "new", "text": "hm", "quote": "x = 1\ny = 2" })).unwrap();
         let args = to_json(post.call(("o/r", 5, ev.clone(), "abc")).unwrap());
@@ -1123,7 +1128,7 @@ mod tests {
     fn github_plugin_menu() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
-        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
+        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }").exec().unwrap();
         preload_util(&lua);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
         let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
@@ -1185,7 +1190,7 @@ mod tests {
     fn github_plugin_labels() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
-        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
+        lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }").exec().unwrap();
         preload_util(&lua);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
         let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
@@ -1314,7 +1319,7 @@ end)
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
         lua.load(
-            r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, json = {},
+            r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, json = {},
                 config = { owners_status = "[Blocking] Ownership Requirements" } }"#,
         )
         .exec()
@@ -1427,7 +1432,7 @@ end)
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
         lua.load(
-            r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }"#,
+            r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }"#,
         )
         .exec()
         .unwrap();
@@ -1454,7 +1459,7 @@ end)
     fn github_plugin_conversation() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
-        lua.load(r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, config = {}, json = {} }"#).exec().unwrap();
+        lua.load(r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }"#).exec().unwrap();
         preload_util(&lua);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
         let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
@@ -1466,20 +1471,39 @@ end)
         };
 
         // Comments and reviews with text, by time; empty approvals and pending reviews stay out.
-        let comments = serde_json::json!([
-            { "id": 2, "user": "atlantis", "body": "Ran Plan for dir: `infra/prod` workspace: `default`\r\n\r\nPlan: 1 to add, 2 to change, 0 to destroy.", "created_at": "2026-12-04T12:05:00Z" },
-            { "id": 1, "user": "al", "body": "atlantis plan", "created_at": "2026-12-04T12:03:00Z" },
+        let node = |id: &str, who: &str, kind: &str, body: &str| serde_json::json!({ "id": id, "author": { "__typename": kind, "login": who, "avatarUrl": format!("https://a/{who}") }, "authorAssociation": if kind == "Bot" { "NONE" } else { "CONTRIBUTOR" }, "body": body, "reactionGroups": [] });
+        let mut plan = node("IC_2", "atlantis", "Bot", "Ran Plan for dir: `infra/prod` workspace: `default`\r\n\r\nPlan: 1 to add, 2 to change, 0 to destroy.");
+        plan["createdAt"] = "2026-12-04T12:05:00Z".into();
+        plan["reactionGroups"] = serde_json::json!([
+            { "content": "EYES", "viewerHasReacted": false, "reactors": { "totalCount": 1, "nodes": [{ "__typename": "Bot", "login": "claude", "avatarUrl": "https://a/claude" }] } },
+            { "content": "THUMBS_UP", "viewerHasReacted": true, "reactors": { "totalCount": 3, "nodes": [{ "__typename": "User", "login": "me", "avatarUrl": "https://a/me" }] } },
+            { "content": "HEART", "viewerHasReacted": false, "reactors": { "totalCount": 0, "nodes": [] } },
         ]);
-        let reviews = serde_json::json!([
-            { "id": 7, "user": "bo", "body": "lgtm", "state": "APPROVED", "submitted_at": "2026-12-04T12:04:00Z" },
-            { "id": 8, "user": "cy", "body": "", "state": "APPROVED", "submitted_at": "2026-12-04T12:06:00Z" },
-            { "id": 9, "user": "dee", "body": "draft", "state": "PENDING" },
-        ]);
-        let entries = call("conversation", serde_json::json!([comments, reviews]));
+        let mut first = node("IC_1", "al", "User", "atlantis plan");
+        first["createdAt"] = "2026-12-04T12:03:00Z".into();
+        let review = |id: &str, who: &str, body: &str, state: &str, at: &str| {
+            let mut r = node(id, who, "User", body);
+            r["state"] = state.into();
+            r["submittedAt"] = at.into();
+            r
+        };
+        let p = serde_json::json!({ "author": { "login": "al" }, "comments": { "nodes": [plan, first] }, "reviews": { "nodes": [
+            review("PRR_7", "bo", "lgtm", "APPROVED", "2026-12-04T12:04:00Z"),
+            review("PRR_8", "cy", "", "APPROVED", "2026-12-04T12:06:00Z"),
+            review("PRR_9", "dee", "draft", "PENDING", "2026-12-04T12:07:00Z"),
+        ] } });
+        let entries = call("conversation", serde_json::json!([p]));
         let ids: Vec<&str> = entries.as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["c1", "r7", "c2"]);
-        assert!(entries[1]["title"].as_str().unwrap().starts_with("@bo · approved · 2026-12-04 "), "{}", entries[1]["title"]);
+        assert_eq!(ids, ["IC_1", "PRR_7", "IC_2"]);
+        assert_eq!((entries[0]["verb"].as_str(), entries[0]["react"].as_str()), (Some("commented"), Some("IC_1")));
+        assert_eq!(entries[0]["labels"], serde_json::json!([{ "text": "Author" }, { "text": "Contributor" }]));
+        assert_eq!((entries[1]["review"].as_str(), entries[1]["verb"].as_str()), (Some("approved"), Some("approved these changes")));
+        assert_eq!(entries[2]["author"]["bot"], true);
+        assert_eq!(entries[2]["labels"], serde_json::json!([{ "text": "plan ready", "tone": "success" }]), "Atlantis's status");
         assert_eq!(entries[2]["body"], "Ran Plan for dir: `infra/prod` workspace: `default`\n\nPlan: 1 to add, 2 to change, 0 to destroy.");
+        let pills: Vec<(&str, u64, bool)> = entries[2]["reactions"].as_array().unwrap().iter().map(|r| (r["key"].as_str().unwrap(), r["count"].as_u64().unwrap(), r["mine"].as_bool().unwrap())).collect();
+        assert_eq!(pills, [("THUMBS_UP", 3, true), ("EYES", 1, false)], "GitHub's order; none without reactors");
+        assert_eq!(entries[2]["reactions"][1]["who"], serde_json::json!([{ "name": "claude", "avatar": "https://a/claude", "bot": true }]));
 
         // Atlantis: a multi-project plan, then an apply of one of them.
         let multi = "Ran Plan for 3 projects:\n\n1. project: `infra-prod` dir: `infra/prod` workspace: `default`\n1. dir: `infra/staging` workspace: `staging`\n1. dir: `data` workspace: `default`\n\n---\n\n\
@@ -1521,6 +1545,10 @@ end)
         assert!(sugg[0]["detail"].as_str().unwrap().starts_with("+0 ~1 −0 · "), "{}", sugg[0]["detail"]);
         assert_eq!(sugg[3]["detail"], "1 plan to apply");
         assert_eq!(call("suggestions", serde_json::json!([])), serde_json::json!({}), "no Atlantis on the PR: no suggestions (an empty table)");
+        let status = |states: &[&str]| call("status_label", serde_json::json!([states.iter().map(|s| serde_json::json!({ "state": s })).collect::<Vec<_>>()]));
+        assert_eq!(status(&["planned", "plan failed"]), serde_json::json!({ "text": "plan failed", "tone": "danger" }));
+        assert_eq!(status(&["applied"]), serde_json::json!({ "text": "applied", "tone": "success" }));
+        assert_eq!(status(&["no changes"]), serde_json::json!({ "text": "no changes" }));
     }
 
     fn prune_module(lua: &mlua::Lua) -> mlua::Table {

@@ -44,7 +44,12 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   to the thread. `\ap`, `\aa` and `\au` fill the box with `atlantis plan`,
   `atlantis apply` or `atlantis unlock` without posting, and the box suggests
   each project's command from Atlantis's latest comments (⌃Space shows or
-  hides the list, ↑/↓ move, Tab or Enter fills in). ⌘⇧; adds or removes a
+  hides the list, ↑/↓ move, Tab or Enter fills in). Comments are drawn as
+  GitHub's cards in the kitchen's colors and in Menlo: profile pictures,
+  author / role / bot / Atlantis-status labels, reviews as badges on a
+  timeline, inline threads as one card each (Outdated / Resolved), and
+  reactions as pills with who reacted; a comment's smiley or a pill adds or
+  removes your reaction. ⌘⇧; adds or removes a
   label: the PR's own come first, checked, then `favorite_labels` (run-ci),
   then the repo's others A–Z. Its
   review comments show under their lines, and ⌘M … ⌘Enter posts a comment (or a reply, on a

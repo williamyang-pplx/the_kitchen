@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, UserData, UserDataMethods, Value, Variadic, VmState};
 
-use super::conversation::{Conversation, PrView};
+use super::conversation::{Choice, Conversation, PrView};
 use super::dashboard::Section;
 use super::decor::{self, FileKey};
 use super::jobs::{self, JobSpec};
@@ -639,6 +639,18 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
         })?,
     )?;
     k.set("conversation", conv)?;
+
+    // The reactions a comment card's picker offers: kitchen.reactions({ { emoji, key }, … }).
+    let c = cx.clone();
+    k.set(
+        "reactions",
+        lua.create_function(move |lua, list: Value| {
+            let list: Vec<Choice> = serde_json::from_value(to_json(lua, list)?).map_err(|e| mlua::Error::runtime(format!("kitchen.reactions: expected {{ {{ emoji, key }} }}: {e}")))?;
+            c.host.conversation.set_choices(&c.name, list);
+            c.host.repaint();
+            Ok(())
+        })?,
+    )?;
 
     // UI.
     let c = cx.clone();

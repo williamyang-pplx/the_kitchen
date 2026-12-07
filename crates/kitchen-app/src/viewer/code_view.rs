@@ -88,6 +88,9 @@ pub struct Block {
     pub replies: Vec<Reply>,
     /// `owner/repo` that `#12`, `@al` and SHAs in the text link to.
     pub repo: Option<String>,
+    /// A GitHub-style thread card (`cards::thread`): drawn as HTML only,
+    /// in place of the title, body and replies.
+    pub card: Option<super::cards::Thread>,
 }
 
 impl Block {
@@ -181,8 +184,6 @@ pub struct CodeView<'a> {
 
 /// Comment field height before it is first painted: its label and four rows.
 const EDITOR_HEIGHT: f32 = 118.0;
-/// A clipped rendered row (a long comment) shows this many text rows of it.
-const CLIP_ROWS: f32 = 20.0;
 /// Space above a card or the comment field, and under it.
 const BLOCK_TOP: f32 = 4.0;
 const BLOCK_GAP: f32 = 12.0;
@@ -234,29 +235,15 @@ impl Geometry<'_> {
             Some(r) => {
                 // Clear of the diff's +/- marker.
                 let at = Pos2::new(self.text_x + cw * 0.8, y + 3.0);
-                let part = web::Part { header: None, markdown: &r.markdown };
+                // A comment card's HTML goes around the Markdown.
+                let (before, after) = line.card.as_deref().map_or(("", ""), |c| (c.before.as_str(), c.after.as_str()));
+                let part = web::Part { before, markdown: &r.markdown, after };
                 let look = web::Look { size: font_size + 1.0, dim: false };
                 let mut links = Vec::new();
-                let painter = ui.painter_at(rect);
-                let max = line.clip.then_some(self.row_h * CLIP_ROWS);
-                let full = web::show(&painter, paint, &[part], self.repo, &look, at, rect.right() - at.x - 16.0, max, &mut links);
+                let h = web::show(&ui.painter_at(rect), paint, &[part], self.repo, &look, at, rect.right() - at.x - 16.0, &mut links);
                 if paint {
                     self.links.borrow_mut().extend(links);
                 }
-                let h = match max.filter(|&m| full > m) {
-                    // Clipped: a footer under the cut says how to see the rest.
-                    Some(m) => {
-                        if paint {
-                            let label = match keybindings::hint(keybindings::Place::Vim, VimCmd::Enter) {
-                                k if k.is_empty() => "▸ more".to_string(),
-                                k => format!("▸ more ({k} shows all)"),
-                            };
-                            painter.text(Pos2::new(at.x, at.y + m + 4.0), egui::Align2::LEFT_TOP, label, FontId::proportional(font_size - 1.0), theme::SUBTLE);
-                        }
-                        m + self.row_h + 4.0
-                    }
-                    None => full,
-                };
                 (None, at, (h + 8.0).max(self.row_h))
             }
             None => {
@@ -509,6 +496,11 @@ impl CodeView<'_> {
             if rendered.is_some() {
                 state.heights.rows.insert(idx, row_height);
             }
+            // The Comments page's timeline: a rail through every card row, under the cards.
+            if line.card.as_ref().is_some_and(|c| c.rail) {
+                let x = text_pos.x + super::cards::RAIL_X;
+                under_shapes.push(Shape::rect_filled(Rect::from_min_max(Pos2::new(x - 1.0, y), Pos2::new(x + 1.0, y + row_height)), CornerRadius::ZERO, theme::BORDER));
+            }
             let row = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), row_height));
             row_hits.push((row, idx));
             let bg = match line.kind {
@@ -641,7 +633,7 @@ impl CodeView<'_> {
                 painter.rect_stroke(er.expand(3.0), 5.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Outside);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(er));
                 child.set_clip_rect(rect.intersect(ui.clip_rect()));
-                child.label(egui::RichText::new(&ed.label).font(theme::ui_font(font_size - 1.0)).color(theme::ACCENT));
+                child.label(egui::RichText::new(&ed.label).font(FontId::monospace(font_size - 1.0)).color(theme::ACCENT));
                 // Taken before the field sees it, which would add a new line
                 // (⇧Enter is let through: a new line).
                 let km = keybindings::current();
@@ -687,7 +679,7 @@ impl CodeView<'_> {
                     .hint_text(if ed.ask { "Ask about this code…" } else { "Write a comment…" })
                     .desired_rows(3)
                     .desired_width(er.width())
-                    .font(FontId::proportional(font_size))
+                    .font(FontId::monospace(font_size))
                     .background_color(theme::BG)
                     .text_color(theme::TEXT);
                 let r = child.add(te);
@@ -893,7 +885,7 @@ fn card_height(painter: &egui::Painter, b: &Block, key: u64, width: f32, font_si
 /// (`dim` only fades it).
 fn card_key(b: &Block, width: f32) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&b.title, &b.body, &b.repo, b.question, width.to_bits()).hash(&mut h);
+    (&b.title, &b.body, &b.repo, b.question, width.to_bits(), &b.card).hash(&mut h);
     for r in &b.replies {
         (&r.title, &r.body).hash(&mut h);
     }
@@ -907,6 +899,12 @@ fn card_key(b: &Block, width: f32) -> u64 {
 /// header are one page, rendered as GitHub renders it.
 #[allow(clippy::too_many_arguments)]
 fn draw_card(painter: &egui::Painter, paint: bool, b: &Block, at: Pos2, width: f32, font_size: f32, height: f32, links: &mut Vec<(Rect, String)>) -> f32 {
+    // A thread card brings its own frame.
+    if let Some(card) = &b.card {
+        let parts: Vec<web::Part> = card.iter().map(|p| web::Part { before: &p.before, markdown: &p.markdown, after: &p.after }).collect();
+        let look = web::Look { size: font_size, dim: false };
+        return web::show(painter, paint, &parts, b.repo.as_deref(), &look, at, width, links);
+    }
     let inner = width - CARD_PAD_X * 2.0;
     let (left, right) = (at.x + CARD_PAD_X, at.x + width - CARD_PAD_X);
     if paint {
@@ -937,14 +935,15 @@ fn draw_card(painter: &egui::Painter, paint: bool, b: &Block, at: Pos2, width: f
     } else {
         y += 4.0;
     }
+    let headers: Vec<String> = b.replies.iter().map(|r| web::reply_header(&r.title)).collect();
     let mut parts = Vec::new();
     if !b.body.trim().is_empty() {
-        parts.push(web::Part { header: None, markdown: &b.body });
+        parts.push(web::Part::text(&b.body));
     }
-    parts.extend(b.replies.iter().map(|r| web::Part { header: Some(r.title.as_str()), markdown: &r.body }));
+    parts.extend(b.replies.iter().zip(&headers).map(|(r, h)| web::Part { before: h, markdown: &r.body, after: "" }));
     if !parts.is_empty() {
         let look = web::Look { size: font_size, dim: b.dim };
-        y += web::show(painter, paint, &parts, b.repo.as_deref(), &look, Pos2::new(left, y), inner, None, links);
+        y += web::show(painter, paint, &parts, b.repo.as_deref(), &look, Pos2::new(left, y), inner, links);
     }
     y + CARD_PAD_Y - at.y
 }

@@ -30,8 +30,9 @@ pub(super) struct OverlayCache {
 /// rebuilt only when the decorations, the file or its doc changed.
 #[derive(Default)]
 pub(super) struct CommentsCache {
-    /// (decorations generation, file, `doc_rev`) they were built at.
-    key: Option<(Option<u64>, Option<String>, u64)>,
+    /// (decorations generation, file, `doc_rev`, cards' stamp, open picker)
+    /// they were built at; None builds them again.
+    pub key: Option<(Option<u64>, Option<String>, u64, (u64, u64), Option<String>)>,
     pub blocks: Vec<Block>,
     pub ids: Vec<Option<String>>,
 }
@@ -267,6 +268,9 @@ impl Viewer {
         let Some(plugins) = self.engine.plugins() else { return Vec::new() };
         let Some(path) = self.current.as_ref().filter(|_| !self.browsing && !self.outline) else { return Vec::new() };
         let Some(decor) = plugins.decor.get(&self.file_key(path)) else { return Vec::new() };
+        let choices = plugins.conversation.choices();
+        let open = super::cards::Open { picker: self.react_picker.as_deref(), choices: &choices };
+        let now = std::time::SystemTime::now();
         decor
             .comments()
             .map(|c| {
@@ -276,6 +280,7 @@ impl Viewer {
                     let side = if c.side == Side::Old { "base " } else { "" };
                     title.push_str(&format!(" · {side}L{n}"));
                 }
+                let card = super::cards::thread(c, open, now).map(std::sync::Arc::new);
                 let block = Block {
                     after: row,
                     title,
@@ -284,6 +289,7 @@ impl Viewer {
                     dim: c.dim,
                     replies: c.replies.clone(),
                     repo: c.repo.clone(),
+                    card,
                     ..Default::default()
                 };
                 (block, c.id.clone())
@@ -294,7 +300,7 @@ impl Viewer {
     /// Bring `self.comments` up to date.
     pub(super) fn refresh_comments(&mut self) {
         let generation = self.engine.plugins().map(|p| p.decor.generation());
-        let key = Some((generation, self.current.clone(), self.doc_rev));
+        let key = Some((generation, self.current.clone(), self.doc_rev, super::cards::stamp(std::time::SystemTime::now()), self.react_picker.clone()));
         if self.comments.key == key {
             return;
         }

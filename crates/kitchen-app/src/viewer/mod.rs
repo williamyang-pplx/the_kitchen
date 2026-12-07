@@ -16,6 +16,7 @@ mod nav;
 pub mod picker;
 mod plugin_glue;
 mod suggest;
+pub mod cards;
 mod conversation;
 mod view_menu;
 pub mod vim;
@@ -234,6 +235,10 @@ pub struct Viewer {
     expanded: HashSet<String>,
     /// Text for the page's comment box, opened once the page is built.
     compose: Option<String>,
+    /// The post (its `react` id) whose reaction picker is open on its card.
+    react_picker: Option<String>,
+    /// `cards::stamp` the Comments page's cards were built at.
+    cards_stamp: (u64, u64),
     /// Rows of the folder doc while browsing.
     entries: Vec<Entry>,
     /// Entry to put the cursor on once the folder doc is built.
@@ -394,6 +399,8 @@ impl Viewer {
             conv_spot: conversation::Spot::Newest,
             expanded: HashSet::new(),
             compose: None,
+            react_picker: None,
+            cards_stamp: (0, 0),
             entries: Vec::new(),
             select_entry: None,
             routed: false,
@@ -1620,6 +1627,11 @@ impl Viewer {
                 self.list_focus = false;
             }
             for url in out.urls {
+                // A comment card's smiley or reaction pill; any other link opens.
+                if let Some(link) = cards::link(&url) {
+                    self.card_link(link);
+                    continue;
+                }
                 self.engine.open_link(&self.tab_id, Link::Url(url));
             }
             if out.cancel_editor {
