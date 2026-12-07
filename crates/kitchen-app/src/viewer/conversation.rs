@@ -2,11 +2,12 @@
 //! changed files. The Description page is the description, rendered; the
 //! Comments page is one rendered row per entry the plugins set
 //! (`kitchen.conversation.set`: the PR thread's comments and review
-//! summaries). It opens on the newest entry and keeps the cursor on its
-//! entry as entries arrive; long entries are clipped until expanded
-//! (Enter, zo / zc, zR / zM). ⌘M on either page (⌘⇧M from any page of the
-//! PR, `kitchen.conversation.compose` from a plugin) opens a comment box
-//! under the newest entry, with the plugins' suggestions below it.
+//! summaries), newest first. It opens on the newest entry, at the top, and
+//! keeps the cursor on its entry as entries arrive; long entries are
+//! clipped until expanded (Enter, zo / zc, zR / zM). ⌘M on either page
+//! (⌘⇧M from any page of the PR, `kitchen.conversation.compose` from a
+//! plugin) opens a comment box under the newest entry, with the plugins'
+//! suggestions below it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -24,11 +25,9 @@ const LONG_LINES: usize = 30;
 /// Where the page's cursor goes when it is built again.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) enum Spot {
-    /// The newest entry (and with it, entries that arrive later).
+    /// The newest entry, the top row (and with it, entries that arrive later).
     #[default]
     Newest,
-    /// The description.
-    Top,
     Entry(String),
 }
 
@@ -63,11 +62,12 @@ pub(super) fn description_doc(md: &str) -> Doc {
     Doc::rendered(&Doc::plain(md, None), &rows)
 }
 
-/// The Comments page for `conv`: one rendered row per entry, long ones
-/// clipped unless `expanded`; one "no comments" row without entries.
+/// The Comments page for `conv` (its entries oldest first, as plugins set
+/// them): one rendered row per entry, newest first, long ones clipped
+/// unless `expanded`; one "no comments" row without entries.
 pub(super) fn page(conv: Option<&Conversation>, expanded: &HashSet<String>) -> (Doc, Vec<PageRow>) {
     let entries = conv.map(|c| c.entries.as_slice()).unwrap_or_default();
-    let mut parts: Vec<(String, PageRow)> = entries.iter().map(|e| (markdown(e, expanded.contains(&e.id)), PageRow { id: Some(e.id.clone()), long: long(e) })).collect();
+    let mut parts: Vec<(String, PageRow)> = entries.iter().rev().map(|e| (markdown(e, expanded.contains(&e.id)), PageRow { id: Some(e.id.clone()), long: long(e) })).collect();
     if parts.is_empty() {
         parts.push((NO_COMMENTS.to_string(), PageRow { id: None, long: false }));
     }
@@ -109,11 +109,9 @@ impl Viewer {
 
     /// Where the cursor is on the page, to come back to.
     fn spot_here(&self) -> Spot {
-        let last = self.conv_rows.len().saturating_sub(1);
         match self.conv_rows.get(self.vim.line) {
-            _ if self.vim.line >= last => Spot::Newest,
-            Some(PageRow { id: Some(id), .. }) => Spot::Entry(id.clone()),
-            _ => Spot::Top,
+            Some(PageRow { id: Some(id), .. }) if self.vim.line > 0 => Spot::Entry(id.clone()),
+            _ => Spot::Newest,
         }
     }
 
@@ -127,7 +125,7 @@ impl Viewer {
 
     /// Build the PR page's doc, unless it shows what it was built from. The
     /// Comments page waits while its box is open (the box hangs under the
-    /// last row); its cursor stays on its entry, or on the newest.
+    /// top row); its cursor stays on its entry, or on the newest.
     pub(super) fn rebuild_conversation(&mut self) {
         let entry = self.described_entry();
         let md = entry.as_ref().and_then(|(menu, i)| menu[*i].0.description.clone());
@@ -165,11 +163,9 @@ impl Viewer {
         }
         (self.doc, self.conv_rows) = page(conv.as_deref(), &self.expanded);
         self.conv_doc = true;
-        let last = self.conv_rows.len() - 1;
         let row = match &spot {
-            Spot::Newest => last,
-            Spot::Top => 0,
-            Spot::Entry(id) => self.conv_rows.iter().position(|r| r.id.as_ref() == Some(id)).unwrap_or(last),
+            Spot::Newest => 0,
+            Spot::Entry(id) => self.conv_rows.iter().position(|r| r.id.as_ref() == Some(id)).unwrap_or(0),
         };
         self.vim.set_cursor(row, 0);
         if let Some(text) = self.compose.take() {
@@ -229,14 +225,16 @@ impl Viewer {
             self.status = Some(("no plugin takes comments (the github plugin does)".into(), false));
             return;
         }
-        let Some(last) = self.doc.lines.len().checked_sub(1) else { return };
-        self.vim.set_cursor(last, 0);
+        if self.doc.lines.is_empty() {
+            return;
+        }
+        self.vim.set_cursor(0, 0);
         self.vim.anchor = None;
         self.reply_to = None;
         self.list_focus = false;
         let pr = self.shown_entry_label().map(|l| l.split(" · ").next().unwrap_or(&l).to_string()).unwrap_or_else(|| "the PR".into());
         let label = super::plugin_glue::comment_label(&format!("Comment on {pr}"), &who.join(", "));
-        self.editor = Some(Editor { start: last, end: last, text, label, needs_focus: true, ask: false, follow_up: false, suggest: Some(Suggest::default()) });
+        self.editor = Some(Editor { start: 0, end: 0, text, label, needs_focus: true, ask: false, follow_up: false, suggest: Some(Suggest::default()) });
     }
 }
 
@@ -258,19 +256,20 @@ mod tests {
         let (doc, rows) = page(Some(&conv), &HashSet::new());
         let md: Vec<&str> = doc.lines.iter().map(|l| l.render.as_ref().unwrap().markdown.as_str()).collect();
         assert_eq!(md.len(), 3, "one row per entry");
-        assert_eq!(md[0], "**@a**\n\nlgtm");
-        assert_eq!(rows.iter().map(|r| r.id.as_deref()).collect::<Vec<_>>(), [Some("a"), Some("b"), Some("c")]);
-        assert_eq!(doc.lines.iter().map(|l| l.clip).collect::<Vec<_>>(), [false, true, true], "long and <details> entries clip");
-        assert!(md[2].contains("<details>"));
+        assert_eq!(md[2], "**@a**\n\nlgtm");
+        assert_eq!(rows.iter().map(|r| r.id.as_deref()).collect::<Vec<_>>(), [Some("c"), Some("b"), Some("a")], "newest first");
+        assert_eq!(doc.lines.iter().map(|l| l.clip).collect::<Vec<_>>(), [true, true, false], "long and <details> entries clip");
+        assert!(md[0].contains("<details>"));
 
         let expanded: HashSet<String> = ["b".to_string(), "c".to_string()].into();
         let (doc, _) = page(Some(&conv), &expanded);
         assert!(doc.lines.iter().all(|l| !l.clip), "expanded entries show in full");
-        assert!(doc.lines[2].render.as_ref().unwrap().markdown.contains("<details open>"), "and their <details> open");
+        assert!(doc.lines[0].render.as_ref().unwrap().markdown.contains("<details open>"), "and their <details> open");
     }
 
     /// ⌘⇧K from the first file shows the Comments page, ⌘⇧K again the
-    /// Description page. The Comments page opens on the newest entry; Enter /
+    /// Description page. The Comments page opens on the newest entry, at the
+    /// top; Enter /
     /// zc show and clip a long one; an entry that arrives keeps the cursor on
     /// its entry; ⌘M opens the box under the newest entry and ⌘Enter hands
     /// the plugins a `conversation` comment; ⌘⇧M from a file opens the
@@ -318,8 +317,9 @@ end)"#,
         v.command(PanelCmd::PrevFile);
         h.settle(&mut v, &|v| v.conv_doc);
         assert_eq!(v.conversation_view(), Some(view.clone()));
-        assert_eq!((v.pr_page, v.doc.lines.len(), v.vim.line), (1, 2, 1), "the Comments page, the cursor on the newest");
-        assert!(v.doc.lines[1].clip, "the long entry is clipped");
+        assert_eq!((v.pr_page, v.doc.lines.len(), v.vim.line), (1, 2, 0), "the Comments page, the cursor on the newest, at the top");
+        assert_eq!(v.conv_rows[0].id.as_deref(), Some("b"));
+        assert!(v.doc.lines[0].clip, "the long entry is clipped");
 
         // ⌘⇧K: the Description page, just the description; ⌘⇧J: back on the newest comment.
         v.command(PanelCmd::PrevFile);
@@ -329,36 +329,36 @@ end)"#,
         assert_eq!(v.conversation_view(), Some(view.clone()), "the thread is read here too");
         v.command(PanelCmd::NextFile);
         h.frame(&mut v);
-        assert_eq!((v.pr_page, v.vim.line), (1, 1));
+        assert_eq!((v.pr_page, v.vim.line), (1, 0));
 
         v.handle_actions(vec![VimAction::Enter]);
         h.frame(&mut v);
-        assert!(!v.doc.lines[1].clip, "Enter shows it all");
+        assert!(!v.doc.lines[0].clip, "Enter shows it all");
         v.handle_actions(vec![VimAction::CloseFold]);
         h.frame(&mut v);
-        assert!(v.doc.lines[1].clip, "zc clips it again");
+        assert!(v.doc.lines[0].clip, "zc clips it again");
 
         // An entry arrives while the cursor is on "a": it stays there.
-        v.vim.set_cursor(0, 0);
+        v.vim.set_cursor(1, 0);
         store.set("test", view.clone(), entries(&["a", "b", "c"]));
         h.frame(&mut v);
-        assert_eq!((v.doc.lines.len(), v.vim.line), (3, 0));
+        assert_eq!((v.doc.lines.len(), v.vim.line), (3, 2));
+        assert_eq!(v.conv_rows[0].id.as_deref(), Some("c"), "the new one on top");
 
         // ⌘M: the box under the newest entry; ⌘Enter posts to the thread.
         v.command(PanelCmd::Comment);
         let ed = v.editor.as_ref().unwrap();
-        assert_eq!((ed.end, ed.suggest.is_some()), (2, true));
-        assert_eq!(v.vim.line, 2);
+        assert_eq!((ed.end, ed.suggest.is_some()), (0, true));
+        assert_eq!(v.vim.line, 0);
         h.frame(&mut v);
         h.text(&mut v, "atlantis plan");
         v.command(PanelCmd::Submit);
         h.frame(&mut v);
         assert!(v.editor.is_none(), "submitted");
         h.settle(&mut v, &|v| v.conv_rows.iter().any(|r| r.id.as_deref() == Some("mine")));
-        let last = v.doc.lines.len() - 1;
-        assert_eq!(v.conv_rows[last].id.as_deref(), Some("mine"));
-        assert_eq!(v.vim.line, last, "from the newest, the cursor follows to the new one");
-        assert!(v.doc.lines[last].render.as_ref().unwrap().markdown.ends_with("atlantis plan"));
+        assert_eq!(v.conv_rows[0].id.as_deref(), Some("mine"));
+        assert_eq!(v.vim.line, 0, "from the newest, the cursor follows to the new one");
+        assert!(v.doc.lines[0].render.as_ref().unwrap().markdown.ends_with("atlantis plan"));
 
         // ⌘⇧M from a file, with text (a plugin's compose): the page, the box filled in.
         v.command(PanelCmd::NextFile);
@@ -368,7 +368,7 @@ end)"#,
         h.settle(&mut v, &|v| v.editor.is_some());
         assert!(v.describing && v.pr_page == 1);
         assert_eq!(v.editor.as_ref().unwrap().text, "atlantis apply ");
-        assert_eq!(v.vim.line, v.doc.lines.len() - 1);
+        assert_eq!(v.vim.line, 0);
         let _ = std::fs::remove_dir_all(&plugins);
     }
 

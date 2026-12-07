@@ -425,9 +425,11 @@ kitchen.on("conversation", function(ev) end)   -- ev = { host, worktree, tab, op
   `ctx.viewer.worktree`) whose menu entry has a `description` has a
   Description page and, below it in the file list, a Comments page: each
   entry (`title` in bold over its Markdown `body`, rendered as comments
-  are, in `repo`) as one row ("No comments yet" without any). Each call replaces the plugin's entries and suggestions for that
-  view; the plugin's part goes when it unloads.
-* The page opens on the newest entry, and the cursor stays on its entry
+  are, in `repo`) as one row, newest first ("No comments yet" without
+  any). Set the entries oldest first, as GitHub lists them. Each call
+  replaces the plugin's entries and suggestions for that view; the
+  plugin's part goes when it unloads.
+* The page opens on the newest entry, at the top, and the cursor stays on its entry
   (by `id`) when the entries change; on the newest, it follows new ones.
   An entry with more than 30 lines or a `<details>` block is clipped to 20
   rows until Enter (zo) shows it all, with its `<details>` open; zc, zR and

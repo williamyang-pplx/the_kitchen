@@ -37,8 +37,8 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   reviewers, the checks blocking its merge, its labels, then a Description
   row that shows the PR's description rendered and, right below it, a
   Comments row (⌘⇧K from the first changed file) that shows its thread
-  (comments and review summaries): one entry per row, opened on the newest
-  and re-read every 15 s while shown. j/k step through the entries, Enter
+  (comments and review summaries): one entry per row, newest first, opened
+  at the top and re-read every 15 s while shown. j/k step through the entries, Enter
   (zo / zc, zR / zM) shows or clips a long one. ⌘M there, or ⌘⇧M from
   any page of the PR, opens a box under the newest entry; ⌘Enter posts it
   to the thread. `\ap`, `\aa` and `\au` fill the box with `atlantis plan`,
