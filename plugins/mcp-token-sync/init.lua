@@ -11,7 +11,10 @@
 --      window), run `claude mcp get <server>` on the mac: Claude uses the
 --      token and refreshes it with its own logic and lock. Then read again.
 --      The plugin never refreshes a token itself: Slack's refresh tokens are
---      single-use, so a second refresher can log the mac out.
+--      single-use, so a second refresher can log the mac out. Not in a dark
+--      wake (M.dark_wake): the mac sleeps again within seconds, the refresh
+--      request is sent but its answer is lost, and the retry with the spent
+--      refresh token gets invalid_grant, so Claude deletes the login.
 --   3. Drop refreshToken (and clientSecret) from the entry. A box that could
 --      refresh would revoke the mac's chain.
 -- Then, for each devbox host, one ssh call sends every entry on stdin to a
@@ -107,6 +110,16 @@ function M.box_status(code, stdout, stderr)
     return "unknown"
   end
   return status:find("Connected", 1, true) and "connected" or status
+end
+
+-- Whether `pmset -g systemstate` (exit `code`, `stdout`) says the mac is in a
+-- dark wake: a few seconds awake with the lid closed, no display ("Current
+-- System Capabilities are: CPU Network", no Graphics), and then back to
+-- sleep. False when the output can't be read, so a pmset change can't stop
+-- every refresh.
+function M.dark_wake(code, stdout)
+  local caps = code == 0 and (stdout or ""):match("Current System Capabilities are:([^\r\n]*)") or nil
+  return caps ~= nil and not caps:find("Graphics", 1, true)
 end
 
 -- Python, run on a box with M.payload's JSON on stdin, that merges each
@@ -278,12 +291,20 @@ local function pass(was_manual)
   end
 
   local entries, now = M.mac_entries(read_keychain(), names), os.time()
-  local refreshed = false
+  local refreshed, asleep = false, nil
   for _, e in ipairs(entries) do
     local left = M.seconds_left(e, now)
     if left and left <= REFRESH_WINDOW then
-      refresh_on_mac(e.name)
-      refreshed = true
+      if asleep == nil then
+        local res = kitchen.run_sync({ host = "local", timeout = 10, cmd = { "pmset", "-g", "systemstate" } })
+        asleep = M.dark_wake(res.code, res.stdout)
+      end
+      if asleep then
+        kitchen.log("dark wake: left the refresh of", e.name, "to a pass with the mac awake")
+      else
+        refresh_on_mac(e.name)
+        refreshed = true
+      end
     end
   end
   if refreshed then
