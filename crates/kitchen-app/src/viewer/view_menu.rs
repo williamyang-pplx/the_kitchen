@@ -13,7 +13,10 @@ use crate::engine::{Check, Label, MenuRow, Reviewer, Shown, View, ViewAt};
 /// How long the menu says "loading PRs…" while it waits for a plugin.
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a viewer on screen asks for its tab's PR menu again, so the
-/// file list's reviewers and checks keep up with GitHub.
+/// file list's reviewers, checks and merge-queue row keep up with GitHub:
+/// often while the kitchen has focus, rarely behind other windows (each ask
+/// is one GraphQL query, 1–2 of the 5,000 points an hour).
+const MENU_REFRESH_FOCUSED: Duration = Duration::from_secs(15);
 const MENU_REFRESH: Duration = Duration::from_secs(120);
 
 /// The menu's picker items, section headers, each row's PR state and view,
@@ -129,18 +132,20 @@ impl Viewer {
     /// The file list's reviewers and checks come from the tab's menu,
     /// so a viewer on screen asks for it without ⌘⇧S: first, again when it
     /// shows a view the menu lacks (a PR just opened with ⌘⇧P), and every
-    /// `MENU_REFRESH`.
+    /// `MENU_REFRESH_FOCUSED` while the kitchen has focus, `MENU_REFRESH`
+    /// otherwise (regaining focus repaints, so a stale menu is asked for then).
     pub(super) fn keep_menu_fresh(&mut self, ctx: &egui::Context) {
+        let every = if ctx.input(|i| i.focused) { MENU_REFRESH_FOCUSED } else { MENU_REFRESH };
         let shown = self.shown();
         let due = match &self.menu_asked {
             None => true,
-            Some((at, was)) => at.elapsed() >= MENU_REFRESH || (*was != shown && !self.engine.views_of(&self.tab_id).is_some_and(|m| m.iter().any(|(_, s)| *s == shown))),
+            Some((at, was)) => at.elapsed() >= every || (*was != shown && !self.engine.views_of(&self.tab_id).is_some_and(|m| m.iter().any(|(_, s)| *s == shown))),
         };
         if due {
             self.engine.ask_views(&self.tab_id, self.context());
             self.menu_asked = Some((Instant::now(), shown));
         }
-        ctx.request_repaint_after(MENU_REFRESH);
+        ctx.request_repaint_after(every);
     }
 
     /// The row on screen in the tab's menu, when it has that row.
@@ -227,12 +232,12 @@ mod tests {
         assert_eq!(v.context()["menu"], serde_json::json!({}), "the worktree row is no entry");
 
         let mut more = stack.as_array().unwrap().clone();
-        more.push(serde_json::json!({ "section": "Reviewing", "label": "#9 c", "view": { "rev": "refs/kitchen/pr/9", "name": "kitchen-pr-9" } }));
+        more.push(serde_json::json!({ "section": "Reviewing", "label": "#9 c", "state": "merging", "view": { "rev": "refs/kitchen/pr/9", "name": "kitchen-pr-9" } }));
         set(&h, serde_json::Value::Array(more));
         h.frame(&mut v);
         assert_eq!(rows(&v), vec!["#7 a", "#8 b", "#9 c", "● worktree"], "an open menu follows kitchen.views");
         let Some((_, p)) = &v.picker else { unreachable!() };
-        assert_eq!(p.icons, vec![icon(PrState::Merged, false), icon(PrState::Open, true), None, None], "…its icons too");
+        assert_eq!(p.icons, vec![icon(PrState::Merged, false), icon(PrState::Open, true), icon(PrState::Merging, false), None], "…its icons too");
 
         for _ in 0..3 {
             h.frame_with(&mut v, vec![key(egui::Key::K), egui::Event::Text("k".into())]);
@@ -312,7 +317,7 @@ mod tests {
                 { "section": "main ← a", "label": "#7 a", "view": { "rev": "refs/kitchen/pr/7", "name": "kitchen-pr-7", "base": "origin/main" } },
                 { "section": "main ← a", "label": "#8 b", "view": { "base": "origin/a" },
                   "reviewers": [{ "state": "waiting", "name": "team-x", "team": true, "status": "requested", "members": ["Al", "@bo"] }, { "state": "done", "name": "@cy", "status": "approved", "members": {} }],
-                  "gates": [{ "state": "needed", "label": "lint", "note": "2 errors" }],
+                  "gates": [{ "state": "merging", "label": "merging · #1 in the queue", "note": "queued by @al" }, { "state": "needed", "label": "lint", "note": "2 errors" }],
                   "labels": [{ "name": "run-ci", "color": "#0e8a16", "description": "Override the CI skip" }, { "name": "wip" }] },
                 { "section": "main ← c", "label": "#9 c", "view": { "base": "origin/c" }, "reviewers": {}, "gates": {}, "labels": {} },
             ]),
@@ -332,7 +337,7 @@ mod tests {
                 (CheckState::Done, "@cy".into(), false, "approved".into(), vec![]),
             ]
         );
-        assert_eq!(gates.into_iter().map(|g| (g.state, g.label, g.note)).collect::<Vec<_>>(), vec![(CheckState::Needed, "lint".into(), "2 errors".into())]);
+        assert_eq!(gates.into_iter().map(|g| (g.state, g.label, g.note)).collect::<Vec<_>>(), vec![(CheckState::Merging, "merging · #1 in the queue".into(), "queued by @al".into()), (CheckState::Needed, "lint".into(), "2 errors".into())]);
         assert_eq!(
             labels.into_iter().map(|l| (l.name, l.color, l.description)).collect::<Vec<_>>(),
             vec![("run-ci".into(), "#0e8a16".into(), "Override the CI skip".into()), ("wip".into(), String::new(), String::new())]

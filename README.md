@@ -22,7 +22,8 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
 - **A tab's PRs**: the tab's agent lists the PRs it opened in
   `.kitchen/tabs/<tab>/prs` (`$KITCHEN_PRS_FILE`, one number or link per
   line). ⌘⇧S shows them in a menu, one section per stack, then the PRs opened
-  here with ⌘⇧P, then the tab's own worktree; j/k and Enter show one.
+  here with ⌘⇧P, then the tab's own worktree; j/k and Enter show one. A PR
+  in a merge queue has GitHub's yellow merge-queue icon.
   The menu's PRs are checked out and loaded in the background, one at a
   time, so switching to one is instant, and every viewer the tab showed is
   kept (cursor, folds and open file as you left them). When GitHub reports
@@ -34,7 +35,8 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   next to a tree of just the changed files: j/k in the tree, or ⌘⇧J/⌘⇧K and
   `]c`/`[c` in the code, step through them; `a` in the list switches to the
   whole repo, ⌘B hides the list. On a PR the list starts with its
-  reviewers, the checks blocking its merge, its labels, then a Description
+  reviewers, the checks blocking its merge (first, while it is in a merge
+  queue, its place there), its labels, then a Description
   row that shows the PR's description rendered and, right below it, a
   Comments row (⌘⇧K from the first changed file) that shows its thread
   (comments and review summaries): one entry per row, newest first, opened

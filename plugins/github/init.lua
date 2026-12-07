@@ -6,9 +6,11 @@
 -- (github.pr_<N>) to show it again; github.own_changes shows the tab's own
 -- worktree again. ⌘⇧S lists the PRs in the tab's $KITCHEN_PRS_FILE, one
 -- section per stack, then the PRs opened in the tab with ⌘⇧P; an open PR's
--- row has a check once its code owners approved it. Atop the viewer's file
--- list, the PR's reviewers and their state (a team's members, whom to ping, on
--- hover), the required checks that block its merge, its labels, a
+-- row has a check once its code owners approved it, and GitHub's yellow
+-- merge-queue icon while it is in a merge queue (GitHub's, or Trunk's).
+-- Atop the viewer's file list, the PR's reviewers and their state (a team's
+-- members, whom to ping, on hover), the required checks that block its merge
+-- (first, while it is queued, where it is in the queue), its labels, a
 -- Description row (the PR's description) and a Comments row below it (⌘⇧K
 -- from the first file: its thread, comments and review summaries), rendered
 -- as on GitHub; the thread is re-read every 15 s while either is shown. ⌘M there (⌘⇧M from any page of the PR) posts to
@@ -183,6 +185,7 @@ end
 
 local FIELDS = "number title body url state isDraft headRefName headRefOid baseRefName baseRefOid additions deletions reviewDecision"
   .. " author { login }"
+  .. " mergeQueueEntry { state position estimatedTimeToMerge enqueuer { login } }"
   .. " labels(first: 30) { nodes { name color description } }"
   .. " reviewRequests(first: 20) { nodes { asCodeOwner requestedReviewer {"
   .. " ... on User { login name } ... on Team { slug members(first: 100) { nodes { login name } } } } } }"
@@ -218,6 +221,16 @@ function M.query(slug, ns)
   return ('query { repository(owner: "%s", name: "%s") { %s } }'):format(owner, name, table.concat(parts, " "))
 end
 
+-- The check run a Trunk merge queue keeps running while the PR is in it,
+-- e.g. "Trunk Merge Queue (main)" (ppl-ai/agi has no GitHub merge queue).
+local QUEUE_CHECK = "^Trunk Merge Queue"
+
+-- Whether context `c` (a check run or a commit status) is a merge queue's
+-- own check. A commit status has no `name`.
+local function is_queue_check(c)
+  return (c.name or ""):find(QUEUE_CHECK) ~= nil
+end
+
 -- A check run's or commit status's state as a check's: passed (or skipped)
 -- done, running waiting, failed needed.
 local function gate_state(c)
@@ -230,15 +243,70 @@ local function gate_state(c)
   return c.state == "SUCCESS" and "done" or (c.state == "PENDING" or c.state == "EXPECTED") and "waiting" or "needed"
 end
 
--- The checks that keep open PR `p` (a GraphQL node) from merging, for the
--- viewer's file list: the required ones that failed, then those still
--- running, each { state, label = its name, note = its description }. Once
--- they all passed, one done row says so. A repo that requires no check
--- counts every check as required.
-function M.gates(p)
+-- The check runs and statuses on PR `p`'s last commit (GraphQL nodes).
+local function contexts(p)
   local last = p.commits and p.commits.nodes and p.commits.nodes[1]
   local rollup = last and last.commit and last.commit.statusCheckRollup
-  local all = rollup and rollup.contexts and rollup.contexts.nodes or {}
+  return rollup and rollup.contexts and rollup.contexts.nodes or {}
+end
+
+-- How GitHub's merge queue entry states read on the Checks row.
+local QUEUE_STATES = {
+  AWAITING_CHECKS = "queue checks running",
+  MERGEABLE = "about to merge",
+  LOCKED = "about to merge",
+  UNMERGEABLE = "the queue can't merge it",
+}
+
+-- Whether open PR `p` (a GraphQL node) is in a merge queue, as its Checks
+-- row: { label, note }, or nil. GitHub's queue gives its state, its place
+-- ("#2 in the queue" while QUEUED), and in `note` who queued it and the
+-- time left; Trunk's only says the PR is in its queue, its check's name in
+-- `note`.
+function M.merging(p)
+  if p.state ~= "OPEN" then
+    return nil
+  end
+  local e = p.mergeQueueEntry
+  if type(e) == "table" then
+    local where = e.state == "QUEUED" and e.position and ("#" .. e.position .. " in the queue") or QUEUE_STATES[e.state] or "in the queue"
+    local note = {}
+    if type(e.enqueuer) == "table" and e.enqueuer.login then
+      table.insert(note, "queued by @" .. e.enqueuer.login)
+    end
+    if type(e.estimatedTimeToMerge) == "number" then
+      table.insert(note, ("about %d min left"):format(math.ceil(e.estimatedTimeToMerge / 60)))
+    end
+    return { label = "merging · " .. where, note = table.concat(note, " · ") }
+  end
+  for _, c in ipairs(contexts(p)) do
+    if is_queue_check(c) and c.status ~= "COMPLETED" then
+      return { label = "merging · in the Trunk queue", note = c.name }
+    end
+  end
+  return nil
+end
+
+-- Drops a merge queue's own checks from `list`.
+local function without_queue(list)
+  local out = {}
+  for _, c in ipairs(list) do
+    if not is_queue_check(c) then
+      table.insert(out, c)
+    end
+  end
+  return out
+end
+
+-- The checks that keep open PR `p` (a GraphQL node) from merging, for the
+-- viewer's file list: first, while it is in a merge queue, a merging row
+-- (M.merging); then the required ones that failed, then those still
+-- running, each { state, label = its name, note = its description }. Once
+-- they all passed, one done row says so. A repo that requires no check
+-- counts every check as required. A queue's own check is never one of them
+-- (but a required one still means the repo requires checks).
+function M.gates(p)
+  local all = contexts(p)
   local required = {}
   for _, c in ipairs(all) do
     if c.isRequired then
@@ -249,6 +317,7 @@ function M.gates(p)
   if #required == 0 then
     required, kind = all, ""
   end
+  required = without_queue(required)
   local out = {}
   for _, state in ipairs({ "needed", "waiting" }) do
     for _, c in ipairs(required) do
@@ -260,6 +329,10 @@ function M.gates(p)
   if #out == 0 and #required > 0 then
     local n = #required
     out[1] = { state = "done", label = (n == 1 and "the " .. kind .. "check" or "all " .. n .. " " .. kind .. "checks") .. " passed", note = "" }
+  end
+  local m = M.merging(p)
+  if m then
+    table.insert(out, 1, { state = "merging", label = m.label, note = m.note })
   end
   return out
 end
@@ -334,7 +407,7 @@ function M.labels(p)
 end
 
 -- One menu row for PR `p` (a GraphQL node) under `section`, with its state
--- (open, draft, merged, closed: the menu draws GitHub's icon for it), its
+-- (open, draft, merging, merged, closed: the menu draws GitHub's icon for it), its
 -- page (for ⌘⇧O), M.approved, M.reviewers, M.gates and M.description. The open PR whose head is `branch` (checked out in the tab's worktree) is live:
 -- that worktree against its parent (remember_live maps it to the PR, for its
 -- review comments and ⌘M); every other PR is M.view's kitchen-pr-<N> checkout.
@@ -351,7 +424,7 @@ local function row(tab, p, section, place, branch, dflt)
   if live then
     table.insert(detail, "live")
   end
-  local state = p.state == "OPEN" and (p.isDraft and "draft" or "open") or (p.state or ""):lower()
+  local state = p.state == "OPEN" and (p.isDraft and "draft" or M.merging(p) and "merging" or "open") or (p.state or ""):lower()
   local view = live and { base = "origin/" .. p.baseRefName } or M.view(tab, p.number, p, dflt)
   view.tab = nil
   return {

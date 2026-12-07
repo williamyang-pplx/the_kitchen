@@ -34,7 +34,7 @@ use crate::keybindings::Binding;
 use timers::{Fire, TimerSpec, TimerState, Timers};
 
 /// The plugin API level this build implements.
-pub const API_LEVEL: u32 = 19;
+pub const API_LEVEL: u32 = 20;
 /// Events the kitchen hands to the plugins that listen (`kitchen.on`):
 /// `open` (a link typed into ⌘⇧P, with the tab's command ctx), `comment`
 /// (a viewer comment to post), `dashboard` (a workspace's dashboard was shown
@@ -1161,6 +1161,16 @@ mod tests {
         );
         let states: Vec<&str> = e.as_array().unwrap().iter().map(|r| r["state"].as_str().unwrap()).collect();
         assert_eq!(states, vec!["merged", "open", "draft", "open", "closed", "merged"], "each row's icon");
+        // A PR in a merge queue draws the merge-queue icon; a draft stays a draft.
+        let mut queued = pr(4, "main", "q", "OPEN");
+        queued["mergeQueueEntry"] = serde_json::json!({ "state": "QUEUED", "position": 1 });
+        let state_of = |p: serde_json::Value| -> String {
+            let e = to_json(m.get::<mlua::Function>("entries").unwrap().call(("t1", val(serde_json::json!([p])), val(serde_json::json!([])), "b", "main")).unwrap());
+            e[0]["state"].as_str().unwrap().to_string()
+        };
+        assert_eq!(state_of(queued.clone()), "merging");
+        queued["isDraft"] = true.into();
+        assert_eq!(state_of(queued), "draft");
         assert_eq!(e[2]["url"], "https://github.com/o/r/pull/3", "each row's page, for ⌘⇧O");
         // The live row is the tab's worktree against its parent; the others are checkouts.
         assert_eq!(e[1]["view"], serde_json::json!({ "base": "origin/a" }));
@@ -1423,6 +1433,46 @@ end)
         assert_eq!(gates(serde_json::json!([run("ci", "COMPLETED", Some("FAILURE"), false)])), vec![c("needed", "ci", "")], "nothing required: every check counts");
         assert_eq!(gates(serde_json::json!([run("ci", "COMPLETED", Some("SUCCESS"), false)])), vec![c("done", "the check passed", "")]);
         assert_eq!(gates(serde_json::json!([])), vec![], "no checks at all");
+
+        // M.merging: GitHub's merge queue (its state, place, who queued it,
+        // the time left) or Trunk's running check; M.gates puts it first.
+        let queued = |entry: serde_json::Value, contexts: serde_json::Value| pr_with("APPROVED", serde_json::json!({ "mergeQueueEntry": entry, "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": contexts } } } }] } }));
+        let merging = |pr: mlua::Value| -> Option<(String, String)> {
+            let r: serde_json::Value = lua.from_value(m.get::<mlua::Function>("merging").unwrap().call(pr).unwrap()).unwrap();
+            r.as_object().map(|r| (r["label"].as_str().unwrap().into(), r["note"].as_str().unwrap().into()))
+        };
+        let pair = |label: &str, note: &str| Some((label.to_string(), note.to_string()));
+        let entry = serde_json::json!({ "state": "QUEUED", "position": 2, "estimatedTimeToMerge": 340, "enqueuer": { "login": "al" } });
+        assert_eq!(merging(queued(entry.clone(), serde_json::json!([]))), pair("merging · #2 in the queue", "queued by @al · about 6 min left"));
+        let checking = serde_json::json!({ "state": "AWAITING_CHECKS", "position": 1, "estimatedTimeToMerge": null, "enqueuer": null });
+        assert_eq!(merging(queued(checking, serde_json::json!([]))), pair("merging · queue checks running", ""), "GitHub's nulls are nil");
+        let trunk = |status: &str, conclusion: Option<&str>, required: bool| run("Trunk Merge Queue (main)", status, conclusion, required);
+        let owners = st("[Blocking] Ownership Requirements", "SUCCESS", "", true);
+        assert_eq!(
+            merging(queued(serde_json::Value::Null, serde_json::json!([owners.clone(), trunk("IN_PROGRESS", None, false)]))),
+            pair("merging · in the Trunk queue", "Trunk Merge Queue (main)"),
+            "a commit status (no name) beside Trunk's run"
+        );
+        assert_eq!(merging(queued(serde_json::Value::Null, serde_json::json!([trunk("COMPLETED", Some("SUCCESS"), false)]))), None, "out of the queue");
+        let merged = serde_json::json!({ "state": "MERGED", "mergeQueueEntry": entry });
+        let merged = lua.to_value_with(&merged, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false)).unwrap();
+        assert_eq!(merging(merged), None, "a merged PR is in no queue");
+        let gates_of = |pr: mlua::Value| -> Vec<(String, String, String)> {
+            let list: serde_json::Value = lua.from_value(m.get::<mlua::Function>("gates").unwrap().call(pr).unwrap()).unwrap();
+            let list = list.as_array().cloned().unwrap_or_default();
+            list.iter().map(|g| (g["state"].as_str().unwrap().into(), g["label"].as_str().unwrap().into(), g["note"].as_str().unwrap().into())).collect()
+        };
+        let lint = run("lint", "COMPLETED", Some("FAILURE"), false);
+        assert_eq!(
+            gates_of(queued(serde_json::Value::Null, serde_json::json!([trunk("IN_PROGRESS", None, false), lint.clone()]))),
+            vec![c("merging", "merging · in the Trunk queue", "Trunk Merge Queue (main)"), c("needed", "lint", "")],
+            "nothing required: Trunk's own run isn't a waiting check"
+        );
+        assert_eq!(
+            gates_of(queued(serde_json::Value::Null, serde_json::json!([trunk("IN_PROGRESS", None, true), lint]))),
+            vec![c("merging", "merging · in the Trunk queue", "Trunk Merge Queue (main)")],
+            "a required Trunk run still means the repo requires checks"
+        );
     }
 
     /// github: a PR's description as the page the file list's Description

@@ -77,7 +77,7 @@ enabled = false
 
 Extra plugin folders: settings `plugin_dirs` (e.g. `~/Documents/dotfiles/kitchen-plugins`).
 
-## API (level 19)
+## API (level 20)
 
 A manifest's `api = N` is the level it needs: a kitchen with a lower level
 refuses the plugin (logged).
@@ -343,8 +343,8 @@ end)
 listener answers with `kitchen.views`: the tab's whole menu, replacing the
 last one (an open menu updates in place). Each entry's `view` takes
 `kitchen.view`'s fields without `tab`. An entry's `state` (`"open"`,
-`"draft"`, `"merged"` or `"closed"`) draws GitHub's icon for the PR before its
-label; its `url` comes back to commands as `ctx.viewer.menu.url` while the
+`"draft"`, `"merging"` (open, in a merge queue), `"merged"` or `"closed"`)
+draws GitHub's icon for the PR before its label; its `url` comes back to commands as `ctx.viewer.menu.url` while the
 cursor is on it. `approved = true` draws a check after that icon. While
 its row is on screen, the viewer's file list opens with its `reviewers`:
 each a `state` (`"done"`, `"waiting"` on others, `"needed"` from the
@@ -352,13 +352,15 @@ author), a `name` (`team = true` draws it in that team's own color), a
 `status` beside it, and `members` (a team's: their count below it, the names
 on hover). Its `gates` follow under "Checks": what blocks the PR's merge,
 each a `state`, a `label`, and a `note` shown on hover, or one done row
-saying nothing does. Its `labels` follow under "Labels": a pill each in
+saying nothing does; a `"merging"` gate (the merge-queue icon, in yellow)
+says where the PR is in a merge queue. Its `labels` follow under "Labels": a pill each in
 its `color` (`#rrggbb`), its `description` on hover. Its `description`
 (Markdown) adds two rows above the changed files: "Description", a page
 with it rendered as GitHub does, and "Comments", a page with the entries
 plugins set for the PR (see Conversation); ⌘⇧K from the first changed file
 goes to the comments, again to the description. A viewer on screen sends `views` itself too (when it
-opens, when it shows a view the menu lacks, and every 2 minutes), so these
+opens, when it shows a view the menu lacks, and every 15 s while the kitchen
+has focus, every 2 minutes otherwise), so these
 keep up without ⌘⇧S. Rows with the same `section` go together under that header. The kitchen adds a last row for the tab's
 worktree against its diff base, unless an entry already shows exactly that.
 Picking a row shows it. While its tab is selected, every row is checked out

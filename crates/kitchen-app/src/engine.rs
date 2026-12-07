@@ -357,6 +357,8 @@ pub enum CheckState {
     Waiting,
     /// The author has to act.
     Needed,
+    /// The PR is in a merge queue (a check's state only).
+    Merging,
 }
 
 /// A PR's state on GitHub, as a menu row's icon.
@@ -365,6 +367,8 @@ pub enum CheckState {
 pub enum PrState {
     Open,
     Draft,
+    /// Open and in a merge queue.
+    Merging,
     Merged,
     Closed,
 }

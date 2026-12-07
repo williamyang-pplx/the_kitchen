@@ -2045,8 +2045,9 @@ impl Viewer {
 
 /// The PR on screen's "REVIEWERS": each one's state icon, name (a team's in
 /// its own color) and status, and under a team how many members it has, the
-/// names on hover anywhere on its rows. Then its "CHECKS": those blocking its
-/// merge, each one's description on hover, or one row saying they all passed.
+/// names on hover anywhere on its rows. Then its "CHECKS": while it is in a
+/// merge queue, where it is there first; then those blocking its merge, each
+/// one's description on hover, or one row saying they all passed.
 /// Nothing for a view that isn't an open PR.
 fn review_section(ui: &mut Ui, reviewers: &[crate::engine::Reviewer], gates: &[crate::engine::Check], labels: &[crate::engine::Label]) {
     let pad = theme::SPACE_M;
@@ -2102,7 +2103,7 @@ fn review_section(ui: &mut Ui, reviewers: &[crate::engine::Reviewer], gates: &[c
         header(ui, "Checks");
         for g in gates {
             let mut job = egui::text::LayoutJob::default();
-            let color = if g.state == crate::engine::CheckState::Done { widgets::check_color(g.state) } else { theme::TEXT };
+            let color = if matches!(g.state, crate::engine::CheckState::Done | crate::engine::CheckState::Merging) { widgets::check_color(g.state) } else { theme::TEXT };
             job.append(&g.label, 0.0, f(theme::TEXT_SMALL, color));
             let top = ui.cursor().top();
             line(ui, g.state, job);

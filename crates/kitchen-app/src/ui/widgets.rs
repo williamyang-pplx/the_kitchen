@@ -101,16 +101,23 @@ pub fn section_label(text: &str, color: Color32) -> LayoutJob {
     job
 }
 
+/// GitHub's attention yellow: a PR in a merge queue.
+const MERGING: Color32 = Color32::from_rgb(0xd2, 0x99, 0x22);
+
 /// GitHub's octicon for a PR in `state`, in GitHub's color for it, filling
 /// the square `rect`: git-pull-request (open), its draft and closed forms,
-/// and git-merge (merged).
+/// git-merge-queue (merging) and git-merge (merged).
 pub fn pr_icon(painter: &egui::Painter, rect: egui::Rect, state: PrState) {
     let color = match state {
         PrState::Open => Color32::from_rgb(0x3f, 0xb9, 0x50),
         PrState::Draft => Color32::from_rgb(0x91, 0x98, 0xa1),
+        PrState::Merging => MERGING,
         PrState::Merged => Color32::from_rgb(0xab, 0x7d, 0xf8),
         PrState::Closed => Color32::from_rgb(0xf8, 0x51, 0x49),
     };
+    if state == PrState::Merging {
+        return merge_queue_icon(painter, rect, color);
+    }
     // Drawn on the octicons' 16-unit grid.
     let unit = rect.width() / 16.0;
     let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * unit;
@@ -147,21 +154,38 @@ pub fn pr_icon(painter: &egui::Painter, rect: egui::Rect, state: PrState) {
             painter.circle_filled(at(12.0, 8.0), 0.9 * unit, color);
             painter.circle_filled(at(12.0, 4.0), 0.9 * unit, color);
         }
+        PrState::Merging => {} // drawn above
     }
 }
 
+/// GitHub's git-merge-queue octicon in `color`, filling the square `rect`:
+/// on its 16-unit grid, two queued dots, a stem down into the base's ring,
+/// and the head's ring on the right.
+fn merge_queue_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let unit = rect.width() / 16.0;
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * unit;
+    let stroke = egui::Stroke::new(1.5 * unit, color);
+    painter.circle_filled(at(3.75, 3.25), 1.25 * unit, color);
+    painter.circle_filled(at(7.5, 5.75), 1.25 * unit, color);
+    painter.line_segment([at(3.75, 7.75), at(3.75, 11.0)], stroke);
+    painter.circle_stroke(at(3.75, 12.75), 1.5 * unit, stroke);
+    painter.circle_stroke(at(12.25, 8.25), 1.5 * unit, stroke);
+}
+
 /// The color of a PR check in `state`: green done, grey waiting on others,
-/// yellow for the author to act.
+/// yellow for the author to act, GitHub's attention yellow while merging.
 pub fn check_color(state: CheckState) -> Color32 {
     match state {
         CheckState::Done => theme::GREEN,
         CheckState::Waiting => theme::MUTED,
         CheckState::Needed => theme::YELLOW,
+        CheckState::Merging => MERGING,
     }
 }
 
 /// The icon of a PR check in `state`, filling the square `rect`: a check
-/// mark (done), a clock (waiting), an exclamation mark in a ring (needed).
+/// mark (done), a clock (waiting), an exclamation mark in a ring (needed),
+/// the merge-queue octicon (merging).
 pub fn check_icon(painter: &egui::Painter, rect: egui::Rect, state: CheckState) {
     let color = check_color(state);
     let unit = rect.width() / 16.0;
@@ -182,6 +206,7 @@ pub fn check_icon(painter: &egui::Painter, rect: egui::Rect, state: CheckState) 
             painter.line_segment([at(8.0, 4.5), at(8.0, 9.0)], stroke);
             painter.circle_filled(at(8.0, 11.5), 1.0 * unit, color);
         }
+        CheckState::Merging => merge_queue_icon(painter, rect, color),
     }
 }
 
