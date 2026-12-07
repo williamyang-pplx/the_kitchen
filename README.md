@@ -40,7 +40,7 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   (comments and review summaries): one entry per row, newest first, opened
   at the top and re-read every 15 s while shown. j/k step through the entries, Enter
   (zo / zc, zR / zM) shows or clips a long one. ⌘M there, or ⌘⇧M from
-  any page of the PR, opens a box under the newest entry; ⌘Enter posts it
+  any page of the PR, opens a box atop the page, above the newest entry; ⌘Enter posts it
   to the thread. `\ap`, `\aa` and `\au` fill the box with `atlantis plan`,
   `atlantis apply` or `atlantis unlock` without posting, and the box suggests
   each project's command from Atlantis's latest comments (⌃Space shows or

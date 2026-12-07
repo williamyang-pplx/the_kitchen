@@ -216,7 +216,7 @@ impl PlanView {
         let what = if end > start { format!("lines {}–{}", start + 1, end + 1) } else { format!("line {}", start + 1) };
         let who = self.engine.find_tab(&self.tab_id).map_or_else(|| self.engine.settings().ask_model, |_| "the planning agent".into());
         let label = ask_thread::ask_label(&format!("Ask {who} about {what}"));
-        self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false, suggest: None });
+        self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false, suggest: None, top: false });
     }
 
     /// Send the question field, with the plan, to a fork of the planning
@@ -335,6 +335,7 @@ impl PlanView {
                     follow_up: false,
                     ask: false,
                     suggest: None,
+                    top: false,
                 });
             }
             PanelCmd::Ask => self.start_ask(),

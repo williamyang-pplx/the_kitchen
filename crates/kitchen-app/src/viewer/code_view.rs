@@ -29,7 +29,7 @@ pub struct ViewState {
     /// is on screen.
     pub(super) top: usize,
     /// Pixels of that unit scrolled above the view's top edge.
-    offset: f32,
+    pub(super) offset: f32,
     pub left: usize,
     /// Text rows that fit, from the last frame.
     pub rows: usize,
@@ -141,6 +141,9 @@ pub struct Editor {
     pub follow_up: bool,
     /// The PR's Comments page box: [`CodeView::suggestions`] drop down under it.
     pub suggest: Option<Suggest>,
+    /// Drawn above the first row (the Comments page's box, over the newest
+    /// entry) instead of under row `end`.
+    pub top: bool,
 }
 
 #[derive(Debug, Default)]
@@ -202,8 +205,9 @@ struct Geometry<'a> {
     blocks: &'a [Block],
     /// `card_key` of each of `blocks` at `block_width`.
     card_keys: &'a [u64],
-    /// Doc row the comment field sits under, and the field's height.
-    editor: Option<(usize, f32)>,
+    /// Doc row the comment field sits under, its height, and whether it sits
+    /// above the first row instead (`Editor::top`).
+    editor: Option<(usize, f32, bool)>,
     font: FontId,
     font_size: f32,
     cw: f32,
@@ -270,7 +274,11 @@ impl Geometry<'_> {
     /// Row `idx`'s extent. A Markdown row's height comes from `heights`
     /// when known; otherwise it is measured invisibly and stored.
     fn extent(&self, ui: &mut Ui, idx: usize, heights: &mut Heights) -> Extent {
-        let lead = if idx == 0 { self.blocks_height(ui, None, heights) } else { 0.0 };
+        let top_field = match self.editor {
+            Some((_, h, true)) if idx == 0 => h + EDITOR_GAP,
+            _ => 0.0,
+        };
+        let lead = if idx == 0 { self.blocks_height(ui, None, heights) + top_field } else { 0.0 };
         let markdown = self.doc.lines[idx].render.is_some();
         let row = match heights.rows.get(&idx).filter(|_| markdown) {
             Some(h) => *h,
@@ -283,7 +291,7 @@ impl Geometry<'_> {
             }
         };
         let field = match self.editor {
-            Some((end, h)) if end == idx => h + EDITOR_GAP,
+            Some((end, h, false)) if end == idx => h + EDITOR_GAP,
             _ => 0.0,
         };
         let below = self.blocks_height(ui, Some(idx), heights);
@@ -334,7 +342,7 @@ impl CodeView<'_> {
             doc,
             blocks,
             card_keys: &card_keys,
-            editor: editor.as_deref().map(|ed| (ed.end, editor_h)),
+            editor: editor.as_deref().map(|ed| (ed.end, editor_h, ed.top)),
             font: font.clone(),
             font_size,
             cw,
@@ -421,6 +429,9 @@ impl CodeView<'_> {
                 if line != vim.line {
                     vim.set_cursor(line, vim.col);
                 }
+            } else if just_opened.is_some_and(|ed| ed.top) {
+                // A field above the first row: the view goes to the very top, to show it.
+                (state.top, state.offset) = (0, 0.0);
             } else if cursor_moved || !rows.iter().any(|r| r.0 == cur) {
                 let (idx, need) = match just_opened {
                     Some(ed) => {
@@ -478,6 +489,11 @@ impl CodeView<'_> {
         };
 
         if state.top == 0 {
+            // A field above the first row comes first.
+            if editor.as_deref().is_some_and(|ed| ed.top) {
+                editor_rect = Some(Rect::from_min_size(Pos2::new(rect.left() + gutter + 10.0, y + BLOCK_TOP), Vec2::new(block_width, editor_h)));
+                y += editor_h + EDITOR_GAP;
+            }
             draw_blocks(None, &mut y, ui, &mut state.heights);
         }
         for idx in state.top..n {
@@ -604,7 +620,7 @@ impl CodeView<'_> {
             // The comment field goes right under its line, above the line's
             // blocks (a long thread would push it out of view); a follow-up
             // field under them, like the next message of the thread.
-            let field = editor.as_deref().filter(|ed| ed.end == idx).map(|ed| ed.follow_up);
+            let field = editor.as_deref().filter(|ed| ed.end == idx && !ed.top).map(|ed| ed.follow_up);
             let mut place_field = |y: &mut f32| {
                 editor_rect = Some(Rect::from_min_size(Pos2::new(rect.left() + gutter + 10.0, *y + BLOCK_TOP), Vec2::new(block_width, editor_h)));
                 *y += editor_h + EDITOR_GAP;

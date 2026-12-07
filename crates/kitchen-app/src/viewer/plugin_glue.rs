@@ -371,7 +371,7 @@ impl Viewer {
         };
         self.reply_to = thread.and_then(|(_, id)| id);
         self.list_focus = false;
-        self.editor = Some(Editor { start, end, text: String::new(), label: comment_label(&what, &who.join(", ")), needs_focus: true, ask: false, follow_up: false, suggest: None });
+        self.editor = Some(Editor { start, end, text: String::new(), label: comment_label(&what, &who.join(", ")), needs_focus: true, ask: false, follow_up: false, suggest: None, top: false });
     }
 
     /// Hand the comment field to the `comment` listeners.

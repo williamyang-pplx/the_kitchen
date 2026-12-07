@@ -137,9 +137,9 @@ impl Viewer {
         }
     }
 
-    /// Build the PR page's doc, unless it shows what it was built from. The
-    /// Comments page waits while its box is open (the box hangs under the
-    /// top row); its cursor stays on its entry, or on the newest.
+    /// Build the PR page's doc, unless it shows what it was built from. On
+    /// the Comments page the cursor stays on its entry, or on the newest;
+    /// entries that arrive while its box is open show under the box.
     pub(super) fn rebuild_conversation(&mut self) {
         let entry = self.described_entry();
         let md = entry.as_ref().and_then(|(menu, i)| menu[*i].0.description.clone());
@@ -162,7 +162,8 @@ impl Viewer {
         let now = SystemTime::now();
         let stamp = cards::stamp(now);
         let same = self.doc_key.as_ref() == Some(&key) && self.description_shown == md && super::opt_ptr_eq(&conv, &self.conversation_shown) && self.cards_stamp == stamp;
-        if same || (self.conv_doc && self.editor.is_some()) {
+        // A box under a row waits (its row would move); the page's own box sits atop it.
+        if same || (self.conv_doc && self.editor.as_ref().is_some_and(|e| !e.top)) {
             return;
         }
         self.cards_stamp = stamp;
@@ -187,7 +188,9 @@ impl Viewer {
             Spot::Newest => 0,
             Spot::Entry(id) => self.conv_rows.iter().position(|r| r.id.as_ref() == Some(id)).unwrap_or(0),
         };
-        self.vim.set_cursor(row, 0);
+        if self.editor.is_none() {
+            self.vim.set_cursor(row, 0);
+        }
         if let Some(text) = self.compose.take() {
             self.open_pr_box(text);
         }
@@ -268,8 +271,8 @@ impl Viewer {
         self.describe(1, true);
     }
 
-    /// The comment box under the page's newest entry, filled with `text`;
-    /// ⌘Enter posts it to the PR's thread.
+    /// The comment box atop the page, above its newest entry, filled with
+    /// `text`; ⌘Enter posts it to the PR's thread.
     pub(super) fn open_pr_box(&mut self, text: String) {
         let who = self.engine.plugins().map(|p| p.listeners("comment")).unwrap_or_default();
         if who.is_empty() {
@@ -285,7 +288,7 @@ impl Viewer {
         self.list_focus = false;
         let pr = self.shown_entry_label().map(|l| l.split(" · ").next().unwrap_or(&l).to_string()).unwrap_or_else(|| "the PR".into());
         let label = super::plugin_glue::comment_label(&format!("Comment on {pr}"), &who.join(", "));
-        self.editor = Some(Editor { start: 0, end: 0, text, label, needs_focus: true, ask: false, follow_up: false, suggest: Some(Suggest::default()) });
+        self.editor = Some(Editor { start: 0, end: 0, text, label, needs_focus: true, ask: false, follow_up: false, suggest: Some(Suggest::default()), top: true });
     }
 }
 
@@ -406,9 +409,13 @@ end)"#,
         // ⌘M: the box under the newest entry; ⌘Enter posts to the thread.
         v.command(PanelCmd::Comment);
         let ed = v.editor.as_ref().unwrap();
-        assert_eq!((ed.end, ed.suggest.is_some()), (0, true));
+        assert_eq!((ed.end, ed.suggest.is_some(), ed.top), (0, true, true), "atop the page, above the newest entry");
         assert_eq!(v.vim.line, 0);
         h.frame(&mut v);
+        // Entries that arrive while the box is open show under it.
+        store.set("test", view.clone(), entries(&["a", "b", "c", "d"]));
+        h.frame(&mut v);
+        assert_eq!((v.doc.lines.len(), v.conv_rows[0].id.as_deref(), v.editor.is_some()), (4, Some("d"), true));
         h.text(&mut v, "atlantis plan");
         v.command(PanelCmd::Submit);
         h.frame(&mut v);
@@ -501,6 +508,55 @@ end)"#
         v.card_link(CardLink::React { target: "RC_1".into(), key: "THUMBS_UP".into(), add: false });
         h.settle(&mut v, &|_| events().lines().count() == 2);
         assert_eq!(events().lines().nth(1), Some("RC_1 THUMBS_UP false false a"));
+        let _ = std::fs::remove_dir_all(&plugins);
+    }
+
+    /// ⌘⇧M before the thread has loaded: the box opens atop the page and
+    /// stays open when the entries arrive under it.
+    #[test]
+    fn the_box_stays_open_while_the_thread_loads() {
+        use crate::panels::PanelCmd;
+        use crate::test_util::{Harness, TestRepo};
+        let plugins = std::env::temp_dir().join(format!("kt-plugins-{}", kitchen_core::util::new_id()));
+        let plug = plugins.join("thread");
+        std::fs::create_dir_all(&plug).unwrap();
+        std::fs::write(plug.join("plugin.toml"), "name = \"thread\"\napi = 19\n").unwrap();
+        std::fs::write(plug.join("init.lua"), "kitchen.on(\"comment\", function() end)").unwrap();
+        let h = Harness::new(TestRepo::new("echo 1 > a"));
+        h.repo.sh("echo 2 > a && git commit -qam change");
+        let engine = &h.engine;
+        engine.set_plugins(crate::plugins::PluginHost::start(engine, vec![plugins.clone()]));
+        let set: crate::engine::ViewSet = serde_json::from_value(serde_json::json!({ "tab": "t", "entries": [
+            { "section": "main ← a", "label": "#8 b", "view": { "base": "origin/main" }, "description": "# b" },
+        ] }))
+        .unwrap();
+        engine.set_views(set).unwrap();
+        let mut v = h.viewer();
+        h.settle(&mut v, &|v| v.current.as_deref() == Some("a") && v.bases.contains_key("a") && !engine.plugins().unwrap().listeners("comment").is_empty());
+        v.command(PanelCmd::CommentOnPr { text: None });
+        h.settle(&mut v, &|v| v.editor.is_some());
+        for _ in 0..3 {
+            h.frame(&mut v);
+        }
+        let store = &engine.plugins().unwrap().conversation;
+        store.set("test", v.pr_view(), Conversation { entries: vec![entry("a", "hi"), entry("b", "yo")], ..Default::default() });
+        for _ in 0..5 {
+            h.frame(&mut v);
+        }
+        assert_eq!(v.doc.lines.len(), 2, "the entries arrived");
+        assert!(v.editor.as_ref().is_some_and(|e| e.top), "and the box is still open atop them");
+        assert_eq!((v.view.top, v.view.offset), (0, 0.0), "and in view, above the newest");
+
+        // ⌘⇧M again over a tall newest entry: the view goes to the top, so the box shows.
+        let long = (0..200).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n\n");
+        v.editor = None;
+        store.set("test", v.pr_view(), Conversation { entries: vec![entry("a", "hi"), entry("z", &long)], ..Default::default() });
+        h.frame(&mut v);
+        v.command(PanelCmd::CommentOnPr { text: None });
+        for _ in 0..3 {
+            h.frame(&mut v);
+        }
+        assert_eq!((v.view.top, v.view.offset), (0, 0.0), "the box atop a tall entry is in view");
         let _ = std::fs::remove_dir_all(&plugins);
     }
 
