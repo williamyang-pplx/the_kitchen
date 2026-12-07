@@ -103,7 +103,7 @@ pub enum VimAction {
     Bottom,
     /// zo: open the fold under the cursor (Enter on a fold row does too).
     OpenFold,
-    /// zc: close it again (a long comment on a PR's Conversation page).
+    /// zc: close it again (a long comment on a PR's Comments page).
     CloseFold,
     /// zR / zM: open every fold in the file / fold the file again.
     OpenAllFolds,

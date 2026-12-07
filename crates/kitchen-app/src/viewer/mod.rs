@@ -217,13 +217,16 @@ pub struct Viewer {
     /// The main area shows the PR's description (the file list's row above
     /// its changed files); no file is open.
     describing: bool,
+    /// Which PR page `describing` shows: its description (0) or its
+    /// comments (1), the file list's two rows above the changed files.
+    pr_page: usize,
     /// The description `doc` was built from.
     description_shown: Option<String>,
     /// The conversation `doc` was built from (`kitchen.conversation.set`).
     conversation_shown: Option<Arc<Conversation>>,
-    /// The Conversation page's rows (see `conversation::page`).
+    /// The Comments page's rows (see `conversation::page`).
     conv_rows: Vec<conversation::PageRow>,
-    /// `doc` is the Conversation page.
+    /// `doc` is the Comments page.
     conv_doc: bool,
     /// Where the page's cursor goes when it is shown again.
     conv_spot: conversation::Spot,
@@ -383,6 +386,7 @@ impl Viewer {
             dir: String::new(),
             browsing: true,
             describing: false,
+            pr_page: 0,
             description_shown: None,
             conversation_shown: None,
             conv_rows: Vec::new(),
@@ -874,7 +878,7 @@ impl Viewer {
     }
 
     /// ⌘⇧J / ⌘⇧K, `]f` / `[f`: the next / previous changed file (wrapping),
-    /// the PR's description before the first one.
+    /// the PR's description and comments before the first one.
     fn step_file(&mut self, delta: isize) {
         let n = self.described() + self.changed.len();
         if n == 0 {
@@ -889,19 +893,19 @@ impl Viewer {
         self.open_slot(next, true);
     }
 
-    /// 1 when the file list has a Description row (the PR on screen has a
-    /// description) above its changed files, else 0: the slot of the first
-    /// changed file.
+    /// 2 when the file list has the Description and Comments rows (the PR
+    /// on screen has a description) above its changed files, else 0: the
+    /// slot of the first changed file.
     fn described(&self) -> usize {
-        self.described_entry().is_some() as usize
+        2 * self.described_entry().is_some() as usize
     }
 
-    /// What the main area shows among the description (slot 0, when there is
-    /// one) and the changed files after it.
+    /// What the main area shows among the description and comments (slots
+    /// 0 and 1, when there are) and the changed files after them.
     fn current_slot(&self) -> Option<usize> {
         let d = self.described();
-        if self.describing && d == 1 {
-            return Some(0);
+        if self.describing && d > 0 {
+            return Some(self.pr_page);
         }
         self.current_changed().map(|i| d + i)
     }
@@ -910,15 +914,18 @@ impl Viewer {
     fn open_slot(&mut self, i: usize, record: bool) {
         match i.checked_sub(self.described()) {
             Some(f) => self.open_changed(f, record),
-            None => self.describe(record),
+            None => self.describe(i, record),
         }
     }
 
-    /// Show the PR's description in the main area, rendered: no file is open.
-    fn describe(&mut self, record: bool) {
-        if self.describing {
+    /// Show PR page `page` in the main area, rendered: its description (0)
+    /// or its comments (1). No file is open.
+    fn describe(&mut self, page: usize, record: bool) {
+        if self.describing && self.pr_page == page {
             return;
         }
+        self.leave_conversation();
+        self.pr_page = page;
         if record {
             if let Some(here) = self.here() {
                 if self.back.last() != Some(&here) {
@@ -980,12 +987,12 @@ impl Viewer {
         for a in actions {
             match a {
                 VimAction::Enter if self.browsing => self.open_entry(self.vim.line),
-                // The Conversation page: a long entry shows in full, or clips again.
+                // The Comments page: a long entry shows in full, or clips again.
                 VimAction::Enter | VimAction::OpenFold if self.describing && self.expand_entry(self.vim.line, (a == VimAction::OpenFold).then_some(true)) => {}
                 VimAction::CloseFold if self.describing && self.expand_entry(self.vim.line, Some(false)) => {}
                 VimAction::OpenAllFolds if self.describing => self.expand_all(true),
                 VimAction::CloseAllFolds if self.describing => self.expand_all(false),
-                VimAction::CloseFold => self.status = Some(("zc clips a long comment on a PR's Conversation page".into(), false)),
+                VimAction::CloseFold => self.status = Some(("zc clips a long comment on a PR's Comments page".into(), false)),
                 VimAction::Parent => self.browse_parent(),
                 VimAction::NextDiag => self.step_diag(true),
                 VimAction::PrevDiag => self.step_diag(false),
@@ -1446,7 +1453,7 @@ impl Viewer {
         let path = if self.browsing {
             format!("{}/", self.dir)
         } else if self.describing {
-            "PR conversation".to_string()
+            if self.pr_page == 0 { "PR description" } else { "PR comments" }.to_string()
         } else {
             self.current.clone().unwrap_or_else(|| keybindings::labelled("no file", &[(Place::Viewer, Action::FilePicker.into(), "to pick")]))
         };
@@ -1669,14 +1676,14 @@ impl Viewer {
         !self.list_all && !self.changed.is_empty()
     }
 
-    /// Where the list cursor lands on ⌘⇧H: the description or the open
-    /// file, else the first folder entry.
+    /// Where the list cursor lands on ⌘⇧H: the PR page or the open file,
+    /// else the first folder entry.
     fn list_home(&self) -> usize {
         let entries = self.list_entries();
         let d = self.described();
         let pr = d + self.changed.len();
-        if self.describing && d == 1 {
-            return 0;
+        if self.describing && d > 0 {
+            return self.pr_page;
         }
         let cur = self.current.as_deref().filter(|_| !self.browsing);
         if let Some(i) = cur.and_then(|c| entries.iter().position(|e| e.path == c)) {
@@ -1689,12 +1696,12 @@ impl Viewer {
         pr + skip_up as usize
     }
 
-    /// Open list row `idx` (the description, a changed file or a folder entry).
+    /// Open list row `idx` (a PR page, a changed file or a folder entry).
     fn activate_row(&mut self, idx: usize, entries: &[Entry]) {
         let d = self.described();
         let pr = d + self.changed.len();
         if idx < d {
-            self.describe(true);
+            self.describe(idx, true);
             return;
         }
         if idx < pr {
@@ -1853,20 +1860,25 @@ impl Viewer {
         let scroll = std::mem::take(&mut self.list_scroll);
         let rows = self.tree_rows();
         let mut clicked: Option<usize> = None;
-        let mut describe = false;
+        let mut describe = None;
         let mut all = false;
         let (reviewers, gates, labels) = self.shown_review();
         let described = self.described_entry();
-        let comments = self.conversation().map_or(0, |c| c.entries.len());
+        let comments = self.conversation().map(|c| c.entries.len());
         egui::ScrollArea::vertical().id_salt(("changes", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(theme::SPACE_S);
             review_section(ui, &reviewers, &gates, &labels);
             if let Some((menu, i)) = &described {
-                let resp = description_row(ui, &menu[*i].0.label, comments, self.describing && self.list_focus, self.describing);
-                if scroll && self.describing {
-                    resp.scroll_to_me(None);
+                for page in 0..2 {
+                    let open = self.describing && self.pr_page == page;
+                    let resp = pr_page_row(ui, page, &menu[*i].0.label, comments, open && self.list_focus, open);
+                    if scroll && open {
+                        resp.scroll_to_me(None);
+                    }
+                    if resp.clicked_by(egui::PointerButton::Primary) {
+                        describe = Some(page);
+                    }
                 }
-                describe = resp.clicked_by(egui::PointerButton::Primary);
             }
             ui.horizontal(|ui| {
                 ui.add_space(theme::SPACE_M);
@@ -1899,8 +1911,8 @@ impl Viewer {
         if let Some(i) = clicked {
             self.open_changed(i, true);
         }
-        if describe {
-            self.describe(true);
+        if let Some(page) = describe {
+            self.describe(page, true);
         }
         if all {
             self.list_all = true;
@@ -1926,7 +1938,7 @@ impl Viewer {
         // The keys may have changed folders.
         let entries = self.list_entries();
         let described = self.described_entry();
-        let d = described.is_some() as usize;
+        let d = self.described();
         let pr = d + self.changed.len();
         self.list_cursor = self.list_cursor.min((pr + entries.len()).saturating_sub(1));
         let cursor = self.list_focus.then_some(self.list_cursor);
@@ -1938,12 +1950,15 @@ impl Viewer {
             ui.add_space(theme::SPACE_S);
             review_section(ui, &reviewers, &gates, &labels);
             if let Some((menu, i)) = &described {
-                let r = description_row(ui, &menu[*i].0.label, self.conversation().map_or(0, |c| c.entries.len()), cursor == Some(0), self.describing);
-                if scroll && cursor == Some(0) {
-                    r.scroll_to_me(None);
-                }
-                if r.clicked_by(egui::PointerButton::Primary) {
-                    clicked = Some(0);
+                let comments = self.conversation().map(|c| c.entries.len());
+                for page in 0..2 {
+                    let r = pr_page_row(ui, page, &menu[*i].0.label, comments, cursor == Some(page), self.describing && self.pr_page == page);
+                    if scroll && cursor == Some(page) {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked_by(egui::PointerButton::Primary) {
+                        clicked = Some(page);
+                    }
                 }
             }
             if !self.changed.is_empty() {
@@ -2114,21 +2129,29 @@ fn label_color(hex: &str) -> egui::Color32 {
     c.lerp_to_gamma(theme::TEXT, (0.45 - luminance) / 0.45)
 }
 
-/// The PR's "CONVERSATION": one row with its menu `label` ("#12 add
-/// retries") and how many `comments` its thread has, which shows the
-/// Conversation page; `open` while it is shown.
-fn description_row(ui: &mut Ui, label: &str, comments: usize, cursor: bool, open: bool) -> egui::Response {
+/// One of the PR's two rows above the changed files, each under its
+/// header: "DESCRIPTION" (page 0) with the menu `label` ("#12 add retries"),
+/// then "COMMENTS" (page 1) with how many the thread has (`comments`; None
+/// until the plugins said). `open` while its page is shown.
+fn pr_page_row(ui: &mut Ui, page: usize, label: &str, comments: Option<usize>, cursor: bool, open: bool) -> egui::Response {
     ui.horizontal(|ui| {
         ui.add_space(theme::SPACE_M);
-        let mut job = widgets::section_label("Conversation", theme::SUBTLE);
-        if comments > 0 {
-            job.append(&comments.to_string(), 8.0, egui::TextFormat { font_id: theme::ui_font_semibold(theme::TEXT_SMALL), color: theme::MUTED, ..Default::default() });
+        let mut job = widgets::section_label(if page == 0 { "Description" } else { "Comments" }, theme::SUBTLE);
+        if let Some(n) = comments.filter(|&n| page == 1 && n > 0) {
+            job.append(&n.to_string(), 8.0, egui::TextFormat { font_id: theme::ui_font_semibold(theme::TEXT_SMALL), color: theme::MUTED, ..Default::default() });
         }
         ui.label(job);
     });
     ui.add_space(2.0);
-    let text = RichText::new(label).font(theme::ui_font(theme::TEXT_BODY)).color(if open { theme::TEXT } else { theme::MUTED });
-    let r = row(ui, cursor, open, text).on_hover_text("The PR's description and its thread, as on GitHub (⌘⇧M comments)");
+    let (text, hover) = match (page, comments) {
+        (0, _) => (label.to_string(), "The PR's description, as on GitHub"),
+        (_, Some(0)) => ("No comments yet".to_string(), "The PR's thread (⌘⇧M comments on the PR)"),
+        (_, Some(1)) => ("1 comment".to_string(), "The PR's thread (⌘⇧M comments on the PR)"),
+        (_, Some(n)) => (format!("{n} comments"), "The PR's thread (⌘⇧M comments on the PR)"),
+        (_, None) => ("The PR's thread".to_string(), "The PR's thread (⌘⇧M comments on the PR)"),
+    };
+    let text = RichText::new(text).font(theme::ui_font(theme::TEXT_BODY)).color(if open { theme::TEXT } else { theme::MUTED });
+    let r = row(ui, cursor, open, text).on_hover_text(hover);
     ui.add_space(theme::SPACE_S);
     r
 }

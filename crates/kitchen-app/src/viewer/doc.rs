@@ -75,7 +75,7 @@ pub struct DocLine {
     /// and `old_no` / `new_no` are `None` (no gutter numbers).
     pub fold: Option<Fold>,
     /// A rendered row drawn only up to a few lines high, with a footer
-    /// saying there is more (a long comment on a PR's Conversation page).
+    /// saying there is more (a long comment on a PR's Comments page).
     pub clip: bool,
 }
 

@@ -342,11 +342,12 @@ mod tests {
         assert_eq!(at("origin/main").shown_review(), (vec![], vec![], vec![]), "not a row of the menu");
     }
 
-    /// A PR's description is the file list's row above its changed files:
-    /// ⌘⇧K from the first file shows it rendered, ⌘⇧J from the last wraps
-    /// to it, and the tree's and the folder list's keys reach it too.
+    /// A PR's description and comments are the file list's two rows above
+    /// its changed files: ⌘⇧K from the first file shows the comments, again
+    /// the description; ⌘⇧J from the last wraps to the description, and the
+    /// tree's and the folder list's keys reach both.
     #[test]
-    fn the_description_comes_before_the_changed_files() {
+    fn the_description_and_comments_come_before_the_changed_files() {
         let h = Harness::new(TestRepo::new("echo 1 > a && echo 1 > b"));
         h.repo.sh("echo 2 > a && echo 2 > b && git commit -qam change");
         let entry = |description: Option<&str>| serde_json::json!([{ "section": "main ← a", "label": "#8 b", "view": { "base": "origin/main" }, "description": description }]);
@@ -356,41 +357,55 @@ mod tests {
             h.settle(v, &|v| v.describing || v.current.as_ref().is_some_and(|p| v.files.contains_key(p) && v.bases.contains_key(p) && v.hunk_goto.is_none()));
             h.frame(v);
         };
-        let shown = |v: &Viewer| if v.describing { "description".to_string() } else { v.current.clone().unwrap_or_default() };
+        let shown = |v: &Viewer| match (v.describing, v.pr_page) {
+            (true, 0) => "description".to_string(),
+            (true, _) => "comments".to_string(),
+            _ => v.current.clone().unwrap_or_default(),
+        };
         settle(&mut v);
         assert_eq!(shown(&v), "a", "a PR still opens on its first changed file");
 
+        v.command(PanelCmd::PrevFile);
+        settle(&mut v);
+        assert_eq!(shown(&v), "comments");
+        let rows: Vec<Option<String>> = v.doc.lines.iter().map(|l| l.render.as_ref().map(|r| r.markdown.clone())).collect();
+        assert_eq!(rows, vec![Some("_No comments yet._".to_string())], "no thread yet: one row saying so");
         v.command(PanelCmd::PrevFile);
         settle(&mut v);
         assert_eq!(shown(&v), "description");
         assert!(v.current.is_none(), "no file is open");
         let rows: Vec<Option<String>> = v.doc.lines.iter().map(|l| l.render.as_ref().map(|r| r.markdown.clone())).collect();
         assert_eq!(rows, vec![Some("# b\n\nwhy".to_string())], "one row, rendered");
-        v.command(PanelCmd::NextFile);
-        settle(&mut v);
-        assert_eq!(shown(&v), "a");
-        v.command(PanelCmd::NextFile);
-        settle(&mut v);
-        assert_eq!(shown(&v), "b");
-        v.command(PanelCmd::NextFile);
-        settle(&mut v);
-        assert_eq!(shown(&v), "description", "⌘⇧J from the last file wraps to it");
+        for want in ["comments", "a", "b", "description"] {
+            v.command(PanelCmd::NextFile);
+            settle(&mut v);
+            assert_eq!(shown(&v), want, "⌘⇧J from the last file wraps to the description");
+        }
 
-        // The tree: j/k move between it and the files.
+        // The tree: j/k move between the PR's rows and the files.
         v.command(PanelCmd::FocusList);
+        h.text(&mut v, "j");
+        assert_eq!(shown(&v), "comments");
         h.text(&mut v, "j");
         assert_eq!(shown(&v), "a");
         h.text(&mut v, "k");
+        h.text(&mut v, "k");
         assert_eq!(shown(&v), "description");
-        // The folder list: its first row.
+        // The folder list: its first two rows.
         h.text(&mut v, "a");
         assert!(!v.tree_mode());
         assert_eq!(v.list_cursor, 0, "the cursor starts on the description");
         h.text(&mut v, "j");
         h.text(&mut v, "l");
         settle(&mut v);
+        assert_eq!(shown(&v), "comments");
+        v.command(PanelCmd::FocusList);
+        h.text(&mut v, "j");
+        h.text(&mut v, "l");
+        settle(&mut v);
         assert_eq!(shown(&v), "a");
         v.command(PanelCmd::FocusList);
+        h.text(&mut v, "k");
         h.text(&mut v, "k");
         h.text(&mut v, "l");
         settle(&mut v);

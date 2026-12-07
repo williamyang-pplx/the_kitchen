@@ -103,7 +103,7 @@ pub struct KitchenApp {
     dashboard: HashSet<String>,
     /// The workspace plugins were last told has its dashboard on screen.
     dashboard_shown: Option<String>,
-    /// The tab and PR view plugins were last told has its Conversation page on screen.
+    /// The tab and PR view plugins were last told has its Comments page on screen.
     conversation_shown: Option<(String, crate::plugins::conversation::PrView)>,
     /// The tab whose terminal this frame painted; the others' output does
     /// not repaint (see `hide_unpainted_terminals`).
@@ -444,7 +444,7 @@ impl KitchenApp {
         }
     }
 
-    /// Tell plugins which PR's Conversation page is on screen: the selected
+    /// Tell plugins which PR's Comments page is on screen: the selected
     /// tab's viewer, when the viewer side shows and its page is up.
     fn sync_conversation(&mut self, tab: Option<&str>) {
         let now = tab.filter(|_| self.side() == Some(SideKind::Viewer)).and_then(|t| {

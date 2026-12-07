@@ -754,7 +754,7 @@ mod tests {
         assert_eq!(km.lookup(KeyFocus::ViewerInput, &enter), Some(&Cmd::Field(FieldCmd::Submit)));
     }
 
-    /// The Conversation page's keys: ⌘⇧M in the viewer, and the comment
+    /// The Comments page's keys: ⌘⇧M in the viewer, and the comment
     /// box's suggestion keys in its field (zc: the vim tests).
     #[test]
     fn conversation_keys_have_defaults() {

@@ -40,7 +40,7 @@ pub const API_LEVEL: u32 = 18;
 /// (a viewer comment to post), `dashboard` (a workspace's dashboard was shown
 /// or hidden), `views` (⌘⇧S wants the tab's PR menu: the tab's command ctx
 /// plus `prs`, the lines of its PR list, and `branch`, the one checked out),
-/// `conversation` (a PR's Conversation page was shown or hidden).
+/// `conversation` (a PR's Comments page was shown or hidden).
 pub const EMITTED: &[&str] = &["open", "comment", "dashboard", "views", "conversation"];
 /// File text above this is not handed to plugins (`ev.text()` returns nil).
 pub const MAX_TEXT: usize = 2 * 1024 * 1024;
@@ -813,7 +813,7 @@ impl PluginHost {
         }
     }
 
-    /// The UI showed or hid PR view `view`'s Conversation page in tab `tab`;
+    /// The UI showed or hid PR view `view`'s Comments page in tab `tab`;
     /// tell the plugins.
     pub fn conversation_shown(&self, view: &PrView, tab: &str, open: bool) {
         if self.conversation.set_showing(view, open) {

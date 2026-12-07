@@ -187,7 +187,7 @@ pub enum UiCommand {
     /// Feed input events to the window (`kitchenctl debug keys`).
     Keys(Vec<egui::Event>),
     /// `kitchen.conversation.compose`: the tab's viewer opens its PR's
-    /// Conversation page with the comment box filled with `text`.
+    /// Comments page with the comment box filled with `text`.
     Compose { tab_id: String, text: String },
 }
 

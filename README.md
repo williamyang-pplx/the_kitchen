@@ -34,11 +34,12 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   next to a tree of just the changed files: j/k in the tree, or ⌘⇧J/⌘⇧K and
   `]c`/`[c` in the code, step through them; `a` in the list switches to the
   whole repo, ⌘B hides the list. On a PR the list starts with its
-  reviewers, the checks blocking its merge, its labels and a Conversation
-  row (⌘⇧K from the first changed file): the PR's description, then its
-  thread (comments and review summaries), one entry per row, opened on the
-  newest and re-read every 15 s while shown. j/k step through the entries,
-  Enter (zo / zc, zR / zM) shows or clips a long one. ⌘M there, or ⌘⇧M from
+  reviewers, the checks blocking its merge, its labels, then a Description
+  row that shows the PR's description rendered and, right below it, a
+  Comments row (⌘⇧K from the first changed file) that shows its thread
+  (comments and review summaries): one entry per row, opened on the newest
+  and re-read every 15 s while shown. j/k step through the entries, Enter
+  (zo / zc, zR / zM) shows or clips a long one. ⌘M there, or ⌘⇧M from
   any page of the PR, opens a box under the newest entry; ⌘Enter posts it
   to the thread. `\ap`, `\aa` and `\au` fill the box with `atlantis plan`,
   `atlantis apply` or `atlantis unlock` without posting, and the box suggests

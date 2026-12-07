@@ -136,7 +136,7 @@ pub struct Editor {
     pub ask: bool,
     /// A ⌘⇧A follow-up: drawn under the line's cards (the thread), not above them.
     pub follow_up: bool,
-    /// The PR Conversation box: [`CodeView::suggestions`] drop down under it.
+    /// The PR's Comments page box: [`CodeView::suggestions`] drop down under it.
     pub suggest: Option<Suggest>,
 }
 
@@ -649,7 +649,7 @@ impl CodeView<'_> {
                 if ed.ask && editor_focused && ui.input_mut(|i| !i.modifiers.shift && keybindings::presses(i).into_iter().find(|p| bound(p, FieldCmd::Submit)).is_some_and(|p| keybindings::take(i, &p, true))) {
                     out.submit_editor = true;
                 }
-                // The Conversation box's suggestions take their keys before the field does.
+                // The Comments page box's suggestions take their keys before the field does.
                 let mut fill = None;
                 let mut list = None;
                 if let Some(sg) = ed.suggest.as_mut() {

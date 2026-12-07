@@ -1,11 +1,12 @@
-//! The PR's Conversation page: the file list's row above the changed
-//! files. Its doc is the description, then one rendered row per entry the
-//! plugins set (`kitchen.conversation.set`: the PR thread's comments and
-//! review summaries). It opens on the newest entry and keeps the cursor on
-//! its entry as entries arrive; long entries are clipped until expanded
-//! (Enter, zo / zc, zR / zM). ⌘M on the page (⌘⇧M from any page of the PR,
-//! `kitchen.conversation.compose` from a plugin) opens a comment box under
-//! the newest entry, with the plugins' suggestions below it.
+//! The PR's pages: the file list's Description and Comments rows above the
+//! changed files. The Description page is the description, rendered; the
+//! Comments page is one rendered row per entry the plugins set
+//! (`kitchen.conversation.set`: the PR thread's comments and review
+//! summaries). It opens on the newest entry and keeps the cursor on its
+//! entry as entries arrive; long entries are clipped until expanded
+//! (Enter, zo / zc, zR / zM). ⌘M on either page (⌘⇧M from any page of the
+//! PR, `kitchen.conversation.compose` from a plugin) opens a comment box
+//! under the newest entry, with the plugins' suggestions below it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -31,8 +32,8 @@ pub(super) enum Spot {
     Entry(String),
 }
 
-/// One row of the page: its entry's id (`None`: the description) and
-/// whether it is long enough to clip.
+/// One row of the Comments page: its entry's id (`None`: the "no comments"
+/// row) and whether it is long enough to clip.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PageRow {
     pub id: Option<String>,
@@ -52,14 +53,23 @@ fn markdown(e: &Entry, expanded: bool) -> String {
     format!("**{}**\n\n{}", e.title, body.trim_end())
 }
 
-/// The page for `description` and `conv`: one rendered row each for the
-/// description and every entry, long entries clipped unless `expanded`.
-pub(super) fn page(description: &str, conv: Option<&Conversation>, expanded: &HashSet<String>) -> (Doc, Vec<PageRow>) {
+/// What the Comments page shows when the thread is empty (or not read yet).
+const NO_COMMENTS: &str = "_No comments yet._";
+
+/// `md` as one rendered row: the Description page.
+pub(super) fn description_doc(md: &str) -> Doc {
+    let md = md.trim_end();
+    let rows = [RenderRow { line: 1, end_line: Some(md.lines().count().max(1)), markdown: md.to_string() }];
+    Doc::rendered(&Doc::plain(md, None), &rows)
+}
+
+/// The Comments page for `conv`: one rendered row per entry, long ones
+/// clipped unless `expanded`; one "no comments" row without entries.
+pub(super) fn page(conv: Option<&Conversation>, expanded: &HashSet<String>) -> (Doc, Vec<PageRow>) {
     let entries = conv.map(|c| c.entries.as_slice()).unwrap_or_default();
-    let mut parts = vec![(description.trim_end().to_string(), PageRow { id: None, long: false })];
-    for e in entries {
-        let open = expanded.contains(&e.id);
-        parts.push((markdown(e, open), PageRow { id: Some(e.id.clone()), long: long(e) }));
+    let mut parts: Vec<(String, PageRow)> = entries.iter().map(|e| (markdown(e, expanded.contains(&e.id)), PageRow { id: Some(e.id.clone()), long: long(e) })).collect();
+    if parts.is_empty() {
+        parts.push((NO_COMMENTS.to_string(), PageRow { id: None, long: false }));
     }
     // One source text; each part covers its own lines of it.
     let mut text = String::new();
@@ -70,7 +80,7 @@ pub(super) fn page(description: &str, conv: Option<&Conversation>, expanded: &Ha
         if i > 0 {
             text.push('\n');
         }
-        text.push_str(if md.is_empty() { " " } else { md });
+        text.push_str(md);
         rows.push(RenderRow { line, end_line: Some(line + n - 1), markdown: md.clone() });
         line += n;
     }
@@ -91,7 +101,8 @@ impl Viewer {
         PrView { host: self.host.label().to_string(), worktree: self.worktree.clone() }
     }
 
-    /// The PR view whose Conversation page this viewer shows, if it does.
+    /// The PR view one of whose pages (description, comments) this viewer
+    /// shows, if it does: its thread is read while either is on screen.
     pub fn conversation_view(&self) -> Option<PrView> {
         (self.describing && self.described_entry().is_some()).then(|| self.pr_view())
     }
@@ -114,14 +125,27 @@ impl Viewer {
         }
     }
 
-    /// Build the page's doc, unless it shows what it was built from. It
-    /// waits while the comment box is open (the box hangs under the last
-    /// row). The cursor stays on its entry, or on the newest.
+    /// Build the PR page's doc, unless it shows what it was built from. The
+    /// Comments page waits while its box is open (the box hangs under the
+    /// last row); its cursor stays on its entry, or on the newest.
     pub(super) fn rebuild_conversation(&mut self) {
         let entry = self.described_entry();
         let md = entry.as_ref().and_then(|(menu, i)| menu[*i].0.description.clone());
+        if self.pr_page == 0 {
+            let key = ("\0description".to_string(), false, false, true);
+            if self.doc_key.as_ref() == Some(&key) && self.description_shown == md {
+                return;
+            }
+            self.doc_key = Some(key);
+            self.doc_rev += 1;
+            self.doc_shown = None;
+            self.render_shown = None;
+            self.doc = md.as_deref().map(description_doc).unwrap_or_default();
+            self.description_shown = md;
+            return;
+        }
         let conv = self.conversation();
-        let key = ("\0description".to_string(), false, false, true);
+        let key = ("\0comments".to_string(), false, false, true);
         let same = self.doc_key.as_ref() == Some(&key) && self.description_shown == md && super::opt_ptr_eq(&conv, &self.conversation_shown);
         if same || (self.conv_doc && self.editor.is_some()) {
             return;
@@ -133,13 +157,13 @@ impl Viewer {
         self.render_shown = None;
         self.description_shown = md.clone();
         self.conversation_shown = conv.clone();
-        let Some(md) = md else {
+        if md.is_none() {
             self.doc = Doc::default();
             self.conv_rows.clear();
             self.conv_doc = false;
             return;
-        };
-        (self.doc, self.conv_rows) = page(&md, conv.as_deref(), &self.expanded);
+        }
+        (self.doc, self.conv_rows) = page(conv.as_deref(), &self.expanded);
         self.conv_doc = true;
         let last = self.conv_rows.len() - 1;
         let row = match &spot {
@@ -181,20 +205,20 @@ impl Viewer {
     }
 
     /// ⌘⇧M (`text` empty) or `kitchen.conversation.compose`: the PR's
-    /// Conversation page with its comment box open, filled with `text`.
+    /// Comments page with its comment box open, filled with `text`.
     pub(super) fn comment_on_pr(&mut self, text: String) {
         if self.described_entry().is_none() {
             self.status = Some(("the viewer isn't showing a PR (paste a PR link into ⌘⇧P)".into(), false));
             return;
         }
-        if self.describing && self.conv_doc {
+        if self.describing && self.pr_page == 1 && self.conv_doc {
             self.open_pr_box(text);
             return;
         }
         self.leave_conversation();
         self.conv_spot = Spot::Newest;
         self.compose = Some(text);
-        self.describe(true);
+        self.describe(1, true);
     }
 
     /// The comment box under the page's newest entry, filled with `text`;
@@ -225,32 +249,32 @@ mod tests {
     }
 
     #[test]
-    fn one_row_for_the_description_and_each_entry() {
+    fn one_row_for_each_entry() {
         let long_body = (0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
         let conv = Conversation {
             entries: vec![entry("a", "lgtm"), entry("b", &long_body), entry("c", "<details><summary>Show Output</summary>\n\nplan\n</details>")],
             ..Default::default()
         };
-        let (doc, rows) = page("# Title\n\nwhy\n", Some(&conv), &HashSet::new());
+        let (doc, rows) = page(Some(&conv), &HashSet::new());
         let md: Vec<&str> = doc.lines.iter().map(|l| l.render.as_ref().unwrap().markdown.as_str()).collect();
-        assert_eq!(md.len(), 4, "description + 3 entries, one row each");
-        assert_eq!(md[0], "# Title\n\nwhy");
-        assert_eq!(md[1], "**@a**\n\nlgtm");
-        assert_eq!(rows.iter().map(|r| r.id.as_deref()).collect::<Vec<_>>(), [None, Some("a"), Some("b"), Some("c")]);
-        assert_eq!(doc.lines.iter().map(|l| l.clip).collect::<Vec<_>>(), [false, false, true, true], "long and <details> entries clip");
-        assert!(md[3].contains("<details>"));
+        assert_eq!(md.len(), 3, "one row per entry");
+        assert_eq!(md[0], "**@a**\n\nlgtm");
+        assert_eq!(rows.iter().map(|r| r.id.as_deref()).collect::<Vec<_>>(), [Some("a"), Some("b"), Some("c")]);
+        assert_eq!(doc.lines.iter().map(|l| l.clip).collect::<Vec<_>>(), [false, true, true], "long and <details> entries clip");
+        assert!(md[2].contains("<details>"));
 
         let expanded: HashSet<String> = ["b".to_string(), "c".to_string()].into();
-        let (doc, _) = page("# Title", Some(&conv), &expanded);
+        let (doc, _) = page(Some(&conv), &expanded);
         assert!(doc.lines.iter().all(|l| !l.clip), "expanded entries show in full");
-        assert!(doc.lines[3].render.as_ref().unwrap().markdown.contains("<details open>"), "and their <details> open");
+        assert!(doc.lines[2].render.as_ref().unwrap().markdown.contains("<details open>"), "and their <details> open");
     }
 
-    /// The page opens on the newest entry; Enter / zc show and clip a long
-    /// one; an entry that arrives keeps the cursor on its entry; ⌘M opens
-    /// the box under the newest entry and ⌘Enter hands the plugins a
-    /// `conversation` comment; ⌘⇧M from a file opens the page with the box,
-    /// and a plugin's compose fills it.
+    /// ⌘⇧K from the first file shows the Comments page, ⌘⇧K again the
+    /// Description page. The Comments page opens on the newest entry; Enter /
+    /// zc show and clip a long one; an entry that arrives keeps the cursor on
+    /// its entry; ⌘M opens the box under the newest entry and ⌘Enter hands
+    /// the plugins a `conversation` comment; ⌘⇧M from a file opens the
+    /// page with the box, and a plugin's compose fills it.
     #[test]
     fn the_page_scrolls_expands_and_takes_comments() {
         use crate::panels::PanelCmd;
@@ -294,27 +318,37 @@ end)"#,
         v.command(PanelCmd::PrevFile);
         h.settle(&mut v, &|v| v.conv_doc);
         assert_eq!(v.conversation_view(), Some(view.clone()));
-        assert_eq!((v.doc.lines.len(), v.vim.line), (3, 2), "description + 2 entries, the cursor on the newest");
-        assert!(v.doc.lines[2].clip, "the long entry is clipped");
+        assert_eq!((v.pr_page, v.doc.lines.len(), v.vim.line), (1, 2, 1), "the Comments page, the cursor on the newest");
+        assert!(v.doc.lines[1].clip, "the long entry is clipped");
+
+        // ⌘⇧K: the Description page, just the description; ⌘⇧J: back on the newest comment.
+        v.command(PanelCmd::PrevFile);
+        h.frame(&mut v);
+        assert_eq!((v.pr_page, v.conv_doc, v.doc.lines.len()), (0, false, 1));
+        assert_eq!(v.doc.lines[0].render.as_ref().unwrap().markdown, "# b\n\nwhy");
+        assert_eq!(v.conversation_view(), Some(view.clone()), "the thread is read here too");
+        v.command(PanelCmd::NextFile);
+        h.frame(&mut v);
+        assert_eq!((v.pr_page, v.vim.line), (1, 1));
 
         v.handle_actions(vec![VimAction::Enter]);
         h.frame(&mut v);
-        assert!(!v.doc.lines[2].clip, "Enter shows it all");
+        assert!(!v.doc.lines[1].clip, "Enter shows it all");
         v.handle_actions(vec![VimAction::CloseFold]);
         h.frame(&mut v);
-        assert!(v.doc.lines[2].clip, "zc clips it again");
+        assert!(v.doc.lines[1].clip, "zc clips it again");
 
         // An entry arrives while the cursor is on "a": it stays there.
-        v.vim.set_cursor(1, 0);
+        v.vim.set_cursor(0, 0);
         store.set("test", view.clone(), entries(&["a", "b", "c"]));
         h.frame(&mut v);
-        assert_eq!((v.doc.lines.len(), v.vim.line), (4, 1));
+        assert_eq!((v.doc.lines.len(), v.vim.line), (3, 0));
 
         // ⌘M: the box under the newest entry; ⌘Enter posts to the thread.
         v.command(PanelCmd::Comment);
         let ed = v.editor.as_ref().unwrap();
-        assert_eq!((ed.end, ed.suggest.is_some()), (3, true));
-        assert_eq!(v.vim.line, 3);
+        assert_eq!((ed.end, ed.suggest.is_some()), (2, true));
+        assert_eq!(v.vim.line, 2);
         h.frame(&mut v);
         h.text(&mut v, "atlantis plan");
         v.command(PanelCmd::Submit);
@@ -332,18 +366,18 @@ end)"#,
         assert!(!v.describing && !v.conv_doc);
         v.command(PanelCmd::CommentOnPr { text: Some("atlantis apply ".into()) });
         h.settle(&mut v, &|v| v.editor.is_some());
-        assert!(v.describing);
+        assert!(v.describing && v.pr_page == 1);
         assert_eq!(v.editor.as_ref().unwrap().text, "atlantis apply ");
         assert_eq!(v.vim.line, v.doc.lines.len() - 1);
         let _ = std::fs::remove_dir_all(&plugins);
     }
 
     #[test]
-    fn an_empty_description_still_has_its_row() {
-        let conv = Conversation { entries: vec![entry("a", "hi")], ..Default::default() };
-        let (doc, rows) = page("", Some(&conv), &HashSet::new());
-        assert_eq!(doc.lines.len(), 2);
-        assert_eq!(rows[1].id.as_deref(), Some("a"));
-        assert_eq!(doc.lines[1].render.as_ref().unwrap().markdown, "**@a**\n\nhi");
+    fn an_empty_thread_has_one_row_saying_so() {
+        for conv in [None, Some(Conversation::default())] {
+            let (doc, rows) = page(conv.as_ref(), &HashSet::new());
+            assert_eq!((doc.lines.len(), rows[0].id.clone()), (1, None));
+            assert_eq!(doc.lines[0].render.as_ref().unwrap().markdown, NO_COMMENTS);
+        }
     }
 }

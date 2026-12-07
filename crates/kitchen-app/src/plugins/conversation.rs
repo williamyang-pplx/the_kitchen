@@ -1,4 +1,4 @@
-//! What plugins put on a PR's Conversation page (`kitchen.conversation.set`):
+//! What plugins put on a PR's Comments page (`kitchen.conversation.set`):
 //! the PR thread's entries and the comment box's suggestions, per PR view and
 //! plugin. Shaped like [`super::dashboard::DashboardStore`]: the UI reads
 //! `Arc` snapshots, a new one whenever a plugin sets or clears its part.
@@ -31,7 +31,7 @@ pub struct Entry {
     pub body: String,
 }
 
-/// A completion the Conversation page's comment box offers.
+/// A completion the Comments page's comment box offers.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Suggestion {
     /// What the box is filled with, e.g. "atlantis apply -p infra-prod".
@@ -79,7 +79,7 @@ impl Parts {
 #[derive(Default)]
 pub struct ConversationStore {
     by_view: Mutex<HashMap<PrView, Parts>>,
-    /// Views whose Conversation page is on screen (set by the UI).
+    /// Views whose Comments page is on screen (set by the UI).
     showing: Mutex<BTreeSet<PrView>>,
 }
 
@@ -111,7 +111,7 @@ impl ConversationStore {
         lock(&self.by_view).get(view).map(|p| p.merged.clone())
     }
 
-    /// Mark `view`'s Conversation page shown or hidden; true when that changed.
+    /// Mark `view`'s Comments page shown or hidden; true when that changed.
     pub fn set_showing(&self, view: &PrView, on: bool) -> bool {
         let mut showing = lock(&self.showing);
         if on { showing.insert(view.clone()) } else { showing.remove(view) }

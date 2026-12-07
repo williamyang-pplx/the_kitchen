@@ -41,7 +41,7 @@ pub enum PanelCmd {
     /// ⌘⇧S: open (or close) the viewer's PR menu.
     ViewMenu,
     /// ⌘⇧M (`text: None`) or `kitchen.conversation.compose`: the PR's
-    /// Conversation page, with its comment box open (filled with `text`).
+    /// Comments page, with its comment box open (filled with `text`).
     CommentOnPr { text: Option<String> },
 }
 

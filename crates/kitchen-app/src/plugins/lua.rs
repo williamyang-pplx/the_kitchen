@@ -611,7 +611,7 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
     dash.set("showing", lua.create_function(move |_, ()| Ok(c.host.dashboard.showing()))?)?;
     k.set("dashboard", dash)?;
 
-    // A PR's Conversation page: kitchen.conversation.set(view, c) / .showing() / .compose(tab, text).
+    // A PR's Comments page: kitchen.conversation.set(view, c) / .showing() / .compose(tab, text).
     let conv = lua.create_table()?;
     let c = cx.clone();
     conv.set(

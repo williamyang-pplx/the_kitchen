@@ -339,7 +339,7 @@ impl Viewer {
 
     /// ⌘M: a comment field under the cursor line or visual selection. On a
     /// line with a comment it replies to that comment. On the PR's
-    /// Conversation page: the box under its newest entry.
+    /// Comments page: the box under its newest entry.
     pub(super) fn start_comment(&mut self) {
         if self.describing {
             self.comment_on_pr(String::new());

@@ -8,10 +8,10 @@
 -- section per stack, then the PRs opened in the tab with ⌘⇧P; an open PR's
 -- row has a check once its code owners approved it. Atop the viewer's file
 -- list, the PR's reviewers and their state (a team's members, whom to ping, on
--- hover), the required checks that block its merge, its labels, and a
--- Conversation row (⌘⇧K from the first file): the PR's description and its
--- thread (comments and review summaries), rendered as on GitHub and re-read
--- every 15 s while shown. ⌘M there (⌘⇧M from any page of the PR) posts to
+-- hover), the required checks that block its merge, its labels, a
+-- Description row (the PR's description) and a Comments row below it (⌘⇧K
+-- from the first file: its thread, comments and review summaries), rendered
+-- as on GitHub; the thread is re-read every 15 s while either is shown. ⌘M there (⌘⇧M from any page of the PR) posts to
 -- the thread; \ap, \aa and \au fill the box with an Atlantis command, and
 -- the box suggests each project's plan / apply from Atlantis's latest
 -- comments. ⌘⇧; picks a label to add to or remove from the shown PR, and
@@ -727,9 +727,9 @@ kitchen.command("own_changes", function(ctx)
   kitchen.view({ tab = ctx.tab })
 end, { desc = "show this tab's own worktree in its viewer again" })
 
--- The Conversation page ---------------------------------------------------
+-- The Comments page ---------------------------------------------------
 
--- While a PR's Conversation page is on screen, and for WATCH seconds after a
+-- While a PR's description or comments are on screen, and for WATCH seconds after a
 -- post from the kitchen (Atlantis answers minutes later), its thread is
 -- re-read every POLL seconds.
 local POLL = 15
@@ -1042,7 +1042,7 @@ kitchen.keymap("viewer", "<leader>au", "github.atlantis_unlock")
 -- The PR description ------------------------------------------------------
 
 -- The description page for PR `info` (a GraphQL node): title, a line of
--- facts, then the body. The Conversation page starts with it, rendered
+-- facts, then the body. The Description page shows it, rendered
 -- as GitHub does in the workspace's repo (its #12, @al and SHAs linked).
 function M.description(info)
   local state = info.isDraft and "draft" or (info.state or ""):lower()

@@ -318,7 +318,7 @@ static VIEWER: [ActionDef; 6] = [
     app("focus_code", Action::FocusCode, "to the code"),
     app("next_file", Action::NextFile, "next changed file"),
     app("prev_file", Action::PrevFile, "previous changed file"),
-    app("comment_on_pr", Action::CommentOnPr, "comment on the PR (its Conversation page)"),
+    app("comment_on_pr", Action::CommentOnPr, "comment on the PR (its Comments page)"),
 ];
 
 static VIM: [ActionDef; 61] = [
