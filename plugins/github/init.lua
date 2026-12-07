@@ -11,7 +11,8 @@
 -- Atop the viewer's file list, the PR's reviewers and their state (a team's
 -- members, whom to ping, on hover), the required checks that block its merge
 -- (first, while it is queued, where it is in the queue), its labels, a
--- Description row (the PR's description) and a Comments row below it (⌘⇧K
+-- comment bubble on each changed file with unresolved review threads (not
+-- outdated; their number when there are 2 or more), a Description row (the PR's description) and a Comments row below it (⌘⇧K
 -- from the first file: its thread, comments and review summaries), rendered
 -- as on GitHub; the thread is re-read every 15 s while either is shown. ⌘M there (⌘⇧M from any page of the PR) posts to
 -- the thread; \ap, \aa and \au fill the box with an Atlantis command, and
@@ -237,6 +238,7 @@ end
 local FIELDS = "number title body url state isDraft headRefName headRefOid baseRefName baseRefOid additions deletions reviewDecision"
   .. " author { login }"
   .. " mergeQueueEntry { state position estimatedTimeToMerge enqueuer { login } }"
+  .. " reviewThreads(first: 100) { nodes { isResolved isOutdated path } }"
   .. " labels(first: 30) { nodes { name color description } }"
   .. " reviewRequests(first: 20) { nodes { asCodeOwner requestedReviewer {"
   .. " ... on User { login name } ... on Team { slug members(first: 100) { nodes { login name } } } } } }"
@@ -457,9 +459,26 @@ function M.labels(p)
   return out
 end
 
+-- The unresolved, current review threads of PR `p` (a GraphQL node) per
+-- file, for the bubbles on the viewer's changed files: { path, count }.
+function M.unresolved(p)
+  local t = p.reviewThreads
+  local count = {}
+  for _, n in ipairs(type(t) == "table" and t.nodes or {}) do
+    if type(n.path) == "string" and n.isResolved ~= true and n.isOutdated ~= true then
+      count[n.path] = (count[n.path] or 0) + 1
+    end
+  end
+  local out = {}
+  for path, n in pairs(count) do
+    table.insert(out, { path = path, count = n })
+  end
+  return out
+end
+
 -- One menu row for PR `p` (a GraphQL node) under `section`, with its state
 -- (open, draft, merging, merged, closed: the menu draws GitHub's icon for it), its
--- page (for ⌘⇧O), M.approved, M.reviewers, M.gates and M.description. The open PR whose head is `branch` (checked out in the tab's worktree) is live:
+-- page (for ⌘⇧O), M.approved, M.reviewers, M.gates, M.unresolved and M.description. The open PR whose head is `branch` (checked out in the tab's worktree) is live:
 -- that worktree against its parent (remember_live maps it to the PR, for its
 -- review comments and ⌘M); every other PR is M.view's kitchen-pr-<N> checkout.
 function M.is_live(p, branch)
@@ -488,6 +507,7 @@ local function row(tab, p, section, place, branch, dflt)
     reviewers = p.state == "OPEN" and M.reviewers(p) or {},
     gates = p.state == "OPEN" and M.gates(p) or {},
     labels = M.labels(p),
+    comments = M.unresolved(p),
     description = M.description(p),
     view = view,
   }
@@ -654,6 +674,14 @@ local function menu(ev)
   end, { background = true })
 end
 kitchen.on("views", menu)
+
+-- Ask for tab `tab`'s menu again (after a label or a comment changed what
+-- it shows), when it was asked for before.
+local function refresh_menu(tab)
+  if tab and asked[tab] then
+    menu(asked[tab].ev)
+  end
+end
 
 -- Review comments ---------------------------------------------------------
 
@@ -942,6 +970,7 @@ kitchen.on("comment", function(ev)
       end
       kitchen.notify("comment posted to " .. pr.slug .. "#" .. pr.n)
       M.fetch(pr)
+      refresh_menu(ev.tab and ev.tab.tab)
     else
       draft.title, draft.dim = "⚠ not posted: " .. why(res) .. " (⌘M to try again)", false
       kitchen.notify("comment not posted: " .. why(res), "error")
@@ -1511,9 +1540,7 @@ kitchen.command("labels", function(ctx)
               return kitchen.notify("couldn't " .. (on and "add " or "remove ") .. name .. ": " .. why(r), "error")
             end
             kitchen.notify("#" .. n .. (on and " +" or " −") .. name)
-            if asked[ctx.tab] then
-              menu(asked[ctx.tab].ev)
-            end
+            refresh_menu(ctx.tab)
           end)
         end)
       end)

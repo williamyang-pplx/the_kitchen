@@ -210,6 +210,18 @@ pub fn check_icon(painter: &egui::Painter, rect: egui::Rect, state: CheckState) 
     }
 }
 
+/// GitHub's comment octicon in `color`, filling the square `rect`: a
+/// speech bubble with its tail at the bottom left, one outline (its corners'
+/// rounding is under a pixel at the sizes it is drawn).
+pub fn comment_bubble(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let unit = rect.width() / 16.0;
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * unit;
+    // Clockwise from the tail's tip, on the 16-unit grid's stroke centreline.
+    let outline = [(4.75, 13.75), (8.25, 11.25), (14.25, 11.25), (14.25, 1.75), (1.75, 1.75), (1.75, 11.25), (4.75, 11.25), (4.75, 13.75)];
+    let points = outline.iter().map(|&(x, y)| at(x, y)).collect();
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.5 * unit, color)));
+}
+
 /// A small tinted badge: `color` text on a faint wash of it.
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), theme::ui_font_semibold(theme::TEXT_LABEL), color);

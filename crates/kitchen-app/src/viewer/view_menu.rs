@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::picker::{Picker, RowIcon};
 use super::{PickerKind, Viewer};
-use crate::engine::{Check, Label, MenuRow, Reviewer, Shown, View, ViewAt};
+use crate::engine::{Check, FileComments, Label, MenuRow, Reviewer, Shown, View, ViewAt};
 
 /// How long the menu says "loading PRs…" while it waits for a plugin.
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -181,6 +181,12 @@ impl Viewer {
         self.shown_entry().map(|(menu, i)| (menu[i].0.reviewers.clone(), menu[i].0.gates.clone(), menu[i].0.labels.clone())).unwrap_or_default()
     }
 
+    /// The unresolved review threads per file of the row on screen, for the
+    /// bubbles on the file list's changed files.
+    pub(super) fn shown_comments(&self) -> Vec<FileComments> {
+        self.shown_entry().map(|(menu, i)| menu[i].0.comments.clone()).unwrap_or_default()
+    }
+
     /// The row on screen, when it has a description: the menu, its index.
     pub(super) fn described_entry(&self) -> Option<(Arc<Vec<MenuRow>>, usize)> {
         self.shown_entry().filter(|(menu, i)| menu[*i].0.description.is_some())
@@ -201,7 +207,7 @@ mod tests {
 
     use super::super::PickerKind;
     use super::*;
-    use crate::engine::{CheckState, PrState, ViewSet};
+    use crate::engine::{CheckState, FileComments, PrState, ViewSet};
     use crate::panels::PanelCmd;
     use crate::test_util::{Harness, TestRepo};
 
@@ -345,8 +351,9 @@ mod tests {
                 { "section": "main ← a", "label": "#8 b", "view": { "base": "origin/a" },
                   "reviewers": [{ "state": "waiting", "name": "team-x", "team": true, "status": "requested", "members": ["Al", "@bo"] }, { "state": "done", "name": "@cy", "status": "approved", "members": {} }],
                   "gates": [{ "state": "merging", "label": "merging · #1 in the queue", "note": "queued by @al" }, { "state": "needed", "label": "lint", "note": "2 errors" }],
-                  "labels": [{ "name": "run-ci", "color": "#0e8a16", "description": "Override the CI skip" }, { "name": "wip" }] },
-                { "section": "main ← c", "label": "#9 c", "view": { "base": "origin/c" }, "reviewers": {}, "gates": {}, "labels": {} },
+                  "labels": [{ "name": "run-ci", "color": "#0e8a16", "description": "Override the CI skip" }, { "name": "wip" }],
+                  "comments": [{ "path": "a", "count": 2 }] },
+                { "section": "main ← c", "label": "#9 c", "view": { "base": "origin/c" }, "reviewers": {}, "gates": {}, "labels": {}, "comments": {} },
             ]),
         );
         let at = |base: &str| Viewer::at(&h.engine, Host::Local, "t", h.repo.path(), base.into());
@@ -372,6 +379,10 @@ mod tests {
         let (reviewers, gates, labels) = at("origin/c").shown_review();
         assert!(reviewers.is_empty() && gates.is_empty() && labels.is_empty(), "an empty Lua table is none");
         assert_eq!(at("origin/main").shown_review(), (vec![], vec![], vec![]), "not a row of the menu");
+        // The bubbles on the file list's changed files are the shown row's too.
+        assert_eq!(at("origin/a").shown_comments(), vec![FileComments { path: "a".into(), count: 2 }]);
+        assert!(at("origin/c").shown_comments().is_empty(), "an empty Lua table is none");
+        assert!(at("origin/main").shown_comments().is_empty(), "not a row of the menu");
     }
 
     /// A PR's description and comments are the file list's two rows above

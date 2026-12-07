@@ -32,7 +32,8 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   a frying pan tossing an egg.
 - File viewer. With changes (a PR, or a tab after the agent's
   edits, followed live) ⌘. opens straight on the first changed file's diff,
-  next to a tree of just the changed files: j/k in the tree, or ⌘⇧J/⌘⇧K and
+  next to a tree of just the changed files (on a PR, one with unresolved
+  review comments has a comment bubble, with their number from 2 on): j/k in the tree, or ⌘⇧J/⌘⇧K and
   `]c`/`[c` in the code, step through them; `a` in the list switches to the
   whole repo, ⌘B hides the list. On a PR the list starts with its
   reviewers, the checks blocking its merge (first, while it is in a merge

@@ -1877,6 +1877,8 @@ impl Viewer {
         let (reviewers, gates, labels) = self.shown_review();
         let described = self.described_entry();
         let comments = self.conversation().map(|c| c.entries.len());
+        let bubbles = self.shown_comments();
+        let gutter = if bubbles.is_empty() { 0.0 } else { BUBBLE_GUTTER };
         egui::ScrollArea::vertical().id_salt(("changes", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(theme::SPACE_S);
             review_section(ui, &reviewers, &gates, &labels);
@@ -1905,13 +1907,16 @@ impl Viewer {
                 let indent = r.depth as f32 * 12.0;
                 let Some(i) = r.file else {
                     let mut job = egui::text::LayoutJob::default();
-                    job.append(&r.label, indent, egui::TextFormat { font_id: theme::ui_font(theme::TEXT_SMALL), color: theme::SUBTLE, ..Default::default() });
+                    job.append(&r.label, indent + gutter, egui::TextFormat { font_id: theme::ui_font(theme::TEXT_SMALL), color: theme::SUBTLE, ..Default::default() });
                     list_row(ui, false, job);
                     continue;
                 };
                 let c = &self.changed[i];
                 let open = cur == Some(i);
-                let resp = row(ui, open && self.list_focus, open, changed_row(c, &r.label, indent, open)).on_hover_text(&c.path);
+                let resp = row(ui, open && self.list_focus, open, changed_row(c, &r.label, indent + gutter, open)).on_hover_text(&c.path);
+                if let Some(b) = bubbles.iter().find(|b| b.path == c.path) {
+                    comment_badge(ui, resp.rect, b.count);
+                }
                 if scroll && open {
                     resp.scroll_to_me(None);
                 }
@@ -1958,6 +1963,8 @@ impl Viewer {
         let mut clicked: Option<usize> = None;
         let mut browse: Option<String> = None;
         let (reviewers, gates, labels) = self.shown_review();
+        let bubbles = self.shown_comments();
+        let gutter = if bubbles.is_empty() { 0.0 } else { BUBBLE_GUTTER };
         egui::ScrollArea::vertical().id_salt(("files", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(theme::SPACE_S);
             review_section(ui, &reviewers, &gates, &labels);
@@ -1983,7 +1990,10 @@ impl Viewer {
             for (i, c) in self.changed.iter().enumerate() {
                 let open = self.current.as_deref() == Some(c.path.as_str()) && !self.browsing;
                 let name = c.path.rsplit('/').next().unwrap_or(&c.path);
-                let r = row(ui, cursor == Some(d + i), open, changed_row(c, name, 0.0, open)).on_hover_text(&c.path);
+                let r = row(ui, cursor == Some(d + i), open, changed_row(c, name, gutter, open)).on_hover_text(&c.path);
+                if let Some(b) = bubbles.iter().find(|b| b.path == c.path) {
+                    comment_badge(ui, r.rect, b.count);
+                }
                 if scroll && cursor == Some(d + i) {
                     r.scroll_to_me(None);
                 }
@@ -2194,6 +2204,25 @@ fn changed_row(c: &ChangedFile, name: &str, indent: f32, open: bool) -> egui::te
     job.append(&format!("+{}", c.added), 8.0, f(theme::GREEN.gamma_multiply(0.75), theme::TEXT_SMALL));
     job.append(&format!("−{}", c.removed), 4.0, f(theme::RED.gamma_multiply(0.75), theme::TEXT_SMALL));
     job
+}
+
+/// The room at a changed file's row's left for its comment bubble and
+/// count, while some changed file has one: a 12-point bubble, 2 points, a
+/// two-digit count.
+const BUBBLE_GUTTER: f32 = 32.0;
+
+/// A changed file's comment bubble in its row `row`'s gutter: the bubble,
+/// and `count` beside it when 2 or more.
+fn comment_badge(ui: &Ui, row: egui::Rect, count: u32) {
+    let size = 12.0;
+    // Where list_row's text starts.
+    let left = row.left() + 10.0;
+    let square = egui::Rect::from_min_size(egui::pos2(left, row.center().y - size / 2.0), egui::vec2(size, size));
+    widgets::comment_bubble(ui.painter(), square, theme::ACCENT);
+    if count >= 2 {
+        let at = egui::pos2(square.right() + 2.0, row.center().y);
+        ui.painter().text(at, egui::Align2::LEFT_CENTER, count.to_string(), theme::ui_font_semibold(theme::TEXT_LABEL), theme::ACCENT);
+    }
 }
 
 /// Git status letter colors: added and deleted stand out, modified stays quiet.

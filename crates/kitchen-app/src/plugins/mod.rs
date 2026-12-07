@@ -1169,6 +1169,10 @@ mod tests {
             e[0]["state"].as_str().unwrap().to_string()
         };
         assert_eq!(state_of(queued.clone()), "merging");
+        // Each row carries its unresolved threads per file, for the file list's bubbles.
+        queued["reviewThreads"] = serde_json::json!({ "nodes": [{ "path": "a.py", "isResolved": false, "isOutdated": false }] });
+        let one = to_json(m.get::<mlua::Function>("entries").unwrap().call(("t1", val(serde_json::json!([queued.clone()])), val(serde_json::json!([])), "b", "main")).unwrap());
+        assert_eq!(one[0]["comments"], serde_json::json!([{ "path": "a.py", "count": 1 }]));
         queued["isDraft"] = true.into();
         assert_eq!(state_of(queued), "draft");
         assert_eq!(e[2]["url"], "https://github.com/o/r/pull/3", "each row's page, for ⌘⇧O");
@@ -1568,6 +1572,23 @@ end)
             vec![c("merging", "merging · in the Trunk queue", "Trunk Merge Queue (main)")],
             "a required Trunk run still means the repo requires checks"
         );
+
+        // M.unresolved: each file's unresolved threads on the current code.
+        let unresolved = |threads: serde_json::Value| -> std::collections::BTreeMap<String, u64> {
+            let r: serde_json::Value = lua.from_value(m.get::<mlua::Function>("unresolved").unwrap().call(pr_with("APPROVED", threads)).unwrap()).unwrap();
+            r.as_array().cloned().unwrap_or_default().iter().map(|e| (e["path"].as_str().unwrap().to_string(), e["count"].as_u64().unwrap())).collect()
+        };
+        let thread = |path: Option<&str>, resolved: bool, outdated: bool| serde_json::json!({ "path": path, "isResolved": resolved, "isOutdated": outdated });
+        assert_eq!(
+            unresolved(serde_json::json!({ "reviewThreads": { "nodes": [
+                thread(Some("a.py"), false, false), thread(Some("a.py"), false, false),
+                thread(Some("b.py"), false, false), thread(Some("b.py"), true, false),
+                thread(Some("c.py"), false, true), thread(None, false, false),
+            ] } })),
+            [("a.py".to_string(), 2), ("b.py".to_string(), 1)].into(),
+            "resolved and outdated threads don't count"
+        );
+        assert!(unresolved(serde_json::json!({})).is_empty(), "no reviewThreads");
     }
 
     /// github: a PR's description as the page the file list's Description

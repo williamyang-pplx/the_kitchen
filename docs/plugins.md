@@ -332,6 +332,7 @@ kitchen.on("views", function(ev)   -- ⌘⇧S: the tab's command ctx, plus ev.pr
                       { state = "done", name = "@al", status = "approved" } },
         gates = { { state = "needed", label = "atlantis/apply-gate", note = "…still need a confirmed successful apply." } },
         labels = { { name = "run-ci", color = "#0e8a16", description = "Override the deep-stack CI skip" } },
+        comments = { { path = "src/retry.py", count = 2 } },
         description = "# use them\n\n…",
         view = { base = "origin/william/a" } },   -- no rev: the tab's own worktree
     },
@@ -354,7 +355,9 @@ on hover). Its `gates` follow under "Checks": what blocks the PR's merge,
 each a `state`, a `label`, and a `note` shown on hover, or one done row
 saying nothing does; a `"merging"` gate (the merge-queue icon, in yellow)
 says where the PR is in a merge queue. Its `labels` follow under "Labels": a pill each in
-its `color` (`#rrggbb`), its `description` on hover. Its `description`
+its `color` (`#rrggbb`), its `description` on hover. Its `comments` (each a
+`path` and a `count` of unresolved review threads) put a bubble on that
+changed file's row, with the count from 2. Its `description`
 (Markdown) adds two rows above the changed files: "Description", a page
 with it rendered as GitHub does, and "Comments", a page with the entries
 plugins set for the PR (see Conversation); ⌘⇧K from the first changed file

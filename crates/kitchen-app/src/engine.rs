@@ -296,6 +296,10 @@ pub struct ViewEntry {
     /// Its labels, as pills under its checks in the viewer's file list.
     #[serde(default, deserialize_with = "crate::plugins::decor::list_or_empty_table")]
     pub labels: Vec<Label>,
+    /// Its unresolved, current review threads per file: a comment bubble on
+    /// each such changed file's row in the viewer's file list.
+    #[serde(default, deserialize_with = "crate::plugins::decor::list_or_empty_table")]
+    pub comments: Vec<FileComments>,
     /// Its description (Markdown): a row above the file list's changed
     /// files shows it rendered, as GitHub does.
     #[serde(default)]
@@ -334,6 +338,14 @@ pub struct Label {
     /// e.g. "Override the deep-stack CI skip"
     #[serde(default)]
     pub description: String,
+}
+
+/// How many unresolved review threads a file has.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct FileComments {
+    /// Repo-relative, as the changed files list has it.
+    pub path: String,
+    pub count: u32,
 }
 
 /// A check on a PR, as the file list's Checks show it: the state's icon,
