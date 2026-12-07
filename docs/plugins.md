@@ -359,8 +359,8 @@ its `color` (`#rrggbb`), its `description` on hover. Its `description`
 with it rendered as GitHub does, and "Comments", a page with the entries
 plugins set for the PR (see Conversation); ⌘⇧K from the first changed file
 goes to the comments, again to the description. A viewer on screen sends `views` itself too (when it
-opens, when it shows a view the menu lacks, and every 15 s while the kitchen
-has focus, every 2 minutes otherwise), so these
+opens, when it shows a view the menu lacks, and every 15 s while it shows a
+PR and the kitchen has focus, every 2 minutes otherwise), so these
 keep up without ⌘⇧S. Rows with the same `section` go together under that header. The kitchen adds a last row for the tab's
 worktree against its diff base, unless an entry already shows exactly that.
 Picking a row shows it. While its tab is selected, every row is checked out

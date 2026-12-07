@@ -19,7 +19,9 @@
 -- comments. Comments draw as GitHub's cards (pictures, roles, Atlantis
 -- status, reactions; a comment's smiley or a pill reacts). ⌘⇧; picks a label to add to or remove from the shown PR, and
 -- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S
--- menu, the row under the cursor).
+-- menu, the row under the cursor). When GitHub refuses a call for a rate
+-- limit, the reads it does on its own (the menu, the Comments poll) pause
+-- for 2 minutes, doubling up to 30 while the refusals go on.
 
 local M = {}
 
@@ -49,18 +51,67 @@ end
 
 local q = require("kitchen.util").q
 
-local function gh(args, cb)
+local function why(res)
+  local text = (res.stderr or "") .. " " .. (res.stdout or "")
+  return (text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+end
+
+-- GitHub's rate limits ------------------------------------------------------
+
+-- Every gh call on this mac, the agents' on the devboxes too, spends one
+-- per-user budget. While GitHub refuses it for a rate limit, the reads the
+-- kitchen does on its own (the PR menu, the Comments page's poll) pause: for
+-- BACKOFF seconds after the first refusal, twice as long after each refusal
+-- that follows a pause, up to BACKOFF_MAX. Any call that works ends the
+-- pause. What you do yourself (open, post, label, react) still asks GitHub.
+local BACKOFF = 120
+local BACKOFF_MAX = 1800
+local limit = { till = 0, wait = 0 } -- paused until os.time() `till`; the pause's length
+
+-- Whether gh's result `res` is GitHub refusing a call for a rate limit
+-- (GraphQL's or REST's, primary or secondary).
+function M.rate_limited(res)
+  return res.code ~= 0 and why(res):lower():find("rate limit", 1, true) ~= nil
+end
+
+-- Whether background reads are paused at `now`.
+function M.paused(now)
+  return now < limit.till
+end
+
+-- What GitHub answered at `now`: a rate-limit refusal starts the pause, or
+-- doubles it when it came after the last one ended (a refusal of a call
+-- made before the pause started changes nothing), and says so; a call that
+-- worked ends it.
+function M.note_limit(res, now)
+  if M.rate_limited(res) then
+    if now < limit.till then
+      return
+    end
+    limit.wait = math.min(limit.wait > 0 and limit.wait * 2 or BACKOFF, BACKOFF_MAX)
+    limit.till = now + limit.wait
+    kitchen.notify("GitHub rate limit: the kitchen stops reading PRs until " .. os.date("%H:%M", limit.till), "warn")
+  elseif res.code == 0 then
+    limit.till, limit.wait = 0, 0
+  end
+end
+
+-- Run gh with `args` on this mac; `cb` gets its result. With
+-- `opts.background` (a read the kitchen does on its own), while rate-limit
+-- reads are paused it isn't run: `cb` gets { code = 1, paused = true }.
+local function gh(args, cb, opts)
+  if opts and opts.background and M.paused(os.time()) then
+    return cb({ code = 1, stdout = "", stderr = "", paused = true })
+  end
   local quoted = {}
   for i, a in ipairs(args) do
     quoted[i] = q(a)
   end
   local sh = "export PATH=" .. (kitchen.config.path or "") .. ':"$PATH"; gh ' .. table.concat(quoted, " ")
-  kitchen.run({ sh = sh, host = "local", timeout = 30 }, cb)
-end
-
-local function why(res)
-  local text = (res.stderr or "") .. " " .. (res.stdout or "")
-  return (text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+  kitchen.run({ sh = sh, host = "local", timeout = 30 }, function(res)
+    M.note_limit(res, os.time())
+    cb(res)
+  end)
 end
 
 local function basename(path)
@@ -533,9 +584,13 @@ end
 -- number of its newest menu query; an answer to an older query is dropped.
 local asked = {} -- tab → { ev, seq }
 
+-- Per tab: the last menu GitHub gave, sent again while it refuses us.
+local last_menu = {} -- tab → entries
+
 -- ⌘⇧S: the tab's PR list, plus its ⌘⇧P PRs, into kitchen.views. Every path
 -- ends in kitchen.views, so the menu stops saying "loading PRs…", unless a
--- newer query for the tab has started.
+-- newer query for the tab has started. While GitHub's rate limit pauses
+-- reads (or refuses this one), the tab keeps its last menu.
 local function menu(ev)
   local seq = (asked[ev.tab] and asked[ev.tab].seq or 0) + 1
   asked[ev.tab] = { ev = ev, seq = seq }
@@ -543,6 +598,7 @@ local function menu(ev)
     if asked[ev.tab].seq ~= seq then
       return
     end
+    last_menu[ev.tab] = entries
     kitchen.views({ tab = ev.tab, entries = entries })
   end
   local ws
@@ -572,6 +628,9 @@ local function menu(ev)
     return done({})
   end
   gh({ "api", "graphql", "-f", "query=" .. M.query(slug, all) }, function(res)
+    if res.paused or M.rate_limited(res) then
+      return done(last_menu[ev.tab] or {})
+    end
     -- gh exits 1 when one alias fails (a wrong number) but still prints the rest.
     local ok, body = pcall(kitchen.json.decode, res.stdout or "")
     local repo = ok and type(body) == "table" and type(body.data) == "table" and body.data.repository
@@ -592,7 +651,7 @@ local function menu(ev)
     local listed = nodes(ns)
     M.remember_live(ev, slug, listed)
     done(M.entries(ev.tab, listed, nodes(rv), ev.branch, ws.default_branch or "main"))
-  end)
+  end, { background = true })
 end
 kitchen.on("views", menu)
 
@@ -1091,6 +1150,7 @@ end
 
 -- Re-read `pr`'s comments (thread, reviews, review threads) in one
 -- GraphQL query and show them: its files' threads and its Comments page.
+-- While GitHub's rate limit pauses reads, what is shown stays.
 function M.fetch(pr)
   if pr.fetching then
     pr.again = true
@@ -1099,6 +1159,10 @@ function M.fetch(pr)
   pr.fetching = true
   gh({ "api", "graphql", "-f", "query=" .. M.thread_query(pr.slug, pr.n) }, function(res)
     pr.fetching = false
+    if res.paused or M.rate_limited(res) then
+      pr.again = false
+      return
+    end
     local ok, body = pcall(kitchen.json.decode, res.stdout or "")
     local data = ok and type(body) == "table" and type(val(body.data)) == "table" and body.data
     local p = data and type(val(data.repository)) == "table" and val(data.repository.pullRequest)
@@ -1128,7 +1192,7 @@ function M.fetch(pr)
       pr.again = false
       M.fetch(pr)
     end
-  end)
+  end, { background = true })
 end
 
 kitchen.on("react", function(ev)
@@ -1190,7 +1254,7 @@ kitchen.every("conversation", POLL, function()
       M.fetch(pr)
     end
   end
-  return {}
+  return M.paused(now) and { rate_limited_until = os.date("%H:%M", limit.till) } or {}
 end, { desc = "re-read the thread of the PR on screen (and of one just commented on)" })
 
 -- \ap, \aa, \au: the shown PR's comment box, filled with an Atlantis

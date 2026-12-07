@@ -13,10 +13,11 @@ use crate::engine::{Check, Label, MenuRow, Reviewer, Shown, View, ViewAt};
 /// How long the menu says "loading PRs…" while it waits for a plugin.
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a viewer on screen asks for its tab's PR menu again, so the
-/// file list's reviewers, checks and merge-queue row keep up with GitHub:
-/// often while the kitchen has focus, rarely behind other windows (each ask
-/// is one GraphQL query, 1–2 of the 5,000 points an hour).
-const MENU_REFRESH_FOCUSED: Duration = Duration::from_secs(15);
+/// file list's reviewers, checks and merge-queue row keep up with GitHub.
+/// Each ask is one GraphQL query (1–2 points of the 5,000 an hour that every
+/// gh call as William shares, the agents' on the devboxes too), so it is
+/// often only while the viewer shows a PR and the kitchen has focus.
+const MENU_REFRESH_PR: Duration = Duration::from_secs(15);
 const MENU_REFRESH: Duration = Duration::from_secs(120);
 
 /// The menu's picker items, section headers, each row's PR state and view,
@@ -132,10 +133,10 @@ impl Viewer {
     /// The file list's reviewers and checks come from the tab's menu,
     /// so a viewer on screen asks for it without ⌘⇧S: first, again when it
     /// shows a view the menu lacks (a PR just opened with ⌘⇧P), and every
-    /// `MENU_REFRESH_FOCUSED` while the kitchen has focus, `MENU_REFRESH`
-    /// otherwise (regaining focus repaints, so a stale menu is asked for then).
+    /// [`Self::menu_refresh`] (regaining focus repaints, so a stale menu is
+    /// asked for then).
     pub(super) fn keep_menu_fresh(&mut self, ctx: &egui::Context) {
-        let every = if ctx.input(|i| i.focused) { MENU_REFRESH_FOCUSED } else { MENU_REFRESH };
+        let every = self.menu_refresh(ctx.input(|i| i.focused));
         let shown = self.shown();
         let due = match &self.menu_asked {
             None => true,
@@ -146,6 +147,13 @@ impl Viewer {
             self.menu_asked = Some((Instant::now(), shown));
         }
         ctx.request_repaint_after(every);
+    }
+
+    /// `MENU_REFRESH_PR` while this viewer shows a PR (a menu row with a
+    /// state) and the kitchen has focus; `MENU_REFRESH` otherwise.
+    fn menu_refresh(&self, focused: bool) -> Duration {
+        let pr = self.shown_entry().is_some_and(|(menu, i)| menu[i].0.state.is_some());
+        if pr && focused { MENU_REFRESH_PR } else { MENU_REFRESH }
     }
 
     /// The row on screen in the tab's menu, when it has that row.
@@ -266,6 +274,25 @@ mod tests {
             Some((PickerKind::Views { .. }, p)) => p.items[p.selected_item().unwrap()].0.clone(),
             _ => panic!("no PR menu"),
         }
+    }
+
+    /// The menu is asked for every 15 s only while the viewer shows a PR
+    /// and the kitchen has focus; every 2 minutes otherwise.
+    #[test]
+    fn menu_refresh_is_fast_only_for_a_pr_on_screen() {
+        let h = Harness::new(TestRepo::new("echo 1 > a"));
+        let at = |base: &str| Viewer::at(&h.engine, Host::Local, "t", h.repo.path(), base.into());
+        set(
+            &h,
+            serde_json::json!([
+                { "section": "main ← a", "label": "#8 b", "state": "open", "view": { "base": "origin/a" } },
+                { "section": "other", "label": "no state", "view": { "base": "origin/b" } },
+            ]),
+        );
+        assert_eq!(at("origin/a").menu_refresh(true), MENU_REFRESH_PR);
+        assert_eq!(at("origin/a").menu_refresh(false), MENU_REFRESH, "behind other windows");
+        assert_eq!(at("origin/b").menu_refresh(true), MENU_REFRESH, "a row that isn't a PR");
+        assert_eq!(at("origin/main").menu_refresh(true), MENU_REFRESH, "not a row of the menu");
     }
 
     /// The plugin's menu arrives a second or two after ⌘⇧S: a cursor the

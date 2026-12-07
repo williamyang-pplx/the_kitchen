@@ -1322,6 +1322,101 @@ end)
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// github: a rate-limit refusal pauses the reads the kitchen does on its
+    /// own, twice as long after each refusal that follows a pause (up to 30
+    /// minutes); a call that works ends the pause.
+    #[test]
+    fn github_plugin_rate_limit() {
+        use mlua::LuaSerdeExt;
+        let lua = mlua::Lua::new();
+        lua.load(
+            r#"notes = {}
+            kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, json = {}, config = {},
+                        notify = function(msg) table.insert(notes, msg) end }"#,
+        )
+        .exec()
+        .unwrap();
+        preload_util(&lua);
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
+        let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+        let res = |code: i64, stdout: &str, stderr: &str| lua.to_value(&serde_json::json!({ "code": code, "stdout": stdout, "stderr": stderr })).unwrap();
+        let limited = || res(1, r#"{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}"#, "gh: API rate limit already exceeded for user ID 1.");
+        let rate_limited = |r: mlua::Value| -> bool { m.get::<mlua::Function>("rate_limited").unwrap().call(r).unwrap() };
+        assert!(rate_limited(limited()));
+        assert!(rate_limited(res(1, "", "gh: You have exceeded a secondary rate limit. Please wait a few minutes (HTTP 403)")));
+        assert!(!rate_limited(res(1, "", "error connecting to api.github.com")));
+        assert!(!rate_limited(res(0, "a PR body about rate limits", "")), "an answer that worked");
+
+        let note = |r: mlua::Value, now: i64| m.get::<mlua::Function>("note_limit").unwrap().call::<()>((r, now)).unwrap();
+        let paused = |now: i64| -> bool { m.get::<mlua::Function>("paused").unwrap().call(now).unwrap() };
+        let notes = || lua.globals().get::<mlua::Table>("notes").unwrap().raw_len();
+        assert!(!paused(1000));
+        note(limited(), 1000);
+        assert!(paused(1000) && paused(1119) && !paused(1120), "2 minutes first");
+        assert_eq!(notes(), 1, "said once");
+        note(limited(), 1050);
+        assert!(!paused(1120) && notes() == 1, "a call made before the pause changes nothing");
+        note(limited(), 1200);
+        assert!(paused(1439) && !paused(1440), "then 4 minutes");
+        let mut now = 1440;
+        for _ in 0..5 {
+            note(limited(), now);
+            now += 1800;
+        }
+        assert!(paused(now - 1) && !paused(now), "at most 30 minutes");
+        note(res(1, "", "error connecting to api.github.com"), now - 10);
+        assert!(paused(now - 1), "another failure keeps the pause");
+        note(res(0, "{}", ""), now - 10);
+        assert!(!paused(now - 9), "a call that worked ends it");
+        note(limited(), now);
+        assert!(paused(now + 119) && !paused(now + 120), "and the next refusal starts over at 2 minutes");
+    }
+
+    /// github: while GitHub refuses for a rate limit, the PR menu keeps its
+    /// last entries, and paused reads run no gh at all.
+    #[test]
+    fn github_plugin_menu_rate_limited() {
+        use mlua::LuaSerdeExt;
+        let lua = mlua::Lua::new();
+        let decode = lua.create_function(|lua, s: String| lua.to_value(&serde_json::from_str::<serde_json::Value>(&s).map_err(mlua::Error::external)?)).unwrap();
+        lua.globals().set("decode", decode).unwrap();
+        lua.load(
+            r#"on, runs, answers, menus = {}, 0, {}, {}
+            kitchen = { on = function(name, fn) on[name] = fn end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end,
+                        config = {}, json = { decode = decode }, notify = function() end,
+                        workspaces = function() return { { id = "w1", github_slug = "o/r", default_branch = "main" } } end,
+                        run = function(spec, cb) runs = runs + 1; cb(table.remove(answers, 1)) end,
+                        views = function(v) table.insert(menus, v.entries) end }"#,
+        )
+        .exec()
+        .unwrap();
+        preload_util(&lua);
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
+        let _: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+        let answer = |code: i64, stdout: serde_json::Value| {
+            let answers: mlua::Table = lua.globals().get("answers").unwrap();
+            answers.push(lua.to_value(&serde_json::json!({ "code": code, "stdout": stdout.to_string(), "stderr": "" })).unwrap()).unwrap();
+        };
+        let ask = || {
+            let ev = lua.to_value(&serde_json::json!({ "tab": "t1", "workspace": "w1", "prs": ["5"], "branch": "x" })).unwrap();
+            lua.globals().get::<mlua::Table>("on").unwrap().get::<mlua::Function>("views").unwrap().call::<()>(ev).unwrap();
+        };
+        let runs = || lua.globals().get::<i64>("runs").unwrap();
+        let labels = || -> Vec<Vec<String>> {
+            let menus: serde_json::Value = lua.from_value(lua.globals().get("menus").unwrap()).unwrap();
+            menus.as_array().unwrap().iter().map(|m| m.as_array().map(|m| m.iter().map(|e| e["label"].as_str().unwrap().to_string()).collect()).unwrap_or_default()).collect()
+        };
+        let pr = serde_json::json!({ "number": 5, "title": "t", "state": "OPEN", "baseRefName": "main", "headRefName": "a", "url": "u" });
+        answer(0, serde_json::json!({ "data": { "repository": { "p5": pr } } }));
+        ask();
+        answer(1, serde_json::json!({ "errors": [{ "type": "RATE_LIMIT", "message": "API rate limit already exceeded for user ID 1." }] }));
+        ask();
+        assert_eq!(runs(), 2);
+        ask();
+        assert_eq!(runs(), 2, "paused: no gh");
+        assert_eq!(labels(), vec![vec!["#5 t".to_string()]; 3], "the last menu stays");
+    }
+
     /// github: the query, the menu's approval check, and the file list's
     /// reviewers and checks.
     #[test]
