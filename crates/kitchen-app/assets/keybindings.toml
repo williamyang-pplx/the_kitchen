@@ -177,5 +177,12 @@ undo = ["cmd+z"]
 redo = ["cmd+shift+z", "cmd+y"]
 
 [plugins]              # "<plugin>.<command>" = keys; replaces the plugin's own keys
+# The bundled plugins' own keys (each plugin sets its default with kitchen.keymap):
+# "github.labels" = ["cmd+shift+semicolon"]      # viewer: add or remove a PR label
+# "github.open_in_browser" = ["cmd+shift+o"]     # viewer: the PR in Chrome
+# "github.atlantis_plan" = ["<leader>ap"]        # viewer: fill the comment box with atlantis plan
+# "github.atlantis_apply" = ["<leader>aa"]
+# "github.atlantis_unlock" = ["<leader>au"]
+# "markdown.toggle" = ["cmd+shift+v"]            # viewer: rendered Markdown on / off
 # "ruff.explain" = ["<leader>e"]
-# "github.open_in_browser" = ["cmd+shift+o"]
+# "todo.list" = ["<leader>t"]

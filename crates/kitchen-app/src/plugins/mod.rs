@@ -3177,6 +3177,25 @@ end)
         wait(&|| host.decor.get(&md).is_some_and(|d| d.render(&mv).is_some()));
         assert_eq!(host.decor.get(&md).unwrap().render(&mv).unwrap()[0].markdown, "# Hi\n\ntext");
         assert!(host.registry().chords.iter().any(|c| c.command == "markdown.toggle" && c.chord.label() == "⌘⇧V"));
+        // The default keybindings.toml lists every bundled plugin's own keys.
+        let listed: HashMap<String, String> = include_str!("../../assets/keybindings.toml")
+            .split_once("\n[plugins]")
+            .unwrap()
+            .1
+            .lines()
+            .filter_map(|l| {
+                let (name, rest) = l.strip_prefix("# \"")?.split_once("\" = [\"")?;
+                Some((name.to_string(), rest.split_once('"')?.0.to_string()))
+            })
+            .collect();
+        let reg = host.registry();
+        for c in &reg.chords {
+            let key = listed.get(&c.command).unwrap_or_else(|| panic!("keybindings.toml [plugins] lacks {}", c.command));
+            assert_eq!(Binding::parse(key, &[]).unwrap(), c.chord, "{}", c.command);
+        }
+        for m in &reg.viewer_maps {
+            assert_eq!(listed.get(&m.command), Some(&format!("<leader>{}", m.keys)), "keybindings.toml [plugins] {}", m.command);
+        }
         if std::process::Command::new("ruff").arg("--version").output().is_ok() {
             wait(&|| host.decor.get(&key).is_some_and(|d| !d.diagnostics(&v).is_empty()));
             let d = host.decor.get(&key).unwrap();
