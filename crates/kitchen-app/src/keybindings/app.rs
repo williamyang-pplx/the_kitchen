@@ -252,13 +252,16 @@ mod tests {
         assert!(cmds.is_empty() && left.iter().any(|e| matches!(e, Event::Key { key: Key::D, .. })));
     }
 
-    /// ⌥S opens the PR menu, and no plugin can take it.
+    /// ⌥S and ⌘S open the PR menu, and no plugin can take them.
     #[test]
-    fn alt_s_is_the_pr_menu() {
+    fn alt_s_and_cmd_s_are_the_pr_menu() {
         assert_eq!(press(Key::S, Modifiers::ALT), app(Action::ViewMenu));
+        assert_eq!(press(Key::S, Modifiers::COMMAND), app(Action::ViewMenu));
         assert!(press(Key::S, Modifiers::COMMAND | Modifiers::SHIFT).is_empty(), "⌘⇧S is free");
-        let b = Binding::parse("alt+s", &[]).unwrap();
-        assert_eq!(Keymap::defaults().builtin_conflict(super::super::Place::Viewer, &b).as_deref(), Some("[global] view_menu"));
+        for chord in ["alt+s", "cmd+s"] {
+            let b = Binding::parse(chord, &[]).unwrap();
+            assert_eq!(Keymap::defaults().builtin_conflict(super::super::Place::Viewer, &b).as_deref(), Some("[global] view_menu"), "{chord}");
+        }
     }
 
     fn with_chord(chord: &str, when: When) -> Keymap {
