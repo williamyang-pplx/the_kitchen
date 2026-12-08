@@ -27,7 +27,8 @@ pub(super) struct OverlayCache {
 }
 
 /// The open file's comment cards and their ids (see `comment_blocks`),
-/// rebuilt only when the decorations, the file or its doc changed.
+/// rebuilt only when the decorations, the file or its doc changed (a
+/// thread shown or hidden sets `key` to None).
 #[derive(Default)]
 pub(super) struct CommentsCache {
     /// (decorations generation, file, `doc_rev`, cards' stamp, open picker)
@@ -263,7 +264,8 @@ impl Viewer {
     }
 
     /// Plugin comments on the open file as blocks under their rows, with
-    /// their ids. Old-side lines only map onto a diff.
+    /// their ids. A collapsed thread not in `expanded_threads` is drawn as
+    /// its header. Old-side lines only map onto a diff.
     pub(super) fn comment_blocks(&self) -> Vec<(Block, Option<String>)> {
         let Some(plugins) = self.engine.plugins() else { return Vec::new() };
         let Some(path) = self.current.as_ref().filter(|_| !self.browsing && !self.outline) else { return Vec::new() };
@@ -280,7 +282,7 @@ impl Viewer {
                     let side = if c.side == Side::Old { "base " } else { "" };
                     title.push_str(&format!(" · {side}L{n}"));
                 }
-                let card = super::cards::thread(c, open, now).map(std::sync::Arc::new);
+                let card = super::cards::thread(c, &self.expanded_threads, open, now).map(std::sync::Arc::new);
                 let block = Block {
                     after: row,
                     title,
@@ -295,6 +297,35 @@ impl Viewer {
                 (block, c.id.clone())
             })
             .collect()
+    }
+
+    /// Show (`Some(true)`), hide (`Some(false)`) or toggle (`None`) the
+    /// collapsed threads on row `row` (on row 0, also those above the
+    /// first line); a toggle shows them all if any is hidden. False when
+    /// the row has none, or while the ⌘M / ⌘⇧A field is open.
+    pub(super) fn toggle_threads_at(&mut self, row: usize, open: Option<bool>) -> bool {
+        if self.editor.is_some() {
+            return false;
+        }
+        let Some(plugins) = self.engine.plugins() else { return false };
+        let Some(path) = self.current.as_ref().filter(|_| !self.browsing && !self.outline) else { return false };
+        let Some(decor) = plugins.decor.get(&self.file_key(path)) else { return false };
+        // The row each is drawn under, as in `comment_blocks` (None: above the first line).
+        let ids: Vec<String> = decor
+            .comments()
+            .filter(|c| c.collapsed && c.id.is_some())
+            .filter(|c| c.line.and_then(|n| self.row_at(c.side, n)).map_or(row == 0, |r| r == row))
+            .filter_map(|c| c.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let open = open.unwrap_or(ids.iter().any(|id| !self.expanded_threads.contains(id)));
+        for id in ids {
+            if open { self.expanded_threads.insert(id) } else { self.expanded_threads.remove(&id) };
+        }
+        self.comments.key = None;
+        true
     }
 
     /// Bring `self.comments` up to date.

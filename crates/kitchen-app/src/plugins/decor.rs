@@ -204,6 +204,10 @@ pub struct Comment {
     /// Labels on the whole thread ("Outdated", "Resolved").
     #[serde(default, deserialize_with = "list_or_empty_table")]
     pub tags: Vec<Label>,
+    /// A thread card (with `author` and `id`) drawn as its header alone
+    /// until shown in full (resolved, outdated).
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 /// One reply in a comment thread.
@@ -550,6 +554,8 @@ mod tests {
         let c = comments(serde_json::json!([{ "id": "7", "line": 3, "side": "old", "title": "@a", "body": "hi" }, { "body": "file-level" }])).unwrap();
         assert_eq!((c[0].side, c[1].line, c[1].side), (Side::Old, None, Side::New));
         assert!(c[0].replies.is_empty() && c[0].repo.is_none());
+        assert!(!c[0].collapsed, "not collapsed unless asked");
+        assert!(comments(serde_json::json!([{ "body": "x", "collapsed": true }])).unwrap()[0].collapsed);
         // Replies from Lua: a list, or `{}` when there are none.
         let t = comments(serde_json::json!([{ "body": "a", "repo": "o/r", "replies": [{ "title": "@bo", "body": "b" }] }, { "body": "c", "replies": {} }])).unwrap();
         assert_eq!((t[0].repo.as_deref(), t[0].replies[0].title.as_str(), t[1].replies.len()), (Some("o/r"), "@bo", 0));

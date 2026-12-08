@@ -50,7 +50,8 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   hides the list, ↑/↓ move, Tab or Enter fills in). Comments are drawn as
   GitHub's cards in the kitchen's colors and in Menlo: profile pictures,
   author / role / bot / Atlantis-status labels, reviews as badges on a
-  timeline, inline threads as one card each (Outdated / Resolved), and
+  timeline, inline threads as one card each (Outdated / Resolved ones start
+  collapsed: a click, Enter or zo opens one, zc closes it), and
   reactions as pills (their emoji); a comment's smiley or a pill adds or
   removes your reaction. ⌘⇧L adds or removes a
   label: the PR's own come first, checked, then `favorite_labels` (run-ci),

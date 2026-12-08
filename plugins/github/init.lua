@@ -925,8 +925,9 @@ end
 
 -- Review threads `threads` (GraphQL nodes) on `path` as kitchen.comments
 -- items: one card per thread, headed by the lines it is on and labelled
--- Outdated / Resolved, a row per comment; `slug` for the #12 / @al / SHA
--- links. Its id (the first comment's) is what a reply goes to.
+-- Outdated / Resolved (those start collapsed), a row per comment; `slug`
+-- for the #12 / @al / SHA links. Its id (the first comment's) is what a
+-- reply goes to.
 function M.items(threads, path, slug, pr_author)
   local out = {}
   for _, t in ipairs(threads or {}) do
@@ -954,6 +955,7 @@ function M.items(threads, path, slug, pr_author)
       item.title = "@" .. item.author.name .. " · " .. heading
       item.body = ((val(root.body) or ""):gsub("\r\n", "\n"))
       item.repo, item.dim, item.heading, item.tags = slug, outdated or t.isResolved == true, heading, tags
+      item.collapsed = outdated or t.isResolved == true
       item.replies = {}
       for i = 2, #list do
         local r = M.post_of(list[i], nil, list[i].createdAt, pr_author)

@@ -103,6 +103,8 @@ html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
 .kc-thread { border: 1px solid #3b4261; border-radius: 6px; background: #1a1b26; }
 .kc-thread.kc-faded { opacity: 0.7; }
 .kc-thead { padding: 6px 12px; background: #1f2335; border-bottom: 1px solid #3b4261; border-radius: 6px 6px 0 0; color: #737aa2; font-size: 0.85em; }
+.markdown-body a.kc-thead { color: #737aa2; text-decoration: none; }
+.kc-thread.kc-collapsed .kc-thead { border-bottom: none; border-radius: 6px; }
 .kc-post { padding: 8px 12px; border-bottom: 1px solid #292e42; }
 .kc-phead { margin-bottom: 4px; font-size: 0.92em; }
 .kc-pbody { padding-left: 32px; }

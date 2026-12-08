@@ -414,6 +414,11 @@ end)
   instead (see Cards): `heading` ("Comment on lines +40 to +41") and
   `tags` (`Outdated`, `Resolved`) atop it, then a row per post, the first
   from the comment's own card fields, then each reply's.
+* With an `author` and an `id`, `collapsed = true` draws the thread as its
+  header until a click on it, or Enter / zo on its row (row 0 for one above
+  the first line), shows it; zc or another click hides it again. The viewer
+  keeps what you opened while it lives. `plugins/github` collapses Outdated
+  and Resolved threads.
 * On a PR's Comments page the box posts to the PR's thread:
   `ev = { conversation = true, file = { host, worktree }, text, tab }`, no
   path or line (see Conversation).

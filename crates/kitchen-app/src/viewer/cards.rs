@@ -7,6 +7,7 @@
 //! an inline review thread is one card with a row per comment. Clicks come
 //! back as `kitchen:` links (see [`link`]). Styles: `web/shot.rs` (`kc-`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,8 @@ pub enum CardLink {
     Picker(String),
     /// A pill or a picker choice: add or remove your reaction `key`.
     React { target: String, key: String, add: bool },
+    /// A collapsed thread's header: show or hide the thread with this id.
+    Thread(String),
 }
 
 /// What the viewer shows open on cards.
@@ -89,18 +92,35 @@ pub fn entry(e: &Entry, clip: bool, open: Open, now: SystemTime) -> Card {
 }
 
 /// An inline review thread `c` (with a card: `c.post.author`) as one card:
-/// its heading and tags, then a row per post, then a reply hint. None
+/// its heading and tags, then a row per post, then a reply hint. A
+/// `collapsed` thread (with an id) has its heading as a link that toggles
+/// it, and is that heading alone unless `expanded` holds its id. None
 /// without an author (the plain drawing stays).
-pub fn thread(c: &Comment, open: Open, now: SystemTime) -> Option<Vec<CardPart>> {
-    c.post.author.as_ref()?;
+pub fn thread(c: &Comment, expanded: &HashSet<String>, open: Open, now: SystemTime) -> Option<Vec<CardPart>> {
+    let author = c.post.author.as_ref()?;
     let n = 1 + c.replies.len();
-    let faded = if c.dim { " kc-faded" } else { "" };
-    let head = format!(
-        "<div class=\"kc-thread{faded}\"><div class=\"kc-thead\">{}<span>{}</span><span class=\"kc-sp\"></span><span>{n} comment{}</span></div>",
+    let toggle = c.id.as_deref().filter(|_| c.collapsed);
+    let collapsed = toggle.is_some_and(|id| !expanded.contains(id));
+    let faded = if c.dim || collapsed { " kc-faded" } else { "" };
+    let inner = format!(
+        "{}<span>{}</span>{}<span class=\"kc-sp\"></span><span>{n} comment{}</span>",
         labels(&c.tags),
         escape(c.heading.as_deref().unwrap_or("")),
+        if collapsed { format!("{}<b>{}</b>", avatar(author, 20), escape(&author.name)) } else { String::new() },
         if n == 1 { "" } else { "s" },
     );
+    let head = match toggle {
+        Some(id) => format!(
+            "<div class=\"kc-thread{faded}{}\"><a class=\"kc-thead\" href=\"kitchen:thread/{}\"><span>{}</span>{inner}</a>",
+            if collapsed { " kc-collapsed" } else { "" },
+            escape_id(id),
+            if collapsed { "▸" } else { "▾" },
+        ),
+        None => format!("<div class=\"kc-thread{faded}\"><div class=\"kc-thead\">{inner}</div>"),
+    };
+    if collapsed {
+        return Some(vec![CardPart { before: head, markdown: String::new(), after: "</div>".into() }]);
+    }
     let posts = std::iter::once((&c.post, c.body.as_str())).chain(c.replies.iter().map(|r| (&r.post, r.body.as_str())));
     let mut out: Vec<CardPart> = posts
         .map(|(p, body)| {
@@ -124,6 +144,7 @@ pub fn link(href: &str) -> Option<CardLink> {
     match parts.as_slice() {
         ["pick", target] => Some(CardLink::Picker(unescape_id(target))),
         ["react", verb @ ("add" | "remove"), key, target] => Some(CardLink::React { target: unescape_id(target), key: unescape_id(key), add: *verb == "add" }),
+        ["thread", id] => Some(CardLink::Thread(unescape_id(id))),
         _ => None,
     }
 }
@@ -400,16 +421,34 @@ mod tests {
             post: post("al", Some("RC_1")),
             heading: Some("Comment on lines +40 to +41".into()),
             tags: vec![Label { text: "Outdated".into(), tone: Tone::Attention }],
+            collapsed: false,
         };
-        let parts = thread(&c, Open::default(), at("2026-12-04T12:00:00Z")).unwrap();
+        let parts = thread(&c, &HashSet::new(), Open::default(), at("2026-12-04T12:00:00Z")).unwrap();
         assert_eq!(parts.iter().map(|p| p.markdown.as_str()).collect::<Vec<_>>(), ["back off?", "done"]);
         assert!(parts[0].before.starts_with("<div class=\"kc-thread kc-faded\">") && parts[0].before.contains("kc-attention\">Outdated<"));
         assert!(parts[0].before.contains("Comment on lines +40 to +41") && parts[0].before.contains("2 comments"));
         assert!(parts[1].before.contains("kitchen:pick/RC_2") && parts[1].after.ends_with("</div></div>"));
         assert!(parts[1].after.contains("Reply…"), "the reply hint closes the card");
+        assert!(!parts[0].before.contains("kitchen:thread"), "not collapsed: no toggle");
         let mut plain = c.clone();
         plain.post.author = None;
-        assert!(thread(&plain, Open::default(), SystemTime::now()).is_none());
+        assert!(thread(&plain, &HashSet::new(), Open::default(), SystemTime::now()).is_none());
+
+        // Collapsed: its header alone, a link that shows it in full.
+        let c = Comment { collapsed: true, ..c };
+        let parts = thread(&c, &HashSet::new(), Open::default(), SystemTime::now()).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].markdown, "");
+        let head = &parts[0].before;
+        assert!(head.starts_with("<div class=\"kc-thread kc-faded kc-collapsed\"><a class=\"kc-thead\" href=\"kitchen:thread/9\"><span>▸</span>"), "{head}");
+        assert!(head.contains("<b>al</b>") && head.contains("2 comments") && !parts[0].after.contains("Reply…"));
+        let shown = thread(&c, &HashSet::from(["9".to_string()]), Open::default(), SystemTime::now()).unwrap();
+        assert_eq!(shown.len(), 2);
+        assert!(shown[0].before.contains("href=\"kitchen:thread/9\"><span>▾</span>") && !shown[0].before.contains("kc-collapsed"));
+        assert!(shown[1].after.contains("Reply…"));
+        // Without an id there is nothing to toggle it by: drawn in full.
+        let parts = thread(&Comment { id: None, ..c }, &HashSet::new(), Open::default(), SystemTime::now()).unwrap();
+        assert!(parts.len() == 2 && !parts[0].before.contains("kitchen:thread"));
     }
 
     #[test]
@@ -417,6 +456,7 @@ mod tests {
         assert_eq!(link("kitchen:pick/IC_1%3D"), Some(CardLink::Picker("IC_1=".into())));
         assert_eq!(link("kitchen:react/add/EYES/IC_1%3D"), Some(CardLink::React { target: "IC_1=".into(), key: "EYES".into(), add: true }));
         assert_eq!(link("kitchen:react/remove/HEART/x"), Some(CardLink::React { target: "x".into(), key: "HEART".into(), add: false }));
+        assert_eq!(link("kitchen:thread/9%3D"), Some(CardLink::Thread("9=".into())));
         assert_eq!(link("https://github.com/o/r/pull/1"), None);
         assert_eq!(link("kitchen:react/maybe/HEART/x"), None);
     }

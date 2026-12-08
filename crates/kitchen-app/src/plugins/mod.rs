@@ -1108,6 +1108,7 @@ mod tests {
         assert_eq!(items[1]["line"], serde_json::Value::Null, "outdated: file level");
         assert_eq!((items[1]["dim"].as_bool(), items[1]["heading"].as_str()), (Some(true), Some("Comment on line -7")));
         assert_eq!(items[1]["tags"], serde_json::json!([{ "text": "Outdated", "tone": "attention" }, { "text": "Resolved", "tone": "success" }]));
+        assert_eq!((items[0]["collapsed"].as_bool(), items[1]["collapsed"].as_bool()), (Some(false), Some(true)), "outdated and resolved threads start collapsed");
         let q: String = m.get::<mlua::Function>("thread_query").unwrap().call(("o/r", 5)).unwrap();
         assert!(q.contains(r#"repository(owner: "o", name: "r") { pullRequest(number: 5)"#) && q.contains("reviewThreads(first: 100)") && q.contains("reactionGroups"), "{q}");
         let post: mlua::Function = m.get("post_args").unwrap();

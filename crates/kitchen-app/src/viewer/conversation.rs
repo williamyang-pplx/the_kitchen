@@ -199,7 +199,8 @@ impl Viewer {
     /// A link clicked in a comment card: the smiley opens (or closes) its
     /// post's reaction picker; a pill or a picker choice hands `react` to
     /// the plugins (on the Comments page with `conversation = true`, on a
-    /// file's thread with the file) and closes the picker.
+    /// file's thread with the file) and closes the picker; a collapsed
+    /// thread's header shows or hides the thread.
     pub(super) fn card_link(&mut self, link: CardLink) {
         match link {
             CardLink::Picker(target) => {
@@ -220,6 +221,12 @@ impl Viewer {
                 });
                 let sent = self.engine.plugins().is_some_and(|p| p.emit("react", ev));
                 self.status = Some(if sent { ((if add { "reacting…" } else { "removing your reaction…" }).into(), false) } else { ("no plugin takes reactions".into(), true) });
+            }
+            // A collapsed thread's header shows or hides it.
+            CardLink::Thread(id) => {
+                if !self.expanded_threads.remove(&id) {
+                    self.expanded_threads.insert(id);
+                }
             }
         }
         // Cards draw the picker: build them again.
@@ -439,13 +446,15 @@ end)"#,
 
     /// A card's smiley opens its post's picker (drawn on its card); a pick
     /// hands `react` to the plugins, from the Comments page with
-    /// `conversation = true` and from a file's thread with the file.
+    /// `conversation = true` and from a file's thread with the file. A
+    /// collapsed thread's header, or Enter / zc on its row, shows or hides it.
     #[test]
     fn card_clicks_open_the_picker_and_react() {
         use crate::panels::PanelCmd;
         use crate::plugins::conversation::Choice;
         use crate::plugins::decor::{Author, Comment, FileKey, Post};
         use crate::test_util::{Harness, TestRepo};
+        use super::super::vim::VimAction;
 
         let plugins = std::env::temp_dir().join(format!("kt-plugins-{}", kitchen_core::util::new_id()));
         let plug = plugins.join("react");
@@ -499,8 +508,8 @@ end)"#
         h.settle(&mut v, &|v| v.current.as_deref() == Some("a") && !v.describing);
         let k = FileKey { host: "local".into(), worktree: v.worktree.clone(), path: "a".into() };
         let post = Post { author: Some(Author { name: "al".into(), ..Default::default() }), react: Some("RC_1".into()), ..Default::default() };
-        let comment = Comment { id: Some("1".into()), line: Some(1), side: Default::default(), title: "@al".into(), body: "hm".into(), dim: false, replies: vec![], repo: None, post, heading: Some("Comment on line +1".into()), tags: vec![] };
-        host.decor.set_comments(&k, "test", vec![comment]);
+        let comment = Comment { id: Some("1".into()), line: Some(1), side: Default::default(), title: "@al".into(), body: "hm".into(), dim: false, replies: vec![], repo: None, post, heading: Some("Comment on line +1".into()), tags: vec![], collapsed: false };
+        host.decor.set_comments(&k, "test", vec![comment.clone()]);
         h.frame(&mut v);
         let blocks = v.comment_blocks();
         let thread = blocks[0].0.card.clone().expect("a thread card");
@@ -508,6 +517,35 @@ end)"#
         v.card_link(CardLink::React { target: "RC_1".into(), key: "THUMBS_UP".into(), add: false });
         h.settle(&mut v, &|_| events().lines().count() == 2);
         assert_eq!(events().lines().nth(1), Some("RC_1 THUMBS_UP false false a"));
+
+        // Collapsed threads: under line 1 (2) and above the first line (3).
+        let on_line = Comment { id: Some("2".into()), collapsed: true, ..comment.clone() };
+        let on_file = Comment { id: Some("3".into()), line: None, collapsed: true, ..comment };
+        host.decor.set_comments(&k, "test", vec![on_line, on_file]);
+        h.frame(&mut v);
+        let card = |v: &Viewer, i: usize| v.comment_blocks()[i].0.card.clone().expect("a thread card");
+        let shut = |v: &Viewer, i: usize| card(v, i)[0].before.contains("kc-collapsed");
+        assert!(card(&v, 0)[0].before.contains("kitchen:thread/2") && card(&v, 1)[0].before.contains("kitchen:thread/3"));
+        assert!(shut(&v, 0) && shut(&v, 1), "they start collapsed");
+        v.card_link(cards::link("kitchen:thread/2").unwrap());
+        h.frame(&mut v);
+        assert!(!shut(&v, 0) && shut(&v, 1), "a click on its header shows it");
+        v.card_link(CardLink::Thread("2".into()));
+        h.frame(&mut v);
+        assert!(shut(&v, 0), "another click hides it");
+        // Enter on row 0 shows the thread above the first line; zc hides it.
+        let row = v.comment_blocks()[0].0.after.expect("line 1 has a row");
+        assert_eq!(v.comment_blocks()[1].0.after, None);
+        v.vim.set_cursor(0, 0);
+        v.handle_actions(vec![VimAction::Enter]);
+        h.frame(&mut v);
+        assert!(!shut(&v, 1) && (row == 0) != shut(&v, 0), "{row}");
+        v.handle_actions(vec![VimAction::CloseFold]);
+        h.frame(&mut v);
+        assert!(shut(&v, 0) && shut(&v, 1));
+        assert!(!v.toggle_threads_at(v.doc.lines.len() + 1, None), "no collapsed thread on that row");
+        v.editor = Some(Editor { start: 0, end: 0, text: String::new(), label: String::new(), needs_focus: false, ask: false, follow_up: false, suggest: None, top: false });
+        assert!(!v.toggle_threads_at(0, None), "not while the comment field is open");
         let _ = std::fs::remove_dir_all(&plugins);
     }
 

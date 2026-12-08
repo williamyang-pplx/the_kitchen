@@ -233,6 +233,8 @@ pub struct Viewer {
     conv_spot: conversation::Spot,
     /// Long entries of the page shown in full, by id.
     expanded: HashSet<String>,
+    /// Collapsed review threads (`Comment::collapsed`) shown in full, by id.
+    expanded_threads: HashSet<String>,
     /// Text for the page's comment box, opened once the page is built.
     compose: Option<String>,
     /// The post (its `react` id) whose reaction picker is open on its card.
@@ -401,6 +403,7 @@ impl Viewer {
             conv_doc: false,
             conv_spot: conversation::Spot::Newest,
             expanded: HashSet::new(),
+            expanded_threads: HashSet::new(),
             compose: None,
             react_picker: None,
             cards_stamp: (0, 0),
@@ -1003,7 +1006,9 @@ impl Viewer {
                 VimAction::CloseFold if self.describing && self.expand_entry(self.vim.line, Some(false)) => {}
                 VimAction::OpenAllFolds if self.describing => self.expand_all(true),
                 VimAction::CloseAllFolds if self.describing => self.expand_all(false),
-                VimAction::CloseFold => self.status = Some(("zc clips a long comment on a PR's Comments page".into(), false)),
+                // A file's collapsed review threads: zc hides them again.
+                VimAction::CloseFold if self.toggle_threads_at(self.vim.line, Some(false)) => {}
+                VimAction::CloseFold => self.status = Some(("zc clips a long comment or hides a collapsed thread".into(), false)),
                 VimAction::Parent => self.browse_parent(),
                 VimAction::NextDiag => self.step_diag(true),
                 VimAction::PrevDiag => self.step_diag(false),
@@ -1020,6 +1025,8 @@ impl Viewer {
                 VimAction::JumpBack => self.jump_back(),
                 VimAction::JumpForward => self.jump_forward(),
                 VimAction::Enter if self.open_fold_at(self.vim.line) => {}
+                // After a fold: the row's collapsed threads show, or hide again.
+                VimAction::Enter if self.toggle_threads_at(self.vim.line, None) => {}
                 VimAction::Enter => {
                     if self.outline {
                         if let Some(line) = self.current_source_line() {
@@ -1031,7 +1038,7 @@ impl Viewer {
                 VimAction::NextHunk => self.step_hunk(true),
                 VimAction::PrevHunk => self.step_hunk(false),
                 VimAction::OpenFold => {
-                    if !self.open_fold_at(self.vim.line) {
+                    if !self.open_fold_at(self.vim.line) && !self.toggle_threads_at(self.vim.line, Some(true)) {
                         self.status = Some(("no fold under the cursor".into(), false));
                     }
                 }

@@ -21,8 +21,12 @@ const CACHE_VERSION: u32 = 1;
 
 /// The HTML for `markdown`: GitHub's when it has rendered it (cached in
 /// memory and on disk), else comrak's, and with a `repo` GitHub's is asked
-/// for in the background (a repaint follows when it lands).
+/// for in the background (a repaint follows when it lands). Blank text is
+/// empty HTML, without asking.
 pub fn get(markdown: &str, repo: Option<&str>) -> Arc<str> {
+    if markdown.trim().is_empty() {
+        return Arc::from("");
+    }
     let key = key(markdown, repo);
     let state = state();
     if let Some(html) = state.lock().unwrap_or_else(|e| e.into_inner()).html.get(&key) {
@@ -243,6 +247,13 @@ mod tests {
         let a = get("**hi**", None);
         assert_eq!(&*a, local("**hi**"));
         assert!(Arc::ptr_eq(&a, &get("**hi**", None)), "cached");
+    }
+
+    #[test]
+    fn blank_text_is_empty_without_asking_github() {
+        assert_eq!(&*get(" \n", Some("o/r")), "");
+        let asked = state().lock().unwrap_or_else(|e| e.into_inner()).asked.contains(&key(" \n", Some("o/r")));
+        assert!(!asked, "no render request for blank text");
     }
 
     /// GitHub's renderer links issues against the repo (needs gh and the network).
