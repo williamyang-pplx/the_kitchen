@@ -746,7 +746,7 @@ mod tests {
         let km = Keymap::defaults();
         assert_eq!(km.lookup(KeyFocus::Viewer, &chord("cmd+d")), Some(&Cmd::App(Action::ToggleDiff)));
         assert_eq!(km.lookup(KeyFocus::Terminal, &chord("cmd+d")), Some(&Cmd::App(Action::Dashboard)));
-        assert_eq!(km.lookup(KeyFocus::FileList, &chord("cmd+shift+l")), Some(&Cmd::App(Action::FocusCode)));
+        assert_eq!(km.lookup(KeyFocus::FileList, &chord("alt+l")), Some(&Cmd::App(Action::FocusCode)));
         assert_eq!(km.lookup(KeyFocus::FileList, &Press::Char('j')), Some(&Cmd::List(ListCmd::Down)));
         assert_eq!(km.lookup(KeyFocus::Viewer, &Press::Char('j')), Some(&Cmd::Vim(VimCmd::Down)));
         assert_eq!(km.lookup(KeyFocus::Dialog, &chord("cmd+n")), None, "dialogs take no global chords");
@@ -800,9 +800,10 @@ mod tests {
         assert!(km.builtin_conflict(Place::Global, &b("cmd+c")).is_some(), "an edit key");
         assert!(km.builtin_conflict(Place::Viewer, &b("ctrl+d")).is_some(), "vim's ⌃D");
         assert!(km.builtin_conflict(Place::Terminal, &b("ctrl+d")).is_none());
-        assert!(km.builtin_conflict(Place::Terminal, &b("cmd+shift+h")).is_none(), "the viewer's keys don't reach the terminal");
+        assert!(km.builtin_conflict(Place::Terminal, &b("alt+h")).is_none(), "the viewer's keys don't reach the terminal");
         assert!(km.builtin_conflict(Place::Global, &b("cmd+shift+u")).is_none());
-        assert!(km.builtin_conflict(Place::Global, &b("alt+l")).is_none());
+        assert!(km.builtin_conflict(Place::Global, &b("alt+u")).is_none());
+        assert!(km.builtin_conflict(Place::Viewer, &b("cmd+shift+l")).is_none(), "github.labels' default");
         assert_eq!(km.sequence_conflict(&b("gg")).as_deref(), Some("[vim] go_to_top"));
         assert!(km.sequence_conflict(&km.leader_map("e").unwrap()).is_none());
     }

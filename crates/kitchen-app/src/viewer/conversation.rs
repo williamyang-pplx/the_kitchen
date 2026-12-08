@@ -328,7 +328,7 @@ mod tests {
         assert!(doc.lines[0].render.as_ref().unwrap().markdown.contains("<details open>"), "and their <details> open");
     }
 
-    /// ⌘⇧K from the first file shows the Comments page, ⌘⇧K again the
+    /// ⌥K from the first file shows the Comments page, ⌥K again the
     /// Description page. The Comments page opens on the newest entry, at the
     /// top; Enter /
     /// zc show and clip a long one; an entry that arrives keeps the cursor on
@@ -382,7 +382,7 @@ end)"#,
         assert_eq!(v.conv_rows[0].id.as_deref(), Some("b"));
         assert!(clipped(&v.doc.lines[0]), "the long entry is clipped");
 
-        // ⌘⇧K: the Description page, just the description; ⌘⇧J: back on the newest comment.
+        // ⌥K: the Description page, just the description; ⌥J: back on the newest comment.
         v.command(PanelCmd::PrevFile);
         h.frame(&mut v);
         assert_eq!((v.pr_page, v.conv_doc, v.doc.lines.len()), (0, false, 1));

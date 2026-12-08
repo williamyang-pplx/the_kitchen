@@ -150,7 +150,7 @@ Shows a fuzzy picker where the ⌘⇧P palette goes. Another pick, or ⌘⇧P,
 closes it, and its `cb` gets nil; `cb` runs once, unless the plugin reloads
 first (then a choice is a toast). `detail` is dimmed on the right,
 `checked` draws a check before the label, `color` (`#rrggbb`) a swatch.
-Items keep their order until the user types. See `github.labels` (⌘⇧;) in
+Items keep their order until the user types. See `github.labels` (⌘⇧L) in
 `plugins/github/init.lua`.
 
 ### Diagnostics and highlights
@@ -360,7 +360,7 @@ its `color` (`#rrggbb`), its `description` on hover. Its `comments` (each a
 changed file's row, with the count from 2. Its `description`
 (Markdown) adds two rows above the changed files: "Description", a page
 with it rendered as GitHub does, and "Comments", a page with the entries
-plugins set for the PR (see Conversation); ⌘⇧K from the first changed file
+plugins set for the PR (see Conversation); ⌥K from the first changed file
 goes to the comments, again to the description. A viewer on screen sends `views` itself too (when it
 opens, when it shows a view the menu lacks, and every 15 s while it shows a
 PR and the kitchen has focus, every 2 minutes otherwise), so these

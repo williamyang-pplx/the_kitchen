@@ -276,7 +276,7 @@ mod tests {
         let b = |s: &str| Binding::parse(s, &[]).unwrap();
         assert!(d.builtin_conflict(super::super::Place::Global, &b("cmd+c")).is_some());
         assert!(d.builtin_conflict(super::super::Place::Global, &b("cmd+h")).is_some());
-        assert!(d.builtin_conflict(super::super::Place::Global, &b("cmd+shift+h")).is_some());
+        assert!(d.builtin_conflict(super::super::Place::Global, &b("alt+h")).is_some());
         assert!(d.builtin_conflict(super::super::Place::Global, &b("cmd+shift+u")).is_none());
         // ⌥ chords take the composed character with them.
         let km = with_chord("alt+y", When::Viewer);
@@ -353,10 +353,12 @@ mod tests {
         assert_eq!(press(Key::I, cs), app(Action::OpenPlan));
         assert_eq!(press(Key::R, cs), app(Action::RenameWorkspace));
         assert_eq!(press(Key::H, cmd), app(Action::PrevTab));
-        assert_eq!(press(Key::H, cs), app(Action::FocusFileList));
-        assert_eq!(press(Key::L, cs), app(Action::FocusCode));
-        assert_eq!(press(Key::J, cs), app(Action::NextFile));
-        assert_eq!(press(Key::K, cs), app(Action::PrevFile));
+        let alt = Modifiers::ALT;
+        assert_eq!(press(Key::H, alt), app(Action::FocusFileList));
+        assert_eq!(press(Key::L, alt), app(Action::FocusCode));
+        assert_eq!(press(Key::J, alt), app(Action::NextFile));
+        assert_eq!(press(Key::K, alt), app(Action::PrevFile));
+        assert!([Key::H, Key::J, Key::K].iter().all(|&k| press(k, cs).is_empty()), "⌘⇧H/J/K are free in the viewer");
         assert_eq!(press(Key::A, cs), app(Action::Ask));
         assert_eq!(press(Key::J, cmd), app(Action::NextWorkspace));
         assert_eq!(press(Key::L, cmd), app(Action::NextTab));
@@ -371,6 +373,7 @@ mod tests {
         assert_eq!(press(Key::Num3, cmd), app(Action::GoToTab(3)));
         assert_eq!(press(Key::Num9, cmd), app(Action::LastTab));
         assert!(press(Key::H, Modifiers::NONE).is_empty(), "plain keys belong to the terminal/viewer");
-        assert!(press(Key::H, Modifiers::ALT).is_empty() && press(Key::Backtick, cmd).is_empty(), "⌥H and ⌘` are not bound");
+        assert_eq!(press(Key::H, Modifiers::ALT), app(Action::FocusFileList));
+        assert!(press(Key::U, Modifiers::ALT).is_empty() && press(Key::Backtick, cmd).is_empty(), "⌥U and ⌘` are not bound");
     }
 }

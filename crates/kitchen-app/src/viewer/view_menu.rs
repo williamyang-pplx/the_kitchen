@@ -412,8 +412,8 @@ mod tests {
     }
 
     /// A PR's description and comments are the file list's two rows above
-    /// its changed files: ⌘⇧K from the first file shows the comments, again
-    /// the description; ⌘⇧J from the last wraps to the description, and the
+    /// its changed files: ⌥K from the first file shows the comments, again
+    /// the description; ⌥J from the last wraps to the description, and the
     /// tree's and the folder list's keys reach both.
     #[test]
     fn the_description_and_comments_come_before_the_changed_files() {
@@ -448,7 +448,7 @@ mod tests {
         for want in ["comments", "a", "b", "description"] {
             v.command(PanelCmd::NextFile);
             settle(&mut v);
-            assert_eq!(shown(&v), want, "⌘⇧J from the last file wraps to the description");
+            assert_eq!(shown(&v), want, "⌥J from the last file wraps to the description");
         }
 
         // The tree: j/k move between the PR's rows and the files.
@@ -480,7 +480,7 @@ mod tests {
         settle(&mut v);
         assert_eq!(shown(&v), "description");
 
-        // Without a description there is no row: ⌘⇧K from the first file wraps to the last.
+        // Without a description there is no row: ⌥K from the first file wraps to the last.
         set(&h, entry(None));
         v.command(PanelCmd::Open { path: Some("a".into()), line: None, diff: None });
         settle(&mut v);

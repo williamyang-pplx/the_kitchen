@@ -63,10 +63,10 @@ focus_terminal = ["cmd+escape"]
 
 [viewer]               # the file viewer, any part of it; plugin leader maps land here too
 file_picker = ["cmd+p"]
-focus_file_list = ["cmd+shift+h"]
-focus_code = ["cmd+shift+l"]
-next_file = ["cmd+shift+j"]
-prev_file = ["cmd+shift+k"]
+focus_file_list = ["alt+h"]
+focus_code = ["alt+l"]
+next_file = ["alt+j"]
+prev_file = ["alt+k"]
 comment_on_pr = ["cmd+shift+m"]   # the PR's Comments page, its comment box open
 
 [vim]                  # normal mode in the viewer's code and in the plan
@@ -178,7 +178,7 @@ redo = ["cmd+shift+z", "cmd+y"]
 
 [plugins]              # "<plugin>.<command>" = keys; replaces the plugin's own keys
 # The bundled plugins' own keys (each plugin sets its default with kitchen.keymap):
-# "github.labels" = ["cmd+shift+semicolon"]      # viewer: add or remove a PR label
+# "github.labels" = ["cmd+shift+l"]              # viewer: add or remove a PR label
 # "github.open_in_browser" = ["cmd+shift+o"]     # viewer: the PR in Chrome
 # "github.atlantis_plan" = ["<leader>ap"]        # viewer: fill the comment box with atlantis plan
 # "github.atlantis_apply" = ["<leader>aa"]

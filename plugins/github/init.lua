@@ -12,13 +12,13 @@
 -- members, whom to ping, on hover), the required checks that block its merge
 -- (first, while it is queued, where it is in the queue), its labels, a
 -- comment bubble on each changed file with unresolved review threads (not
--- outdated; their number when there are 2 or more), a Description row (the PR's description) and a Comments row below it (⌘⇧K
+-- outdated; their number when there are 2 or more), a Description row (the PR's description) and a Comments row below it (⌥K
 -- from the first file: its thread, comments and review summaries), rendered
 -- as on GitHub; the thread is re-read every 15 s while either is shown. ⌘M there (⌘⇧M from any page of the PR) posts to
 -- the thread; \ap, \aa and \au fill the box with an Atlantis command, and
 -- the box suggests each project's plan / apply from Atlantis's latest
 -- comments. Comments draw as GitHub's cards (pictures, roles, Atlantis
--- status, reactions as their emoji; a comment's smiley or a pill reacts). ⌘⇧; picks a label to add to or remove from the shown PR, and
+-- status, reactions as their emoji; a comment's smiley or a pill reacts). ⌘⇧L picks a label to add to or remove from the shown PR, and
 -- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S
 -- menu, the row under the cursor). The menu's query asks every row only
 -- what a row shows, and the file list's details only for the PR on screen:
@@ -31,7 +31,7 @@ local M = {}
 
 -- Re-read a PR's comments when a file opens and they're older than this.
 local REFRESH = 60
--- Re-list a repo's labels for ⌘⇧; when the list is older than this.
+-- Re-list a repo's labels for ⌘⇧L when the list is older than this.
 local LABELS_REFRESH = 600
 
 -- The PRs whose worktrees the viewer has shown, by "<host>:<worktree path>"
@@ -637,7 +637,7 @@ function M.remember_live(ev, slug, listed)
   prs[key] = n and { slug = slug, n = n, branch = ev.branch, where = { host = ev.host, worktree = ev.worktree }, files = {}, drafts = {}, posts = {} } or nil
 end
 
--- Per tab: the last views event (to fetch its menu again after ⌘⇧;) and the
+-- Per tab: the last views event (to fetch its menu again after ⌘⇧L) and the
 -- number of its newest menu query; an answer to an older query is dropped.
 local asked = {} -- tab → { ev, seq }
 
@@ -1490,7 +1490,7 @@ end, { desc = "open the shown PR on GitHub in Chrome (in the ⌘⇧S menu: the r
 
 kitchen.keymap("cmd+shift+o", "github.open_in_browser", { when = "viewer" })
 
--- Labels (⌘⇧;) -------------------------------------------------------------
+-- Labels (⌘⇧L) -------------------------------------------------------------
 
 -- Each repo's labels, by lowercase slug: { at = os.time(), list = M.labels
 -- shape } (in memory; a reload forgets them).
@@ -1515,7 +1515,7 @@ local function labels_of(slug, cb)
   end)
 end
 
--- The ⌘⇧; picker's rows for a PR with labels `current` (M.labels shape),
+-- The ⌘⇧L picker's rows for a PR with labels `current` (M.labels shape),
 -- the `favorites` (names) and the repo's labels `all`: its own labels
 -- checked, then the favorites it lacks, then the rest A–Z, each once.
 -- Returns the items for kitchen.pick and, parallel, the label each names.
@@ -1564,7 +1564,7 @@ function M.label_args(slug, n, name, on)
   return { "api", "-X", "DELETE", path .. "/" .. path_segment(name), "--silent" }
 end
 
--- The PR ⌘⇧; works on: cb(slug, ref) — in the ⌘⇧S menu, the row under the
+-- The PR ⌘⇧L works on: cb(slug, ref) — in the ⌘⇧S menu, the row under the
 -- cursor (`ref` its number); else the PR the viewer shows (see shown_pr).
 local function label_target(ctx, cb)
   local menu_row = ctx.viewer.menu
@@ -1578,7 +1578,7 @@ local function label_target(ctx, cb)
   shown_pr(ctx, cb)
 end
 
--- ⌘⇧;: pick a label to add to or remove from the PR — in the ⌘⇧S menu, the
+-- ⌘⇧L: pick a label to add to or remove from the PR — in the ⌘⇧S menu, the
 -- row under the cursor; else the PR the viewer shows. Once GitHub has it,
 -- the tab's menu is fetched again, so the file list's labels follow.
 kitchen.command("labels", function(ctx)
@@ -1615,6 +1615,6 @@ kitchen.command("labels", function(ctx)
   end)
 end, { desc = "add or remove a label on the shown PR (in the ⌘⇧S menu: the row under the cursor)" })
 
-kitchen.keymap("cmd+shift+semicolon", "github.labels", { when = "viewer" })
+kitchen.keymap("cmd+shift+l", "github.labels", { when = "viewer" })
 
 return M

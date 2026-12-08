@@ -33,13 +33,13 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
 - File viewer. With changes (a PR, or a tab after the agent's
   edits, followed live) ⌘. opens straight on the first changed file's diff,
   next to a tree of just the changed files (on a PR, one with unresolved
-  review comments has a comment bubble, with their number from 2 on): j/k in the tree, or ⌘⇧J/⌘⇧K and
+  review comments has a comment bubble, with their number from 2 on): j/k in the tree, or ⌥J/⌥K and
   `]c`/`[c` in the code, step through them; `a` in the list switches to the
   whole repo, ⌘B hides the list. On a PR the list starts with its
   reviewers, the checks blocking its merge (first, while it is in a merge
   queue, its place there), its labels, then a Description
   row that shows the PR's description rendered and, right below it, a
-  Comments row (⌘⇧K from the first changed file) that shows its thread
+  Comments row (⌥K from the first changed file) that shows its thread
   (comments and review summaries): one entry per row, newest first, opened
   at the top and re-read every 15 s while shown. j/k step through the entries, Enter
   (zo / zc, zR / zM) shows or clips a long one. ⌘M there, or ⌘⇧M from
@@ -52,7 +52,7 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   author / role / bot / Atlantis-status labels, reviews as badges on a
   timeline, inline threads as one card each (Outdated / Resolved), and
   reactions as pills (their emoji); a comment's smiley or a pill adds or
-  removes your reaction. ⌘⇧; adds or removes a
+  removes your reaction. ⌘⇧L adds or removes a
   label: the PR's own come first, checked, then `favorite_labels` (run-ci),
   then the repo's others A–Z. Its
   review comments show under their lines, and ⌘M … ⌘Enter posts a comment (or a reply, on a

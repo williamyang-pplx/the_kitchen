@@ -1797,14 +1797,14 @@ mod tests {
             step(&mut app, vec![]);
         }
         assert_eq!(app.focus(), Focus::Terminal);
-        // ⌘.: the viewer; wait for the file list; ⌘⇧H: into the list.
+        // ⌘.: the viewer; wait for the file list; ⌥H: into the list.
         step(&mut app, key(Key::Period, Modifiers::COMMAND));
         assert_eq!(app.focus(), Focus::Side);
         for _ in 0..200 {
             step(&mut app, vec![]);
             std::thread::sleep(Duration::from_millis(10));
         }
-        step(&mut app, key(Key::H, Modifiers::COMMAND | Modifiers::SHIFT));
+        step(&mut app, key(Key::H, Modifiers::ALT));
         step(&mut app, vec![]);
         // Root rows: .agents/ aster/ README.md — gg, then Enter into .agents/.
         for c in ["-", "-", "g", "g"] {

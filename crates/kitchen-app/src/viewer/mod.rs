@@ -245,7 +245,7 @@ pub struct Viewer {
     select_entry: Option<String>,
     /// The first file list decided where the viewer opens.
     routed: bool,
-    /// Keyboard is in the file list (⌘⇧H), not the code (⌘⇧L).
+    /// Keyboard is in the file list (⌥H), not the code (⌥L).
     list_focus: bool,
     /// Keyboard cursor in the file list: changed files, then folder entries.
     list_cursor: usize,
@@ -888,7 +888,7 @@ impl Viewer {
         self.goto_loc(loc);
     }
 
-    /// ⌘⇧J / ⌘⇧K, `]f` / `[f`: the next / previous changed file (wrapping),
+    /// ⌥J / ⌥K, `]f` / `[f`: the next / previous changed file (wrapping),
     /// the PR's description and comments before the first one.
     fn step_file(&mut self, delta: isize) {
         let n = self.described() + self.changed.len();
@@ -1692,7 +1692,7 @@ impl Viewer {
         !self.list_all && !self.changed.is_empty()
     }
 
-    /// Where the list cursor lands on ⌘⇧H: the PR page or the open file,
+    /// Where the list cursor lands on ⌥H: the PR page or the open file,
     /// else the first folder entry.
     fn list_home(&self) -> usize {
         let entries = self.list_entries();
@@ -2575,16 +2575,16 @@ mod tests {
         });
     }
 
-    /// ⌘⇧L from the file list: the list's chain reaches the viewer's chords.
+    /// ⌥L from the file list: the list's chain reaches the viewer's chords.
     #[test]
-    fn cmd_shift_l_leaves_the_file_list() {
+    fn alt_l_leaves_the_file_list() {
         let h = Harness::new(TestRepo::new("mkdir -p aster && echo 1 > aster/x.py"));
         let mut v = h.viewer();
         h.settle(&mut v, &|v| v.files_state.is_some());
         v.command(PanelCmd::FocusList);
         h.frame(&mut v);
         assert_eq!(v.key_focus(), KeyFocus::FileList);
-        let p = crate::keybindings::Binding::parse("cmd+shift+l", &[]).unwrap().0[0];
+        let p = crate::keybindings::Binding::parse("alt+l", &[]).unwrap().0[0];
         assert_eq!(crate::keybindings::current().lookup(v.key_focus(), &p), Some(&Cmd::App(Action::FocusCode)));
         v.command(PanelCmd::FocusCode);
         assert_eq!(v.key_focus(), KeyFocus::Viewer);
@@ -2621,7 +2621,7 @@ mod tests {
     }
 
     /// A tab with changes opens on the first changed file's diff; the tree
-    /// list, ⌘⇧J/⌘⇧K, `[c` and ⌘B step through them without browsing folders.
+    /// list, ⌥J/⌥K, `[c` and ⌘B step through them without browsing folders.
     #[test]
     fn changed_files_flow() {
         let h = Harness::new(TestRepo::new("mkdir -p src/deep/er && printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n' > src/a.rs && echo gone > old.txt && echo z > z.md"));
@@ -2641,7 +2641,7 @@ mod tests {
         assert!(!v.browsing && v.diff && v.tree_mode());
         assert_eq!(v.current.as_deref(), Some("src/deep/er/b.rs"), "opens on the first changed file");
         assert!(v.doc.hunk_starts().contains(&v.vim.line), "cursor on its first change");
-        // ⌘⇧J: next changed file, cursor on its first change (line 2 of a.rs).
+        // ⌥J: next changed file, cursor on its first change (line 2 of a.rs).
         v.command(PanelCmd::NextFile);
         settle(&mut v);
         assert_eq!(v.current.as_deref(), Some("src/a.rs"));
