@@ -38,7 +38,7 @@ pub enum PanelCmd {
     /// Open a file (from `kitchenctl viewer open`), or browse a folder if
     /// `path` ends in `/`.
     Open { path: Option<String>, line: Option<usize>, diff: Option<bool> },
-    /// ⌘⇧S: open (or close) the viewer's PR menu.
+    /// ⌥S: open (or close) the viewer's PR menu.
     ViewMenu,
     /// ⌘⇧M (`text: None`) or `kitchen.conversation.compose`: the PR's
     /// Comments page, with its comment box open (filled with `text`).

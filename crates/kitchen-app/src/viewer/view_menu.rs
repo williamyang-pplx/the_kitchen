@@ -1,4 +1,4 @@
-//! ⌘⇧S: the PR menu. Its rows are what plugins gave the tab
+//! ⌥S: the PR menu. Its rows are what plugins gave the tab
 //! (`kitchen.views`: the PRs its agent listed, one section per stack), then
 //! the tab's own worktree. Picking a row hands its view to the window
 //! (`PanelCtx::view`), which shows it from its viewer cache or checks it out.
@@ -72,7 +72,7 @@ impl Viewer {
         rows
     }
 
-    /// ⌘⇧S: open the PR menu (or close it), asking the plugins to refresh it.
+    /// ⌥S: open the PR menu (or close it), asking the plugins to refresh it.
     pub(super) fn open_view_menu(&mut self) {
         if matches!(self.picker, Some((PickerKind::Views { .. }, _))) {
             self.picker = None;
@@ -131,7 +131,7 @@ impl Viewer {
     }
 
     /// The file list's reviewers and checks come from the tab's menu,
-    /// so a viewer on screen asks for it without ⌘⇧S: first, again when it
+    /// so a viewer on screen asks for it without ⌥S: first, again when it
     /// shows a view the menu lacks (a PR just opened with ⌘⇧P), when it is
     /// back on screen after a pass without it (another PR or the terminal
     /// was shown: the plugin reads a PR's details only while it is shown),
@@ -230,9 +230,9 @@ mod tests {
         }
     }
 
-    /// ⌘⇧S lists the tab's entries and its worktree, with the cursor on what
+    /// ⌥S lists the tab's entries and its worktree, with the cursor on what
     /// is shown; it follows a new menu; Enter hands the row's view to the
-    /// window; ⌘⇧S again closes it.
+    /// window; ⌥S again closes it.
     #[test]
     fn view_menu_lists_entries_and_marks_the_shown_one() {
         let h = Harness::new(TestRepo::new("echo 1 > a"));
@@ -275,7 +275,7 @@ mod tests {
         v.command(PanelCmd::ViewMenu);
         assert!(v.menu_open());
         v.command(PanelCmd::ViewMenu);
-        assert!(!v.menu_open(), "⌘⇧S again closes it");
+        assert!(!v.menu_open(), "⌥S again closes it");
     }
 
     fn key(key: egui::Key) -> egui::Event {
@@ -327,7 +327,7 @@ mod tests {
         assert!(asked(&a) > first, "back on screen: it asks again");
     }
 
-    /// The plugin's menu arrives a second or two after ⌘⇧S: a cursor the
+    /// The plugin's menu arrives a second or two after ⌥S: a cursor the
     /// user already moved stays on its row (by what it shows, though the
     /// rows moved); one they didn't move goes to the row on screen.
     #[test]

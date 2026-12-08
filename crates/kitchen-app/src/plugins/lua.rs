@@ -705,7 +705,7 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
         })?,
     )?;
 
-    // PR menus: the rows ⌘⇧S lists for a tab (see docs/plugins.md "Views").
+    // PR menus: the rows ⌥S lists for a tab (see docs/plugins.md "Views").
     let c = cx.clone();
     k.set(
         "views",

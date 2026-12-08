@@ -72,7 +72,7 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `tab send TEXT [--enter] [-t T]` | `tab.send` | `-` reads stdin; multi-line text is pasted as one bracketed paste |
 | `tab send-key KEY… [-t T]` | `tab.send_key` | tmux key names: `Enter`, `Escape`, `C-c`, `Up` |
 | `tab read-screen [--scrollback N] [-t T]` | `tab.read_screen` | |
-| `worktree list [--status] [-w W]` | `worktree.list` | role (main/edit/spare), branch, owning tab, whether a viewer uses it (an open PR in a tab's ⌘⇧S menu, or on screen), dirty with `--status` |
+| `worktree list [--status] [-w W]` | `worktree.list` | role (main/edit/spare), branch, owning tab, whether a viewer uses it (an open PR in a tab's ⌥S menu, or on screen), dirty with `--status` |
 | `worktree remove PATH [--force] [-w W]` | `worktree.remove` | refuses the main checkout, worktrees an open tab uses, and dirty ones without `--force` |
 | `plugin timers` | `plugin.timers` | plugin timers (`kitchen.every`): interval, runs, last fired, next due, last error and stats |
 | `viewer open [PATH] [--line N] [--diff] [-t T]` | `viewer.open` | |

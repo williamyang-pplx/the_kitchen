@@ -266,7 +266,7 @@ pub struct Have {
     pub commit: String,
 }
 
-/// One row of a tab's PR menu (⌘⇧S), from `kitchen.views`.
+/// One row of a tab's PR menu (⌥S), from `kitchen.views`.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct ViewEntry {
     /// Header the row sits under ("main ← william/a", "Reviewing").
@@ -1210,7 +1210,7 @@ impl Engine {
         Ok((moved, (listing, memo)))
     }
 
-    /// ⌘⇧S: on a background thread, read the tab's PR list and checked-out
+    /// ⌥S: on a background thread, read the tab's PR list and checked-out
     /// branch, then emit `views` with the tab's command ctx plus `viewer` (the
     /// viewer's context), `prs` and `branch`. Whether some plugin listens (the
     /// menu then waits for an answer).
@@ -2129,7 +2129,7 @@ mod tests {
         assert!(engine.views_of("t").is_none(), "the menu goes with its tab");
     }
 
-    /// ⌘⇧S reads the tab's PR list and checked-out branch on its host.
+    /// ⌥S reads the tab's PR list and checked-out branch on its host.
     #[test]
     fn read_prs_reads_the_list_and_branch() {
         let repo = crate::test_util::TestRepo::new("echo 1 > a");

@@ -482,7 +482,7 @@ impl Viewer {
         })
     }
 
-    /// While the ⌘⇧S menu is up, the plugin's entry under its cursor:
+    /// While the ⌥S menu is up, the plugin's entry under its cursor:
     /// `{label, section, url}`, `{}` on a row that is none (the tab's own
     /// worktree). None while the menu is down.
     fn menu_row(&self) -> Option<serde_json::Value> {

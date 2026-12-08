@@ -38,7 +38,7 @@ pub const API_LEVEL: u32 = 20;
 /// Events the kitchen hands to the plugins that listen (`kitchen.on`):
 /// `open` (a link typed into ⌘⇧P, with the tab's command ctx), `comment`
 /// (a viewer comment to post), `dashboard` (a workspace's dashboard was shown
-/// or hidden), `views` (⌘⇧S wants the tab's PR menu: the tab's command ctx
+/// or hidden), `views` (⌥S wants the tab's PR menu: the tab's command ctx
 /// plus `prs`, the lines of its PR list, and `branch`, the one checked out),
 /// `conversation` (a PR's description or comments were shown or hidden),
 /// `react` (a reaction picked or a reaction pill clicked on a comment card).
@@ -1123,7 +1123,7 @@ mod tests {
         assert_eq!(file_level[11], "body=**L12**: `x = 1`\n\nhm");
     }
 
-    /// github ⌘⇧S: the tab's PR list parsed, one GraphQL query, and the
+    /// github ⌥S: the tab's PR list parsed, one GraphQL query, and the
     /// stacks among the PRs as menu sections (the checked-out one live).
     #[test]
     fn github_plugin_menu() {

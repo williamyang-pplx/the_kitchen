@@ -79,7 +79,7 @@ Every PR starts with a plan. When you were started with a task:
 Keep `$KITCHEN_PRS_FILE` (`.kitchen/tabs/<tab id>/prs` in the worktree)
 listing every PR this tab opened, one per line: its number or its link. List a
 stack's PRs bottom first. Add a PR right after `gh pr create`, and drop it if
-it is closed without merging. William's ⌘⇧S menu in the viewer shows exactly
+it is closed without merging. William's ⌥S menu in the viewer shows exactly
 these PRs, one section per stack.
 
 ## Logins on a devbox

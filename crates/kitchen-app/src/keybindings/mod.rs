@@ -795,7 +795,7 @@ mod tests {
     fn plugin_defaults_may_not_take_built_in_keys() {
         let km = Keymap::defaults();
         let b = |s: &str| Binding::parse(s, &[]).unwrap();
-        assert_eq!(km.builtin_conflict(Place::Viewer, &b("cmd+shift+s")).as_deref(), Some("[global] view_menu"));
+        assert_eq!(km.builtin_conflict(Place::Viewer, &b("alt+s")).as_deref(), Some("[global] view_menu"));
         assert!(km.builtin_conflict(Place::Global, &b("cmd+w")).is_some(), "⌘W closes a tab");
         assert!(km.builtin_conflict(Place::Global, &b("cmd+c")).is_some(), "an edit key");
         assert!(km.builtin_conflict(Place::Viewer, &b("ctrl+d")).is_some(), "vim's ⌃D");

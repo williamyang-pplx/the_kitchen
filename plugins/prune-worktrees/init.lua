@@ -1,7 +1,7 @@
 -- prune-worktrees: every interval_minutes, remove the worktrees nobody uses.
 --
 -- A worktree goes when it has no tab (in any workspace on its repo), no
--- viewer uses it (an open PR's checkout in a tab's ⌘⇧S menu, or what a
+-- viewer uses it (an open PR's checkout in a tab's ⌥S menu, or what a
 -- viewer shows: `viewed` in worktree.list; reading a PR there leaves no
 -- trace a probe could see), no tmux pane (kitchen's or yours) has its cwd in
 -- it, and nothing in it was touched

@@ -1,5 +1,5 @@
 //! Fuzzy picker overlay: files (⌘P in the viewer) and definition candidates.
-//! In menu mode (the ⌘⇧S PR menu) it is a short list under section headers,
+//! In menu mode (the ⌥S PR menu) it is a short list under section headers,
 //! moved through with j/k, its rows numbered, with no query field.
 //!
 //! Matching is fzf-like: the query is split on whitespace and every term must
@@ -253,7 +253,7 @@ impl Picker {
         p
     }
 
-    /// The ⌘⇧S menu: no query field.
+    /// The ⌥S menu: no query field.
     pub fn is_menu(&self) -> bool {
         self.menu
     }

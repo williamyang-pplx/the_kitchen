@@ -4,7 +4,7 @@
 -- review comments under their lines; ⌘M … ⌘Enter posts a comment (or a
 -- reply, on a line that has one) to the PR. Each PR viewed gets a ⌘⇧P entry
 -- (github.pr_<N>) to show it again; github.own_changes shows the tab's own
--- worktree again. ⌘⇧S lists the PRs in the tab's $KITCHEN_PRS_FILE, one
+-- worktree again. ⌥S lists the PRs in the tab's $KITCHEN_PRS_FILE, one
 -- section per stack, then the PRs opened in the tab with ⌘⇧P; an open PR's
 -- row has a check once its code owners approved it, and GitHub's yellow
 -- merge-queue icon while it is in a merge queue (GitHub's, or Trunk's).
@@ -19,7 +19,7 @@
 -- the box suggests each project's plan / apply from Atlantis's latest
 -- comments. Comments draw as GitHub's cards (pictures, roles, Atlantis
 -- status, reactions as their emoji; a comment's smiley or a pill reacts). ⌘⇧L picks a label to add to or remove from the shown PR, and
--- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S
+-- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌥S
 -- menu, the row under the cursor). The menu's query asks every row only
 -- what a row shows, and the file list's details only for the PR on screen:
 -- 1 GraphQL point even for 40 PRs. When GitHub refuses a call for a rate
@@ -36,7 +36,7 @@ local LABELS_REFRESH = 600
 
 -- The PRs whose worktrees the viewer has shown, by "<host>:<worktree path>"
 -- (a repo can be a workspace both here and on a devbox). A tab's own
--- worktree is in it while ⌘⇧S last found it live, with the PR's `branch`.
+-- worktree is in it while ⌥S last found it live, with the PR's `branch`.
 local prs = {} -- key → { slug, n, branch, where, threads, at, files = {path → file}, drafts = {path → items}, posts, watch_until }
 
 -- PRs opened with ⌘⇧P, by tab id: { [tab] = { n, … } } (in memory; a reload forgets them).
@@ -139,7 +139,7 @@ end
 -- The PR whose view `f` ({host, worktree}: a viewer file or ctx.viewer) is
 -- in: its worktree is <repo>-kitchen-pr-<N> beside a GitHub workspace's repo
 -- on the same host (rebuilt from the name, so it survives a plugin reload),
--- or a tab's worktree ⌘⇧S found live (forgotten on a reload until ⌘⇧S).
+-- or a tab's worktree ⌥S found live (forgotten on a reload until ⌥S).
 function M.pr_of(f)
   local key = f.host .. ":" .. f.worktree
   if prs[key] then
@@ -224,7 +224,7 @@ function open(ev)
 end
 kitchen.on("open", open)
 
--- The PR menu (⌘⇧S) ----------------------------------------------------
+-- The PR menu (⌥S) ----------------------------------------------------
 
 function M.contains(list, x)
   for _, y in ipairs(list) do
@@ -657,7 +657,7 @@ function M.shown(ev, slug)
   return pr and pr.slug:lower() == slug:lower() and pr.n or nil
 end
 
--- ⌘⇧S: the tab's PR list, plus its ⌘⇧P PRs, into kitchen.views. Every path
+-- ⌥S: the tab's PR list, plus its ⌘⇧P PRs, into kitchen.views. Every path
 -- ends in kitchen.views, so the menu stops saying "loading PRs…", unless a
 -- newer query for the tab has started. While GitHub's rate limit pauses
 -- reads (or refuses this one), the tab keeps its last menu. Every row is
@@ -1056,9 +1056,9 @@ kitchen.on("comment", function(ev)
       done({ code = 1, stderr = "can't tell the tab's commit" })
       return
     end
-    -- A tab's own worktree may have switched branch since ⌘⇧S saw it live.
+    -- A tab's own worktree may have switched branch since ⌥S saw it live.
     if pr.branch and branch ~= pr.branch then
-      done({ code = 1, stderr = "the worktree is on " .. branch .. " now, not #" .. pr.n .. "'s " .. pr.branch .. "; reopen ⌘⇧S" })
+      done({ code = 1, stderr = "the worktree is on " .. branch .. " now, not #" .. pr.n .. "'s " .. pr.branch .. "; reopen ⌥S" })
       return
     end
     gh(M.post_args(pr.slug, pr.n, ev, sha), function(res)
@@ -1463,7 +1463,7 @@ local function browse(url)
   end)
 end
 
--- ⌘⇧O: the PR on GitHub, in Chrome. In the ⌘⇧S menu, the row under the
+-- ⌘⇧O: the PR on GitHub, in Chrome. In the ⌥S menu, the row under the
 -- cursor; else the PR the viewer shows.
 kitchen.command("open_in_browser", function(ctx)
   local v = ctx.viewer
@@ -1488,7 +1488,7 @@ kitchen.command("open_in_browser", function(ctx)
       browse(url)
     end)
   end)
-end, { desc = "open the shown PR on GitHub in Chrome (in the ⌘⇧S menu: the row under the cursor)" })
+end, { desc = "open the shown PR on GitHub in Chrome (in the ⌥S menu: the row under the cursor)" })
 
 kitchen.keymap("cmd+shift+o", "github.open_in_browser", { when = "viewer" })
 
@@ -1566,7 +1566,7 @@ function M.label_args(slug, n, name, on)
   return { "api", "-X", "DELETE", path .. "/" .. path_segment(name), "--silent" }
 end
 
--- The PR ⌘⇧L works on: cb(slug, ref) — in the ⌘⇧S menu, the row under the
+-- The PR ⌘⇧L works on: cb(slug, ref) — in the ⌥S menu, the row under the
 -- cursor (`ref` its number); else the PR the viewer shows (see shown_pr).
 local function label_target(ctx, cb)
   local menu_row = ctx.viewer.menu
@@ -1580,7 +1580,7 @@ local function label_target(ctx, cb)
   shown_pr(ctx, cb)
 end
 
--- ⌘⇧L: pick a label to add to or remove from the PR — in the ⌘⇧S menu, the
+-- ⌘⇧L: pick a label to add to or remove from the PR — in the ⌥S menu, the
 -- row under the cursor; else the PR the viewer shows. Once GitHub has it,
 -- the tab's menu is fetched again, so the file list's labels follow.
 kitchen.command("labels", function(ctx)
@@ -1615,7 +1615,7 @@ kitchen.command("labels", function(ctx)
       end)
     end)
   end)
-end, { desc = "add or remove a label on the shown PR (in the ⌘⇧S menu: the row under the cursor)" })
+end, { desc = "add or remove a label on the shown PR (in the ⌥S menu: the row under the cursor)" })
 
 kitchen.keymap("cmd+shift+l", "github.labels", { when = "viewer" })
 

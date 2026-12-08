@@ -40,7 +40,7 @@ reopen_tab = ["cmd+shift+t"]
 toggle_viewer = ["cmd+period"]
 toggle_files = ["cmd+b"]
 open_plan = ["cmd+shift+i"]
-view_menu = ["cmd+shift+s"]
+view_menu = ["alt+s"]
 dashboard = ["cmd+d"]
 palette = ["cmd+shift+p"]
 shortcuts = ["cmd+slash"]
@@ -152,7 +152,7 @@ down = ["<Down>", "<C-j>", "<C-n>"]
 choose = ["<CR>"]
 cancel = ["<Esc>"]
 
-[menu]                 # ⌘⇧S: no text field (and [picker]'s keys)
+[menu]                 # ⌥S: no text field (and [picker]'s keys)
 up = ["k"]
 down = ["j"]
 

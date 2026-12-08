@@ -121,7 +121,7 @@ removed, version, menu}}` (`diff`: the viewer is in diff mode; `removed`: the
 cursor is on a removed row, and `line` is the next current-file line): `file`
 is `{host, worktree, path, abs}` like `ev.file`, `word` the identifier under
 (or right after) the cursor and `col` the 1-based character of the raw line
-where it starts. While the ⌘⇧S menu is up (a plugin chord still fires then), `menu` is
+where it starts. While the ⌥S menu is up (a plugin chord still fires then), `menu` is
 the `{label, section, url}` of the `kitchen.views` entry under its cursor, `{}`
 on the tab's worktree row.
 Chords need cmd, alt or ctrl. `when`: `any` (default) or `viewer`;
@@ -320,7 +320,7 @@ to GitHub. Kitchens that don't know `have` ignore it and always fetch. See
 `plugins/github/init.lua`.
 
 ```lua
-kitchen.on("views", function(ev)   -- ⌘⇧S: the tab's command ctx, plus ev.prs (the lines
+kitchen.on("views", function(ev)   -- ⌥S: the tab's command ctx, plus ev.prs (the lines
                                     -- of its $KITCHEN_PRS_FILE) and ev.branch (checked out, or nil)
   kitchen.views {
     tab = ev.tab,
@@ -340,7 +340,7 @@ kitchen.on("views", function(ev)   -- ⌘⇧S: the tab's command ctx, plus ev.pr
 end)
 ```
 
-⌘⇧S opens the tab's PR menu and sends `views` to every listener. A
+⌥S opens the tab's PR menu and sends `views` to every listener. A
 listener answers with `kitchen.views`: the tab's whole menu, replacing the
 last one (an open menu updates in place). Each entry's `view` takes
 `kitchen.view`'s fields without `tab`. An entry's `state` (`"open"`,
@@ -364,7 +364,7 @@ plugins set for the PR (see Conversation); ⌥K from the first changed file
 goes to the comments, again to the description. A viewer on screen sends `views` itself too (when it
 opens, when it shows a view the menu lacks, and every 15 s while it shows a
 PR and the kitchen has focus, every 2 minutes otherwise), so these
-keep up without ⌘⇧S. Rows with the same `section` go together under that header. The kitchen adds a last row for the tab's
+keep up without ⌥S. Rows with the same `section` go together under that header. The kitchen adds a last row for the tab's
 worktree against its diff base, unless an entry already shows exactly that.
 Picking a row shows it. While its tab is selected, every row is checked out
 and loaded off screen, one at a time, so a pick comes from the viewer cache
@@ -647,7 +647,7 @@ The reasons behind the API, for whoever changes the host. History is in git.
   PRs), and GitHub knowledge lives only in `plugins/github`.
 * **A PR is a view, not a tab**: checked out detached beside the repo and
   shown in the current tab's viewer, with no tmux session or agent of its
-  own. The core owns the ⌘⇧S menu and the viewer cache; plugins only say what
+  own. The core owns the ⌥S menu and the viewer cache; plugins only say what
   the rows are. The tab's agent lists its PRs in `$KITCHEN_PRS_FILE` because
   no branch history says reliably which branches a tab made (a reused spare
   brings its reflog along). Each switch is numbered and the UI drops an older

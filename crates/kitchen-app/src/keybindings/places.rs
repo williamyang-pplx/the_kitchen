@@ -98,7 +98,7 @@ pub enum KeyFocus {
     Palette,
     /// ⌘P over the viewer: the viewer's keys still work.
     ViewerPicker,
-    /// ⌘⇧S.
+    /// ⌥S.
     ViewerMenu,
     /// Global chords are dead while a dialog is up.
     Dialog,

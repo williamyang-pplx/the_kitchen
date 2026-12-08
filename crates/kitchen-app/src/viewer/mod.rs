@@ -179,7 +179,7 @@ enum PickerKind {
     Defs(Vec<Loc>),
     /// Like `Defs`, with 1-based raw columns (from plugins / git grep).
     RawLocs(Vec<Loc>),
-    /// ⌘⇧S: the menu the rows came from (None: no plugin answered yet) and
+    /// ⌥S: the menu the rows came from (None: no plugin answered yet) and
     /// each row's view, the worktree row included.
     Views { menu: Option<Arc<Vec<MenuRow>>>, views: Vec<(View, Shown)> },
 }
@@ -320,9 +320,9 @@ pub struct Viewer {
     /// A thread that just answered: its follow-up field may open.
     offered: Option<u64>,
     answerer: crate::ask_thread::Answerer,
-    /// When ⌘⇧S last asked the plugins for the PR menu (until it changes).
+    /// When ⌥S last asked the plugins for the PR menu (until it changes).
     asked: Option<std::time::Instant>,
-    /// When the PR menu was last asked for, by ⌘⇧S or to keep the file
+    /// When the PR menu was last asked for, by ⌥S or to keep the file
     /// list's reviewers and checks fresh, and what the viewer showed then.
     menu_asked: Option<(std::time::Instant, Shown)>,
     /// The egui pass this viewer was last drawn in: every pass draws what is

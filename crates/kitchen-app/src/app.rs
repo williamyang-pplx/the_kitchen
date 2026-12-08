@@ -60,7 +60,7 @@ pub struct KitchenApp {
     /// The side panel per tab id; no entry = none opened yet.
     sides: HashMap<String, SideKind>,
     /// Every viewer a tab has shown, by (tab, (worktree, base)), kept until
-    /// the tab closes: showing one again (⌘⇧S) brings back its cursor,
+    /// the tab closes: showing one again (⌥S) brings back its cursor,
     /// folds and loaded files.
     viewers: HashMap<(String, Shown), Viewer>,
     /// What each tab's viewer shows now (absent: its worktree vs its diff base).
@@ -1929,7 +1929,7 @@ mod tests {
 
     /// The viewer cache: a cached view comes back as it was, a switch
     /// overtaken by a later one is dropped, a moved worktree rebuilds its
-    /// viewers with their bases, and ⌘⇧S from the terminal opens the menu.
+    /// viewers with their bases, and ⌥S from the terminal opens the menu.
     #[test]
     fn viewer_cache_switches_back_and_drops_late_views() {
         let repo = TestRepo::new("echo 1 > a");
@@ -1995,7 +1995,7 @@ mod tests {
         app.shown.clear();
         assert_eq!(app.viewer_key("t"), Some(("t".to_string(), (wt.clone(), "origin/main".into()))), "default: worktree vs diff base");
 
-        // ⌘⇧S from the terminal: the viewer, with the menu up.
+        // ⌥S from the terminal: the viewer, with the menu up.
         app.set_focus(Focus::Terminal);
         app.run_action(Action::ViewMenu);
         assert_eq!(app.focus(), Focus::Side);

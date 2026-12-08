@@ -21,7 +21,7 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   `github.own_changes` goes back to the tab's own changes.
 - **A tab's PRs**: the tab's agent lists the PRs it opened in
   `.kitchen/tabs/<tab>/prs` (`$KITCHEN_PRS_FILE`, one number or link per
-  line). ⌘⇧S shows them in a menu, one section per stack, then the PRs opened
+  line). ⌥S shows them in a menu, one section per stack, then the PRs opened
   here with ⌘⇧P, then the tab's own worktree; j/k and Enter show one. A PR
   in a merge queue has GitHub's yellow merge-queue icon.
   The menu's PRs are checked out and loaded in the background, one at a

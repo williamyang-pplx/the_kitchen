@@ -242,7 +242,7 @@ mod tests {
         assert_eq!(press_in(KeyFocus::Plan, Key::Escape, cmd), app(Action::FocusTerminal));
         // Global keys work everywhere but in dialogs.
         for focus in [KeyFocus::Terminal, KeyFocus::Viewer, KeyFocus::FileList, KeyFocus::Plan, KeyFocus::PlanInput, KeyFocus::Palette, KeyFocus::ViewerMenu] {
-            for (k, m, a) in [(Key::N, cmd, Action::NewWorkspace), (Key::L, cmd, Action::NextTab), (Key::Period, cmd, Action::ToggleViewer), (Key::S, cmd | Modifiers::SHIFT, Action::ViewMenu)] {
+            for (k, m, a) in [(Key::N, cmd, Action::NewWorkspace), (Key::L, cmd, Action::NextTab), (Key::Period, cmd, Action::ToggleViewer), (Key::S, Modifiers::ALT, Action::ViewMenu)] {
                 assert_eq!(press_in(focus, k, m), app(a), "{focus:?} {k:?}");
             }
         }
@@ -252,11 +252,12 @@ mod tests {
         assert!(cmds.is_empty() && left.iter().any(|e| matches!(e, Event::Key { key: Key::D, .. })));
     }
 
-    /// ⌘⇧S opens the PR menu, and no plugin can take it.
+    /// ⌥S opens the PR menu, and no plugin can take it.
     #[test]
-    fn cmd_shift_s_is_the_pr_menu() {
-        assert_eq!(press(Key::S, Modifiers::COMMAND | Modifiers::SHIFT), app(Action::ViewMenu));
-        let b = Binding::parse("cmd+shift+s", &[]).unwrap();
+    fn alt_s_is_the_pr_menu() {
+        assert_eq!(press(Key::S, Modifiers::ALT), app(Action::ViewMenu));
+        assert!(press(Key::S, Modifiers::COMMAND | Modifiers::SHIFT).is_empty(), "⌘⇧S is free");
+        let b = Binding::parse("alt+s", &[]).unwrap();
         assert_eq!(Keymap::defaults().builtin_conflict(super::super::Place::Viewer, &b).as_deref(), Some("[global] view_menu"));
     }
 
