@@ -1137,8 +1137,23 @@ mod tests {
 
         let lines = val(serde_json::json!(["12", " #13 ", "https://github.com/O/r/pull/14/files", "x/y#15", "junk", "12", "o/r#16"]));
         assert_eq!(to_json(m.get::<mlua::Function>("list").unwrap().call((lines, "o/r")).unwrap()), serde_json::json!([12, 13, 14, 16]));
-        let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", val(serde_json::json!([12, 13])))).unwrap();
+        let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", val(serde_json::json!([12, 13])), 13)).unwrap();
         assert!(q.starts_with(r#"query { repository(owner: "o", name: "r") { p12: pullRequest(number: 12) {"#) && q.contains("p13: pullRequest(number: 13)"), "{q}");
+        // Light rows; the heavy details (a team's members, required checks) only for the PR on screen.
+        let (rows, details) = q.split_once("d13: pullRequest(number: 13)").expect("the shown PR's details");
+        assert!(!rows.contains("members(") && !rows.contains("isRequired"), "rows stay light: {rows}");
+        assert!(details.contains("members(first: 100)") && details.contains("isRequired(pullRequestNumber: 13)") && details.contains(" url "), "{details}");
+        assert!(q.ends_with("rateLimit { remaining } }"), "what is left of the budget: {q}");
+        let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", val(serde_json::json!([12])))).unwrap();
+        assert!(!q.contains("d12:"), "nothing on screen: no details");
+        // Each PR's details by number, as the menu hands them to M.entries.
+        let by_number = |nodes: &[serde_json::Value]| -> mlua::Table {
+            let t = lua.create_table().unwrap();
+            for p in nodes {
+                t.set(p["number"].as_u64().unwrap(), val(p.clone())).unwrap();
+            }
+            t
+        };
 
         let pr = |n: u64, base: &str, head: &str, state: &str| serde_json::json!({ "number": n, "title": format!("t{n}"), "url": format!("https://github.com/o/r/pull/{n}"), "state": state, "baseRefName": base, "headRefName": head, "baseRefOid": format!("b{n}"), "headRefOid": format!("h{n}"), "additions": 1, "deletions": 0 });
         // Two stacks (main ← a ← b, and main ← c), listed out of order; a cycle; a reviewed PR.
@@ -1171,8 +1186,13 @@ mod tests {
         assert_eq!(state_of(queued.clone()), "merging");
         // Each row carries its unresolved threads per file, for the file list's bubbles.
         queued["reviewThreads"] = serde_json::json!({ "nodes": [{ "path": "a.py", "isResolved": false, "isOutdated": false }] });
-        let one = to_json(m.get::<mlua::Function>("entries").unwrap().call(("t1", val(serde_json::json!([queued.clone()])), val(serde_json::json!([])), "b", "main")).unwrap());
+        let entries_with = |details: Option<mlua::Table>| to_json(m.get::<mlua::Function>("entries").unwrap().call(("t1", val(serde_json::json!([queued.clone()])), val(serde_json::json!([])), "b", "main", details)).unwrap());
+        let one = entries_with(Some(by_number(&[queued.clone()])));
         assert_eq!(one[0]["comments"], serde_json::json!([{ "path": "a.py", "count": 1 }]));
+        assert!(one[0]["description"].is_string(), "its description, from its details");
+        let bare = entries_with(None);
+        assert!(bare[0]["comments"].as_array().is_none_or(|a| a.is_empty()) && bare[0]["description"].is_null(), "no details: no comments, no description");
+        assert_eq!(bare[0]["state"], "merging", "the row's own state and icon stay");
         queued["isDraft"] = true.into();
         assert_eq!(state_of(queued), "draft");
         assert_eq!(e[2]["url"], "https://github.com/o/r/pull/3", "each row's page, for ⌘⇧O");
@@ -1211,16 +1231,17 @@ mod tests {
         let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
         let val = |j: serde_json::Value| lua.to_value(&j).unwrap();
 
-        let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", val(serde_json::json!([12])))).unwrap();
+        let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", val(serde_json::json!([12])), 12)).unwrap();
         assert!(q.contains("labels(first: 30) { nodes { name color description } }"), "{q}");
 
         // Menu rows carry the labels, whatever the PR's state.
         let pr = |n: u64, state: &str, labels: serde_json::Value| serde_json::json!({ "number": n, "title": "t", "url": format!("https://github.com/o/r/pull/{n}"), "state": state, "baseRefName": "main", "headRefName": format!("h{n}"), "labels": { "nodes": labels } });
-        let listed = val(serde_json::json!([
-            pr(1, "MERGED", serde_json::json!([{ "name": "wip", "color": "ededed" }, { "name": "Bug", "color": "d73a4a", "description": "Something's wrong" }])),
-            pr(2, "OPEN", serde_json::json!([])),
-        ]));
-        let e = to_json(m.get::<mlua::Function>("entries").unwrap().call(("t1", listed, val(serde_json::json!([])), "x", "main")).unwrap());
+        let nodes = [pr(1, "MERGED", serde_json::json!([{ "name": "wip", "color": "ededed" }, { "name": "Bug", "color": "d73a4a", "description": "Something's wrong" }])), pr(2, "OPEN", serde_json::json!([]))];
+        let details = lua.create_table().unwrap();
+        for p in &nodes {
+            details.set(p["number"].as_u64().unwrap(), val(p.clone())).unwrap();
+        }
+        let e = to_json(m.get::<mlua::Function>("entries").unwrap().call(("t1", val(serde_json::json!(nodes)), val(serde_json::json!([])), "x", "main", details)).unwrap());
         assert_eq!(
             e[0]["labels"],
             serde_json::json!([{ "name": "Bug", "color": "#d73a4a", "description": "Something's wrong" }, { "name": "wip", "color": "#ededed", "description": "" }]),
@@ -1374,6 +1395,75 @@ end)
         assert!(!paused(now - 9), "a call that worked ends it");
         note(limited(), now);
         assert!(paused(now + 119) && !paused(now + 120), "and the next refusal starts over at 2 minutes");
+
+        // A reply saying fewer than 1,000 points are left pauses for 2 minutes too.
+        let budget = |remaining: Option<i64>, at: i64| m.get::<mlua::Function>("note_budget").unwrap().call::<()>((remaining, at)).unwrap();
+        let t = now + 10_000;
+        let toasts = notes();
+        budget(Some(1500), t);
+        assert!(!paused(t), "plenty left");
+        budget(None, t);
+        assert!(!paused(t), "a reply without a rateLimit");
+        budget(Some(500), t);
+        assert!(paused(t + 119) && !paused(t + 120), "low: 2 minutes");
+        assert_eq!(notes(), toasts, "no toast for a low budget");
+    }
+
+    /// github: the menu's query asks the details (reviewers, …) only of the
+    /// PR on screen; another row keeps the details it was last seen with;
+    /// a reply saying the budget is low pauses the next refresh.
+    #[test]
+    fn github_plugin_shown_details() {
+        use mlua::LuaSerdeExt;
+        let lua = mlua::Lua::new();
+        let decode = lua.create_function(|lua, s: String| lua.to_value(&serde_json::from_str::<serde_json::Value>(&s).map_err(mlua::Error::external)?)).unwrap();
+        lua.globals().set("decode", decode).unwrap();
+        lua.load(
+            r#"on, runs, answers, menus, last_sh = {}, 0, {}, {}, ""
+            kitchen = { on = function(name, fn) on[name] = fn end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end,
+                        config = {}, json = { decode = decode }, notify = function() end,
+                        workspaces = function() return { { id = "w1", host = "local", repo_path = "/x/repo", github_slug = "o/r", default_branch = "main" } } end,
+                        run = function(spec, cb) runs = runs + 1; last_sh = spec.sh; cb(table.remove(answers, 1)) end,
+                        views = function(v) table.insert(menus, v.entries) end }"#,
+        )
+        .exec()
+        .unwrap();
+        preload_util(&lua);
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
+        let _: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+        let row = |n: u64| serde_json::json!({ "number": n, "title": format!("t{n}"), "url": "u", "state": "OPEN", "baseRefName": "main", "headRefName": format!("h{n}") });
+        let details = |n: u64, reviewer: Option<&str>| {
+            let mut d = row(n);
+            d["reviewRequests"] = serde_json::json!({ "nodes": reviewer.map(|r| vec![serde_json::json!({ "requestedReviewer": { "login": r } })]).unwrap_or_default() });
+            d
+        };
+        let answer = |data: serde_json::Value| {
+            let answers: mlua::Table = lua.globals().get("answers").unwrap();
+            answers.push(lua.to_value(&serde_json::json!({ "code": 0, "stdout": serde_json::json!({ "data": data }).to_string(), "stderr": "" })).unwrap()).unwrap();
+        };
+        let ask = |shown: u64| {
+            let ev = serde_json::json!({ "tab": "t1", "workspace": "w1", "host": "local", "prs": ["7", "8"], "branch": "x", "viewer": { "worktree": format!("/x/repo-kitchen-pr-{shown}") } });
+            lua.globals().get::<mlua::Table>("on").unwrap().get::<mlua::Function>("views").unwrap().call::<()>(lua.to_value(&ev).unwrap()).unwrap();
+        };
+        let sh = || lua.globals().get::<String>("last_sh").unwrap();
+        let runs = || lua.globals().get::<i64>("runs").unwrap();
+        // The reviewers each row of the last menu shows.
+        let reviewers = || -> Vec<Vec<String>> {
+            let menus: serde_json::Value = lua.from_value(lua.globals().get("menus").unwrap()).unwrap();
+            let last = menus.as_array().unwrap().last().unwrap().clone();
+            last.as_array().unwrap().iter().map(|e| e["reviewers"].as_array().map(|r| r.iter().map(|r| r["name"].as_str().unwrap().to_string()).collect()).unwrap_or_default()).collect()
+        };
+        answer(serde_json::json!({ "repository": { "p7": row(7), "p8": row(8), "d7": details(7, Some("al")) } }));
+        ask(7);
+        assert!(sh().contains("d7: pullRequest(number: 7)") && !sh().contains("d8:"), "details for #7 only");
+        assert_eq!(reviewers(), vec![vec!["@al".to_string()], vec![]]);
+        answer(serde_json::json!({ "repository": { "p7": row(7), "p8": row(8), "d8": details(8, None) }, "rateLimit": { "remaining": 500 } }));
+        ask(8);
+        assert!(sh().contains("d8: pullRequest(number: 8)") && !sh().contains("d7:"));
+        assert_eq!(reviewers(), vec![vec!["@al".to_string()], vec![]], "#7 keeps its last-seen reviewers");
+        ask(8);
+        assert_eq!(runs(), 2, "500 points left: the next refresh waits");
+        assert_eq!(reviewers(), vec![vec!["@al".to_string()], vec![]], "and keeps the menu");
     }
 
     /// github: while GitHub refuses for a rate limit, the PR menu keeps its
@@ -1436,7 +1526,7 @@ end)
         preload_util(&lua);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
         let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
-        let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", lua.to_value(&serde_json::json!([12])).unwrap())).unwrap();
+        let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", lua.to_value(&serde_json::json!([12])).unwrap(), 12)).unwrap();
         assert!(
             q.contains(r#"commits(last: 1) { nodes { commit { status { owners: context(name: "[Blocking] Ownership Requirements") { state } } statusCheckRollup {"#),
             "the owners status: {q}"

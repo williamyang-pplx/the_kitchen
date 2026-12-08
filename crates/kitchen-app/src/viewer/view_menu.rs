@@ -132,16 +132,23 @@ impl Viewer {
 
     /// The file list's reviewers and checks come from the tab's menu,
     /// so a viewer on screen asks for it without ⌘⇧S: first, again when it
-    /// shows a view the menu lacks (a PR just opened with ⌘⇧P), and every
-    /// [`Self::menu_refresh`] (regaining focus repaints, so a stale menu is
-    /// asked for then).
+    /// shows a view the menu lacks (a PR just opened with ⌘⇧P), when it is
+    /// back on screen after a pass without it (another PR or the terminal
+    /// was shown: the plugin reads a PR's details only while it is shown),
+    /// and every [`Self::menu_refresh`] (regaining focus repaints, so a stale
+    /// menu is asked for then).
     pub(super) fn keep_menu_fresh(&mut self, ctx: &egui::Context) {
         let every = self.menu_refresh(ctx.input(|i| i.focused));
+        // Every pass draws what is on screen: a gap means this viewer wasn't.
+        let pass = ctx.cumulative_pass_nr();
+        let back = self.drawn_pass.is_some_and(|p| p + 1 < pass);
+        self.drawn_pass = Some(pass);
         let shown = self.shown();
-        let due = match &self.menu_asked {
-            None => true,
-            Some((at, was)) => at.elapsed() >= every || (*was != shown && !self.engine.views_of(&self.tab_id).is_some_and(|m| m.iter().any(|(_, s)| *s == shown))),
-        };
+        let due = back
+            || match &self.menu_asked {
+                None => true,
+                Some((at, was)) => at.elapsed() >= every || (*was != shown && !self.engine.views_of(&self.tab_id).is_some_and(|m| m.iter().any(|(_, s)| *s == shown))),
+            };
         if due {
             self.engine.ask_views(&self.tab_id, self.context());
             self.menu_asked = Some((Instant::now(), shown));
@@ -299,6 +306,25 @@ mod tests {
         assert_eq!(at("origin/a").menu_refresh(false), MENU_REFRESH, "behind other windows");
         assert_eq!(at("origin/b").menu_refresh(true), MENU_REFRESH, "a row that isn't a PR");
         assert_eq!(at("origin/main").menu_refresh(true), MENU_REFRESH, "not a row of the menu");
+    }
+
+    /// A viewer drawn on every pass asks only on its timer; one back on
+    /// screen after passes without it (another PR was shown) asks at once,
+    /// since the plugin reads a PR's details only while it is shown.
+    #[test]
+    fn a_viewer_back_on_screen_asks_for_its_menu() {
+        let h = Harness::new(TestRepo::new("echo 1 > a"));
+        let mut a = h.viewer();
+        let mut b = Viewer::at(&h.engine, Host::Local, "t", h.repo.path(), "origin/x".into());
+        let asked = |v: &Viewer| v.menu_asked.as_ref().map(|(at, _)| *at).expect("asked");
+        h.frame(&mut a);
+        let first = asked(&a);
+        h.frame(&mut a);
+        assert_eq!(asked(&a), first, "drawn on every pass: no new ask");
+        h.frame(&mut b);
+        h.frame(&mut b);
+        h.frame(&mut a);
+        assert!(asked(&a) > first, "back on screen: it asks again");
     }
 
     /// The plugin's menu arrives a second or two after ⌘⇧S: a cursor the

@@ -323,6 +323,9 @@ pub struct Viewer {
     /// When the PR menu was last asked for, by ⌘⇧S or to keep the file
     /// list's reviewers and checks fresh, and what the viewer showed then.
     menu_asked: Option<(std::time::Instant, Shown)>,
+    /// The egui pass this viewer was last drawn in: every pass draws what is
+    /// on screen, so a gap means it was off screen (keep_menu_fresh).
+    drawn_pass: Option<u64>,
     /// Since when the code area has been waiting for files.
     loading_since: Option<std::time::Instant>,
     /// HEAD as of the last listing.
@@ -455,6 +458,7 @@ impl Viewer {
             answerer: kitchen_core::ask::ask,
             asked: None,
             menu_asked: None,
+            drawn_pass: None,
             loading_since: None,
             head: None,
             hidden: false,

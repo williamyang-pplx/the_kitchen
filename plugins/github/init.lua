@@ -20,9 +20,12 @@
 -- comments. Comments draw as GitHub's cards (pictures, roles, Atlantis
 -- status, reactions as their emoji; a comment's smiley or a pill reacts). ⌘⇧; picks a label to add to or remove from the shown PR, and
 -- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S
--- menu, the row under the cursor). When GitHub refuses a call for a rate
+-- menu, the row under the cursor). The menu's query asks every row only
+-- what a row shows, and the file list's details only for the PR on screen:
+-- 1 GraphQL point even for 40 PRs. When GitHub refuses a call for a rate
 -- limit, the reads it does on its own (the menu, the Comments poll) pause
--- for 2 minutes, doubling up to 30 while the refusals go on.
+-- for 2 minutes, doubling up to 30 while the refusals go on; a reply saying
+-- fewer than 1,000 points are left pauses them for 2 minutes too.
 
 local M = {}
 
@@ -64,9 +67,13 @@ end
 -- kitchen does on its own (the PR menu, the Comments page's poll) pause: for
 -- BACKOFF seconds after the first refusal, twice as long after each refusal
 -- that follows a pause, up to BACKOFF_MAX. Any call that works ends the
--- pause. What you do yourself (open, post, label, react) still asks GitHub.
+-- pause. A reply that says fewer than LOW_BUDGET points are left pauses
+-- them too, for SLOW seconds, before GitHub ever refuses. What you do
+-- yourself (open, post, label, react) still asks GitHub.
 local BACKOFF = 120
 local BACKOFF_MAX = 1800
+local LOW_BUDGET = 1000
+local SLOW = 120
 local limit = { till = 0, wait = 0 } -- paused until os.time() `till`; the pause's length
 
 -- Whether gh's result `res` is GitHub refusing a call for a rate limit
@@ -94,6 +101,16 @@ function M.note_limit(res, now)
     kitchen.notify("GitHub rate limit: the kitchen stops reading PRs until " .. os.date("%H:%M", limit.till), "warn")
   elseif res.code == 0 then
     limit.till, limit.wait = 0, 0
+  end
+end
+
+-- What a reply's `rateLimit` said is left (`remaining`, or nil) at `now`:
+-- under LOW_BUDGET, background reads pause for SLOW seconds (the rate-limit
+-- pause, without its toast or doubling). Called after M.note_limit, which
+-- ends a pause on any answer that worked.
+function M.note_budget(remaining, now)
+  if type(remaining) == "number" and remaining < LOW_BUDGET then
+    limit.till = math.max(limit.till, now + SLOW)
   end
 end
 
@@ -235,8 +252,19 @@ function M.list(lines, slug)
   return out
 end
 
-local FIELDS = "number title body url state isDraft headRefName headRefOid baseRefName baseRefOid additions deletions reviewDecision"
-  .. " author { login }"
+-- What a menu row shows: title, state, branches, +/−, the approval check
+-- (the owners status or the review decision) and whether it is merging
+-- (its queue entry, or a running Trunk check).
+local ROW_FIELDS = "number title url state isDraft headRefName headRefOid baseRefName baseRefOid additions deletions reviewDecision"
+  .. " mergeQueueEntry { state position estimatedTimeToMerge enqueuer { login } }"
+local ROW_ROLLUP = "statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name status } } } }"
+
+-- What the file list shows for the PR on screen: its description (M.description
+-- reads its url, title, author, branches and +/−), review threads, labels,
+-- reviewers (a team's members), and every check with whether it is required
+-- (M.gates, which needs its state for M.merging). The team members are what
+-- made asking this of every row cost 10 points for 40 PRs; for one it costs 1.
+local DETAIL_FIELDS = "number title url body state isDraft baseRefName headRefName additions deletions author { login }"
   .. " mergeQueueEntry { state position estimatedTimeToMerge enqueuer { login } }"
   .. " reviewThreads(first: 100) { nodes { isResolved isOutdated path } }"
   .. " labels(first: 30) { nodes { name color description } }"
@@ -262,16 +290,20 @@ local ROLLUP = "statusCheckRollup { contexts(first: 100) { nodes {"
   .. " ... on CheckRun { name status conclusion isRequired(pullRequestNumber: %d) }"
   .. " ... on StatusContext { context state description isRequired(pullRequestNumber: %d) } } } }"
 
--- One GraphQL query for PRs `ns` of `slug`, each aliased p<N>.
-function M.query(slug, ns)
+-- One GraphQL query for PRs `ns` of `slug`: each a light row aliased p<N>,
+-- and, for `shown` (the PR on screen, or nil), its details aliased d<N>;
+-- then what is left of the GraphQL budget. 1 point even for 40 PRs.
+function M.query(slug, ns, shown)
   local owner, name = slug:match("^([^/]+)/(.+)$")
   local status = OWNERS and "status { owners: context(name: " .. gql_string(OWNERS) .. ") { state } } " or ""
   local parts = {}
   for _, n in ipairs(ns) do
-    local commit = status .. ROLLUP:format(n, n)
-    table.insert(parts, ("p%d: pullRequest(number: %d) { %s commits(last: 1) { nodes { commit { %s } } } }"):format(n, n, FIELDS, commit))
+    table.insert(parts, ("p%d: pullRequest(number: %d) { %s commits(last: 1) { nodes { commit { %s%s } } } }"):format(n, n, ROW_FIELDS, status, ROW_ROLLUP))
   end
-  return ('query { repository(owner: "%s", name: "%s") { %s } }'):format(owner, name, table.concat(parts, " "))
+  if shown then
+    table.insert(parts, ("d%d: pullRequest(number: %d) { %s commits(last: 1) { nodes { commit { %s } } } }"):format(shown, shown, DETAIL_FIELDS, ROLLUP:format(shown, shown)))
+  end
+  return ('query { repository(owner: "%s", name: "%s") { %s } rateLimit { remaining } }'):format(owner, name, table.concat(parts, " "))
 end
 
 -- The check run a Trunk merge queue keeps running while the PR is in it,
@@ -485,7 +517,7 @@ function M.is_live(p, branch)
   return p.state == "OPEN" and p.headRefName == branch
 end
 
-local function row(tab, p, section, place, branch, dflt)
+local function row(tab, p, d, section, place, branch, dflt)
   local live = M.is_live(p, branch)
   local detail = { p.baseRefName .. " ← " .. p.headRefName, ("+%d −%d"):format(p.additions or 0, p.deletions or 0) }
   if place then
@@ -497,6 +529,8 @@ local function row(tab, p, section, place, branch, dflt)
   local state = p.state == "OPEN" and (p.isDraft and "draft" or M.merging(p) and "merging" or "open") or (p.state or ""):lower()
   local view = live and { base = "origin/" .. p.baseRefName } or M.view(tab, p.number, p, dflt)
   view.tab = nil
+  -- The file list's details (the PR's, as last fetched; none: empty).
+  local x = d or {}
   return {
     section = section,
     label = "#" .. p.number .. " " .. (p.title or ""),
@@ -504,11 +538,11 @@ local function row(tab, p, section, place, branch, dflt)
     state = state ~= "" and state or nil,
     url = p.url,
     approved = M.approved(p),
-    reviewers = p.state == "OPEN" and M.reviewers(p) or {},
-    gates = p.state == "OPEN" and M.gates(p) or {},
-    labels = M.labels(p),
-    comments = M.unresolved(p),
-    description = M.description(p),
+    reviewers = p.state == "OPEN" and M.reviewers(x) or {},
+    gates = p.state == "OPEN" and M.gates(x) or {},
+    labels = M.labels(x),
+    comments = M.unresolved(x),
+    description = d and M.description(d) or nil,
     view = view,
   }
 end
@@ -517,8 +551,11 @@ end
 -- then `reviewing`. A stack is the PRs linked base → head, bottom first,
 -- children in list order, under "<bottom base> ← <bottom head>"; stacks come
 -- in the order of their first PR in the list. A cycle is cut where the walk
--- meets a PR it placed.
-function M.entries(tab, listed, reviewing, branch, dflt)
+-- meets a PR it placed. `details`: each PR's details by number (the
+-- on-screen PR's fresh, the others as last seen; nil: none); a PR without
+-- any has no reviewers, checks, labels, comments or description.
+function M.entries(tab, listed, reviewing, branch, dflt, details)
+  details = details or {}
   local heads, children, order = {}, {}, {}
   for i, p in ipairs(listed) do
     heads[p.headRefName] = true
@@ -566,11 +603,11 @@ function M.entries(tab, listed, reviewing, branch, dflt)
   for _, stack in ipairs(stacks) do
     local section = stack[1].baseRefName .. " ← " .. stack[1].headRefName
     for i, p in ipairs(stack) do
-      table.insert(out, row(tab, p, section, i .. "/" .. #stack, branch, dflt))
+      table.insert(out, row(tab, p, details[p.number], section, i .. "/" .. #stack, branch, dflt))
     end
   end
   for _, p in ipairs(reviewing) do
-    table.insert(out, row(tab, p, "Reviewing", nil, nil, dflt))
+    table.insert(out, row(tab, p, details[p.number], "Reviewing", nil, nil, dflt))
   end
   return out
 end
@@ -607,11 +644,26 @@ local asked = {} -- tab → { ev, seq }
 -- Per tab: the last menu GitHub gave, sent again while it refuses us.
 local last_menu = {} -- tab → entries
 
+-- The details of each PR seen, by "<slug>#<n>": what its row shows until it
+-- is on screen again (only the PR on screen has its details read).
+local details_seen = {}
+
+-- The PR number on screen in `ev` (a views event) for `slug`: a
+-- <repo>-kitchen-pr-<N> checkout, or the tab's own worktree's live PR once
+-- remember_live knows it; nil otherwise. (refresh_menu replays the last
+-- event, whose viewer may since have moved on.)
+function M.shown(ev, slug)
+  local pr = type(ev.viewer) == "table" and ev.viewer.worktree and ev.host and M.pr_of({ host = ev.host, worktree = ev.viewer.worktree })
+  return pr and pr.slug:lower() == slug:lower() and pr.n or nil
+end
+
 -- ⌘⇧S: the tab's PR list, plus its ⌘⇧P PRs, into kitchen.views. Every path
 -- ends in kitchen.views, so the menu stops saying "loading PRs…", unless a
 -- newer query for the tab has started. While GitHub's rate limit pauses
--- reads (or refuses this one), the tab keeps its last menu.
-local function menu(ev)
+-- reads (or refuses this one), the tab keeps its last menu. Every row is
+-- read light; the PR on screen also gets its details (M.query). `force`: a
+-- refresh you caused (a label, a comment), asked even while reads pause.
+local function menu(ev, force)
   local seq = (asked[ev.tab] and asked[ev.tab].seq or 0) + 1
   asked[ev.tab] = { ev = ev, seq = seq }
   local function done(entries)
@@ -647,7 +699,8 @@ local function menu(ev)
   if #all == 0 then
     return done({})
   end
-  gh({ "api", "graphql", "-f", "query=" .. M.query(slug, all) }, function(res)
+  local shown = M.shown(ev, slug)
+  gh({ "api", "graphql", "-f", "query=" .. M.query(slug, all, shown) }, function(res)
     if res.paused or M.rate_limited(res) then
       return done(last_menu[ev.tab] or {})
     end
@@ -668,10 +721,23 @@ local function menu(ev)
       end
       return out
     end
+    M.note_budget(type(body.data.rateLimit) == "table" and body.data.rateLimit.remaining or nil, os.time())
+    if shown and type(repo["d" .. shown]) == "table" then
+      details_seen[slug .. "#" .. shown] = repo["d" .. shown]
+    end
+    local details = {}
+    for _, n in ipairs(all) do
+      details[n] = details_seen[slug .. "#" .. n]
+    end
     local listed = nodes(ns)
     M.remember_live(ev, slug, listed)
-    done(M.entries(ev.tab, listed, nodes(rv), ev.branch, ws.default_branch or "main"))
-  end, { background = true })
+    done(M.entries(ev.tab, listed, nodes(rv), ev.branch, ws.default_branch or "main", details))
+    -- The tab's own worktree is on screen and this answer just named its
+    -- live PR: ask again now for its details, not at the next refresh.
+    if not shown and M.shown(ev, slug) and asked[ev.tab].seq == seq then
+      menu(ev, true)
+    end
+  end, { background = not force })
 end
 kitchen.on("views", menu)
 
@@ -679,7 +745,7 @@ kitchen.on("views", menu)
 -- it shows), when it was asked for before.
 local function refresh_menu(tab)
   if tab and asked[tab] then
-    menu(asked[tab].ev)
+    menu(asked[tab].ev, true)
   end
 end
 
@@ -734,7 +800,7 @@ local POST = "id databaseId author { " .. ACTOR .. " } authorAssociation body"
 -- The GraphQL query for PR `n` of `slug`: who you are, its author, its
 -- thread (the last 100 comments and reviews) and its review threads (the
 -- first 100, each with its first 100 comments), with authors, roles and
--- reactions.
+-- reactions; then what is left of the GraphQL budget.
 function M.thread_query(slug, n)
   local owner, name = slug:match("^([^/]+)/(.+)$")
   return "query { viewer { login avatarUrl(size: 80) } repository(owner: " .. gql_string(owner) .. ", name: " .. gql_string(name) .. ") {"
@@ -742,7 +808,8 @@ function M.thread_query(slug, n)
     .. " comments(last: 100) { nodes { " .. POST .. " createdAt } }"
     .. " reviews(last: 100) { nodes { " .. POST .. " state submittedAt } }"
     .. " reviewThreads(first: 100) { nodes { isResolved isOutdated path line originalLine startLine originalStartLine diffSide subjectType"
-    .. " comments(first: 100) { nodes { " .. POST .. " createdAt } } } } } } }"
+    .. " comments(first: 100) { nodes { " .. POST .. " createdAt } } } } } }"
+    .. " rateLimit { remaining } }"
 end
 
 -- GraphQL actor `a` as a card's author: name, picture, bot.
@@ -1202,6 +1269,7 @@ function M.fetch(pr)
       pr.failed = true
     else
       pr.failed, pr.at = false, os.time()
+      M.note_budget(type(val(data.rateLimit)) == "table" and data.rateLimit.remaining or nil, pr.at)
       pr.viewer = val(data.viewer)
       pr.author = val(p.author) and p.author.login
       pr.review_threads = nodes(p.reviewThreads)
