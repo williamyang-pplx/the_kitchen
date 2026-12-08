@@ -2,7 +2,7 @@
 //! drawn around a comment's rendered Markdown. A card has a header (the
 //! author's picture, bold name, verb, relative time, labels, a smiley
 //! button that opens the reaction picker), the body, and the reactions as
-//! pills with the first reactors' pictures. The PR's Comments page draws
+//! pills, each its emoji. The PR's Comments page draws
 //! one card per entry beside a timeline rail (reviews as a badge on it);
 //! an inline review thread is one card with a row per comment. Clicks come
 //! back as `kitchen:` links (see [`link`]). Styles: `web/shot.rs` (`kc-`).
@@ -229,16 +229,11 @@ fn reactions(p: &Post, open: Open) -> String {
     out
 }
 
-/// One reaction pill: emoji, count, the first reactors' pictures, and the
-/// name of a lone bot. A link that toggles yours when the post takes reactions.
+/// One reaction pill: its emoji, in the accent color when yours. A link that
+/// toggles yours when the post takes reactions.
 fn pill(target: Option<&str>, r: &Reaction) -> String {
-    let who: String = r.who.iter().take(3).map(|a| avatar(a, 16)).collect();
-    let name = match r.who.as_slice() {
-        [a] if a.bot && r.count == 1 => format!("<span class=\"kc-muted\">{}</span>", escape(a.name.trim_end_matches("[bot]"))),
-        _ => String::new(),
-    };
     let class = if r.mine { "kc-pill kc-mine" } else { "kc-pill" };
-    let inner = format!("{} <b>{}</b><span class=\"kc-who\">{who}</span>{name}", escape(&r.emoji), r.count);
+    let inner = escape(&r.emoji);
     match target {
         Some(t) => format!("<a class=\"{class}\" href=\"kitchen:react/{}/{}/{}\">{inner}</a>", if r.mine { "remove" } else { "add" }, escape_id(&r.key), escape_id(t)),
         None => format!("<span class=\"{class}\">{inner}</span>"),
@@ -331,8 +326,8 @@ mod tests {
             verb: Some("commented".into()),
             labels: vec![Label { text: "Member".into(), tone: Tone::Default }],
             reactions: vec![
-                Reaction { emoji: "👍".into(), key: "THUMBS_UP".into(), count: 2, mine: true, who: vec![Author { name: "bo".into(), ..Default::default() }] },
-                Reaction { emoji: "👀".into(), key: "EYES".into(), count: 1, mine: false, who: vec![Author { name: "claude[bot]".into(), avatar: None, bot: true }] },
+                Reaction { emoji: "👍".into(), key: "THUMBS_UP".into(), mine: true },
+                Reaction { emoji: "👀".into(), key: "EYES".into(), mine: false },
             ],
             react: react.map(str::to_string),
         }
@@ -365,7 +360,7 @@ mod tests {
         assert!(c.before.contains("kc-ini") && c.before.ends_with("<div class=\"kc-body\">"), "initials without a picture");
         assert!(c.before.contains("href=\"kitchen:pick/IC_1%3D\""), "the smiley, its id escaped");
         assert!(c.after.contains("class=\"kc-pill kc-mine\" href=\"kitchen:react/remove/THUMBS_UP/IC_1%3D\""), "{}", c.after);
-        assert!(c.after.contains("href=\"kitchen:react/add/EYES/IC_1%3D\"") && c.after.contains("kc-muted\">claude</span>"), "a lone bot is named");
+        assert!(c.after.contains("<a class=\"kc-pill\" href=\"kitchen:react/add/EYES/IC_1%3D\">👀</a>"), "a pill is its emoji alone: {}", c.after);
         assert!(!c.after.contains("kc-picker"), "the picker is closed");
 
         let clipped = entry(&e, true, Open::default(), now);

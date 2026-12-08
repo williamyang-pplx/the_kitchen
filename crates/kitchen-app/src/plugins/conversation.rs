@@ -212,13 +212,13 @@ mod tests {
             "id": "c1", "body": "lgtm", "at": "2026-12-04T12:03:00Z", "verb": "commented", "react": "IC_1",
             "author": { "name": "al", "avatar": "https://x/al.png" },
             "labels": [{ "text": "Member" }, { "text": "plan ready", "tone": "success" }],
-            "reactions": [{ "emoji": "👍", "key": "THUMBS_UP", "count": 2, "mine": true, "who": {} }],
+            "reactions": [{ "emoji": "👍", "key": "THUMBS_UP", "mine": true }],
             "review": "changes_requested",
         }))
         .unwrap();
         assert_eq!(e.post.author.as_ref().unwrap().name, "al");
         assert_eq!(e.post.labels[1].tone, crate::plugins::decor::Tone::Success);
-        assert!(e.post.reactions[0].mine && e.post.reactions[0].who.is_empty(), "an empty Lua table is no one");
+        assert!(e.post.reactions[0].mine);
         assert_eq!((e.review, e.post.react.as_deref()), (Some(Review::ChangesRequested), Some("IC_1")));
         let old: Entry = serde_json::from_value(serde_json::json!({ "id": "c2", "title": "@al", "body": "hi" })).unwrap();
         assert!(old.post.author.is_none() && old.review.is_none());

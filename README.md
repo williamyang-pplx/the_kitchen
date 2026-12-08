@@ -51,7 +51,7 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   GitHub's cards in the kitchen's colors and in Menlo: profile pictures,
   author / role / bot / Atlantis-status labels, reviews as badges on a
   timeline, inline threads as one card each (Outdated / Resolved), and
-  reactions as pills with who reacted; a comment's smiley or a pill adds or
+  reactions as pills (their emoji); a comment's smiley or a pill adds or
   removes your reaction. ⌘⇧; adds or removes a
   label: the PR's own come first, checked, then `favorite_labels` (run-ci),
   then the repo's others A–Z. Its

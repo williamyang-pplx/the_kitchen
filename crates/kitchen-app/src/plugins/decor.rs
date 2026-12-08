@@ -142,13 +142,9 @@ pub struct Reaction {
     pub emoji: String,
     /// The plugin's name for it ("THUMBS_UP"), handed back in `react`.
     pub key: String,
-    pub count: u32,
     /// You are among those who reacted: the pill is drawn in the accent color.
     #[serde(default)]
     pub mine: bool,
-    /// The first few who reacted, drawn as tiny pictures.
-    #[serde(default, deserialize_with = "list_or_empty_table")]
-    pub who: Vec<Author>,
 }
 
 /// What turns a comment into a GitHub-style card: its author, time and

@@ -89,9 +89,6 @@ html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
 .kc-pill b { color: #c0caf5; }
 .kc-pill.kc-mine { border-color: #3d59a1; background: rgba(122,162,247,0.14); }
 .kc-pill.kc-mine b { color: #7aa2f7; }
-.kc-who { display: inline-flex; }
-.kc-who .kc-av { margin-left: -4px; border: 1.5px solid #1f2335; }
-.kc-who .kc-av:first-child { margin-left: 0; }
 .kc-picker { padding-top: 2px; }
 .markdown-body a.kc-pick { display: inline-flex; align-items: center; justify-content: center; width: 2em; height: 2em; border: 1px solid #3b4261; border-radius: 6px; background: #16161e; text-decoration: none; }
 .markdown-body a.kc-pick.kc-mine { border-color: #3d59a1; background: rgba(122,162,247,0.14); }

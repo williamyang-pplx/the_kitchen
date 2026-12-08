@@ -465,8 +465,7 @@ kitchen.on("conversation", function(ev) end)   -- ev = { host, worktree, tab, op
 { author = { name = "al", avatar = "https://avatars.githubusercontent.com/u/1?s=80", bot = false },
   at = "2026-12-04T12:03:00Z", verb = "commented",
   labels = { { text = "Member" }, { text = "plan ready", tone = "success" } },   -- tone: accent, success, attention, danger
-  reactions = { { emoji = "👍", key = "THUMBS_UP", count = 3, mine = true,
-                  who = { { name = "bo", avatar = "https://…" } } } },
+  reactions = { { emoji = "👍", key = "THUMBS_UP", mine = true } },        -- only those someone gave
   react = "IC_kwDO…" }                                      -- handed back in `react`
 -- A conversation entry only:  review = "approved" | "changes_requested" | "commented" | "dismissed"
 
@@ -480,8 +479,8 @@ end)
   kitchen's colors: the author's picture (round; a rounded square for a
   `bot`), bold name, `verb` and `at` as GitHub says it ("4 minutes ago",
   "yesterday", "Dec 4"), the `labels` as pills (a `bot` gets a "bot" one),
-  then the body, then the `reactions` as pills with the first three in
-  `who` as tiny pictures (a lone bot by name; yours in the accent color).
+  then the body, then the `reactions` as pills, each its emoji (yours in the accent
+  color).
   On the Comments page each card sits beside a timeline rail; an entry
   with a `review` is a badge on the rail with its `verb`.
 * Pictures are downloaded once into `~/.kitchen/cache/avatars/` and drawn

@@ -1667,9 +1667,12 @@ end)
         assert_eq!(entries[2]["author"]["bot"], true);
         assert_eq!(entries[2]["labels"], serde_json::json!([{ "text": "plan ready", "tone": "success" }]), "Atlantis's status");
         assert_eq!(entries[2]["body"], "Ran Plan for dir: `infra/prod` workspace: `default`\n\nPlan: 1 to add, 2 to change, 0 to destroy.");
-        let pills: Vec<(&str, u64, bool)> = entries[2]["reactions"].as_array().unwrap().iter().map(|r| (r["key"].as_str().unwrap(), r["count"].as_u64().unwrap(), r["mine"].as_bool().unwrap())).collect();
-        assert_eq!(pills, [("THUMBS_UP", 3, true), ("EYES", 1, false)], "GitHub's order; none without reactors");
-        assert_eq!(entries[2]["reactions"][1]["who"], serde_json::json!([{ "name": "claude", "avatar": "https://a/claude", "bot": true }]));
+        assert_eq!(
+            entries[2]["reactions"],
+            serde_json::json!([{ "emoji": "👍", "key": "THUMBS_UP", "mine": true }, { "emoji": "👀", "key": "EYES", "mine": false }]),
+            "GitHub's order; none without reactors; no count, no reactors"
+        );
+        assert!(!m.get::<mlua::Function>("thread_query").unwrap().call::<String>(("o/r", 1)).unwrap().contains("avatarUrl(size: 32)"), "no reactors' pictures: 1 point, not 103");
 
         // Atlantis: a multi-project plan, then an apply of one of them.
         let multi = "Ran Plan for 3 projects:\n\n1. project: `infra-prod` dir: `infra/prod` workspace: `default`\n1. dir: `infra/staging` workspace: `staging`\n1. dir: `data` workspace: `default`\n\n---\n\n\

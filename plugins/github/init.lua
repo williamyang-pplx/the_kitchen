@@ -18,7 +18,7 @@
 -- the thread; \ap, \aa and \au fill the box with an Atlantis command, and
 -- the box suggests each project's plan / apply from Atlantis's latest
 -- comments. Comments draw as GitHub's cards (pictures, roles, Atlantis
--- status, reactions; a comment's smiley or a pill reacts). ⌘⇧; picks a label to add to or remove from the shown PR, and
+-- status, reactions as their emoji; a comment's smiley or a pill reacts). ⌘⇧; picks a label to add to or remove from the shown PR, and
 -- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌘⇧S
 -- menu, the row under the cursor). When GitHub refuses a call for a rate
 -- limit, the reads it does on its own (the menu, the Comments poll) pause
@@ -724,8 +724,12 @@ local ASSOCIATIONS = {
 }
 
 local ACTOR = "__typename login avatarUrl(size: 80)"
+-- Reactions: only whether anyone gave each one, and whether you did. Who
+-- reacted is left out: asking for the first reactors of every comment in
+-- 100 review threads × 100 comments made GitHub price the query at 103 of
+-- the 5,000 points an hour; without them it costs 1.
 local POST = "id databaseId author { " .. ACTOR .. " } authorAssociation body"
-  .. " reactionGroups { content viewerHasReacted reactors(first: 3) { totalCount nodes { __typename ... on Actor { login avatarUrl(size: 32) } } } }"
+  .. " reactionGroups { content viewerHasReacted reactors { totalCount } }"
 
 -- The GraphQL query for PR `n` of `slug`: who you are, its author, its
 -- thread (the last 100 comments and reviews) and its review threads (the
@@ -760,13 +764,8 @@ function M.reactions(groups)
   for _, r in ipairs(REACTIONS) do
     local g = by[r.key]
     local reactors = g and val(g.reactors)
-    local count = reactors and reactors.totalCount or 0
-    if count > 0 then
-      local who = {}
-      for _, a in ipairs(nodes(reactors)) do
-        table.insert(who, M.author(a))
-      end
-      table.insert(out, { emoji = r.emoji, key = r.key, count = count, mine = val(g.viewerHasReacted) == true, who = who })
+    if reactors and (reactors.totalCount or 0) > 0 then
+      table.insert(out, { emoji = r.emoji, key = r.key, mine = val(g.viewerHasReacted) == true })
     end
   end
   return out
