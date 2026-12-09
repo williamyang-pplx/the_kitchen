@@ -84,8 +84,9 @@ PUT  /v1/nodes/{node}/directory  Directory           → {}
 
 - `pull` first drops the acked ids, then returns messages for the node,
   waiting up to `wait_s` (at most 25) for one. Returned messages are leased
-  for 120 s; a message not acked by then is returned again. If the broker
-  cannot write a pull response, it releases those leases at once.
+  for 120 s; a message not acked by then is returned again. A broker does not
+  hand messages to a pull whose client has hung up, and if it cannot write a
+  pull response it releases those leases at once.
 - `messages` takes envelopes from the kitchen.
 - `directory` replaces what the kitchen publishes: its workspaces, their
   sessions and the teammate skill.

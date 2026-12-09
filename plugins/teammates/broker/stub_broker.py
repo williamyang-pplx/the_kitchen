@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -134,8 +135,9 @@ class Store:
             return "/".join(to.split("/")[:2])
         raise ValueError(f"bad address {to!r}")
 
-    def pull(self, node: str, wait_s: float, max_n: int, acked: list[str]) -> list[dict]:
-        """Drop `acked`, then return unleased messages for kitchen/<node>, waiting up to wait_s; leases them."""
+    def pull(self, node: str, wait_s: float, max_n: int, acked: list[str], alive=lambda: True) -> list[dict]:
+        """Drop `acked`, then return unleased messages for kitchen/<node>, waiting up to wait_s; leases them.
+        `alive()` false (the client hung up mid-wait, e.g. a killed bridge) returns [] without leasing."""
         deadline = time.time() + max(0.0, min(wait_s, NODE_MAX_WAIT_S))
         with self.lock:
             self.last_seen[node] = time.time()
@@ -146,6 +148,8 @@ class Store:
             while True:
                 now = time.time()
                 ready = [m for m in box if m.get("_lease", 0) < now][: max(1, max_n)]
+                if ready and not alive():
+                    return []
                 if ready:
                     for m in ready:
                         m["_lease"] = now + LEASE_S
@@ -482,13 +486,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not isinstance(body, dict):
                 return self._json(400, {"error": "object expected"})
-            msgs = self.store.pull(node, float(body.get("wait_s", 0)), int(body.get("max", 50)), list(body.get("ack") or []))
+            msgs = self.store.pull(node, float(body.get("wait_s", 0)), int(body.get("max", 50)),
+                                   list(body.get("ack") or []), alive=self._peer_open)
             try:
                 return self._json(200, {"messages": msgs})
             except OSError:
                 self.store.unlease(node, [m["id"] for m in msgs])
                 return
         return self._json(404, {"error": "not found"})
+
+    def _peer_open(self) -> bool:
+        """Whether the client is still connected (a closed socket reads as EOF)."""
+        try:
+            return self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) != b""
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
 
     def do_PUT(self) -> None:
         want = self._node_path("directory")

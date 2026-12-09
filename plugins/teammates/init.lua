@@ -44,8 +44,9 @@ local function read_file(path)
   return text
 end
 
-kitchen.run_sync({ sh = "mkdir -p " .. q(STATE_DIR) })
-local state = proto.decode_state(read_file(STATE_FILE), json.decode)
+-- Loaded when the bridge first starts (see start_up), so an unconfigured
+-- plugin, or one in a kitchen with no workspaces (the Rust tests), touches no files.
+local state = nil
 
 local function save()
   local tmp = STATE_FILE .. ".tmp"
@@ -88,9 +89,14 @@ local function fail(req, err)
 end
 
 -- Keep one bridge running while broker_url is set; restart it with backoff.
+local start_up -- forward: load the state and report work a restart cut short
+
 local function ensure_bridge()
-  if not enabled() then
+  if not enabled() or #kitchen.workspaces() == 0 then
     return false
+  end
+  if not state then
+    start_up()
   end
   if bridge.proc then
     return true
@@ -456,10 +462,10 @@ local function on_closed(sid)
 end
 
 kitchen.every("poll", POLL_S, function()
-  if not enabled() then
+  ensure_bridge()
+  if not state then
     return {}
   end
-  ensure_bridge()
   local changed = false
   for _, a in ipairs(proto.transitions(state, kitchen.workspaces(), os.time())) do
     changed = true
@@ -498,6 +504,10 @@ kitchen.every("poll", POLL_S, function()
 end, { desc = "teammates: deliver messages, report turns, publish the directory", first_delay = 3 })
 
 kitchen.command("share", function(ctx)
+  if not state then
+    kitchen.notify("teammates: off (broker_url is not set)", "warn")
+    return
+  end
   if not ctx.tab then
     kitchen.notify("teammates: run this in a tab", "warn")
     return
@@ -526,8 +536,8 @@ kitchen.command("send", function(ctx)
     kitchen.notify("teammates: run this from a kitchen tab", "warn")
     return
   end
-  if not enabled() then
-    return result("not connected: broker_url is not set", "warn")
+  if not state then
+    return result("off: broker_url is not set", "warn")
   end
   if not select(2, proto.workspace(cfg, workspaces, ws.id)) then
     return result("workspace " .. ws.name .. " is not shared with teammates", "warn")
@@ -581,7 +591,7 @@ end, { desc = "send this tab's teammates outbox", remote = true })
 -- Dashboard: the broker link and this workspace's teammate sessions.
 local shown = {} -- ws id → what was last drawn
 render_dashboard = function(ws_id)
-  if not enabled() then
+  if not state then
     return
   end
   local workspaces = kitchen.workspaces()
@@ -625,7 +635,9 @@ kitchen.on("dashboard", function(ev)
   end
 end)
 
-kitchen.on("startup", function()
+start_up = function()
+  kitchen.run_sync({ sh = "mkdir -p " .. q(STATE_DIR) })
+  state = proto.decode_state(read_file(STATE_FILE), json.decode)
   -- Work a restart cut short: report it, so the teammate can retry.
   for id, req in pairs(state.inflight) do
     fail(req, "interrupted by a kitchen restart; ask again")
@@ -643,10 +655,12 @@ kitchen.on("startup", function()
     e.sending = false
   end
   save()
-end)
+end
 
 kitchen.on("stop", function()
-  save()
+  if state then
+    save()
+  end
   if bridge.proc then
     bridge.proc:close() -- stdin EOF: the bridge exits; the host kills it after 0.5 s
   end

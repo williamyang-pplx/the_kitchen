@@ -108,6 +108,20 @@ class NodeApi(BrokerCase):
         self.store.unlease("mac", [m["id"] for m in msgs])
         self.assertEqual(len(self.pull()), 1)
 
+    def test_a_pull_whose_client_hung_up_takes_nothing(self) -> None:
+        import socket as sock
+        self.publish()
+        body = json.dumps({"wait_s": 10}).encode()
+        c = sock.create_connection(("127.0.0.1", self.server.server_address[1]))
+        c.sendall(b"POST /v1/nodes/mac/pull HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer node-t\r\n"
+                  b"Content-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        time.sleep(0.3)
+        c.close()  # a killed bridge, mid long-poll
+        time.sleep(0.2)
+        self.tool("kitchen_session_start", workspace="ws_1", prompt="hi")
+        time.sleep(0.3)
+        self.assertEqual(len(self.pull()), 1, "not leased to the dead pull")
+
     def test_long_poll_wakes_on_post(self) -> None:
         self.publish()
         threading.Timer(0.3, lambda: self.tool("kitchen_session_start", workspace="ws_1", prompt="hi")).start()
