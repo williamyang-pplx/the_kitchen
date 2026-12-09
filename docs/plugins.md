@@ -59,10 +59,16 @@ token stays. Each CLI is a source in `lua/sources/`: `shipyard`
 login ends), `buildkite` (`bin/bk`'s login in the mac's keychain, into
 bk's `/dev/shm` store on the box, which a box restart wipes) and `serval` (the
 active profile of `serval login`, in `~/Library/Application Support/serval`,
-into `~/.config/serval/profiles/<profile>.json` on the box). `install.sh`
-links `ruff`, `python`, `todo`, `github`, `markdown`, `prune-worktrees`,
-`bazel-cache`, `dashboard`, `download`, `mcp-token-sync` and `cli-token-sync`
-into `~/.kitchen/plugins/`.
+into `~/.config/serval/profiles/<profile>.json` on the box). `teammates`
+lets Perplexity Teammates and Computer start, message, read and question
+kitchen sessions through a broker: a python bridge (`bin/bridge.py`)
+long-polls it, and each session's state changes and turn-end replies go
+back. It is off until `broker_url` is set; teammates see only the
+`workspaces` it lists, and `teammates.share` lets them send to one of your
+tabs. The protocol, the skill teammates read and a stub broker are in
+`plugins/teammates/`. `install.sh` links `ruff`, `python`, `todo`, `github`,
+`markdown`, `prune-worktrees`, `bazel-cache`, `dashboard`, `download`,
+`mcp-token-sync`, `cli-token-sync` and `teammates` into `~/.kitchen/plugins/`.
 
 ## Configuration
 

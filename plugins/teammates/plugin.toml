@@ -1,0 +1,16 @@
+name = "teammates"
+version = "0.1.0"
+description = "Lets Perplexity Teammates and Computer start, message and read kitchen sessions through a broker (PROTOCOL.md)"
+api = 20
+
+[config]
+# The broker's https URL, without a trailing /. Empty: the plugin does nothing.
+broker_url = ""
+# This kitchen's name at the broker (its address there is kitchen/<node>).
+node = "mac"
+# A shell command that prints this kitchen's broker token. The bridge runs it and never logs the output.
+token_command = "security find-generic-password -s kitchen-teammates -a node -w"
+# Workspaces teammates may see and start sessions in, by name or id. [] = none.
+workspaces = []
+# Where kitchenctl, claude and python3 live when the kitchen was started from Finder (minimal PATH).
+path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:$HOME/.local/bin"

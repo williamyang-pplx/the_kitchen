@@ -3526,6 +3526,216 @@ end)
         rx.recv_timeout(Duration::from_secs(120)).expect("provider answered")
     }
 
+    /// plugins/teammates/lua/proto.lua as global `M`, with a stub `kitchen`
+    /// whose json is serde_json, and an `eq(got, want, what)` helper that
+    /// compares as JSON.
+    fn teammates_proto() -> mlua::Lua {
+        use mlua::LuaSerdeExt;
+        let lua = mlua::Lua::new();
+        let decode = lua
+            .create_function(|lua, s: String| lua.to_value(&serde_json::from_str::<serde_json::Value>(&s).map_err(mlua::Error::external)?))
+            .unwrap();
+        let encode = lua.create_function(|lua, v: mlua::Value| serde_json::to_string(&lua.from_value::<serde_json::Value>(v)?).map_err(mlua::Error::external)).unwrap();
+        let json = lua.create_table().unwrap();
+        json.set("decode", decode).unwrap();
+        json.set("encode", encode).unwrap();
+        let k = lua.create_table().unwrap();
+        k.set("json", json).unwrap();
+        lua.globals().set("kitchen", k).unwrap();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/teammates/lua/proto.lua");
+        let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+        lua.globals().set("M", m).unwrap();
+        lua.load(
+            r#"
+            function eq(got, want, what)
+              local g, w = kitchen.json.encode(got), kitchen.json.encode(want)
+              if g ~= w then error((what or "") .. ": got " .. g .. ", want " .. w, 2) end
+            end
+            WS = {
+              { id = "w1", name = "kitchen", host = "local", repo_path = "/r", tabs = {
+                  { id = "a", title = "A", worktree = "/r-a", branch = "william/a", agent_state = "idle" },
+                  { id = "b", title = "B", worktree = "/r-b" } } },
+              { id = "w2", name = "agi", host = "box", repo_path = "/agi", tabs = {
+                  { id = "c", title = "C", worktree = "/agi-c", agent_state = "working" } } },
+            }
+            CFG = { workspaces = { "kitchen" } }
+            "#,
+        )
+        .exec()
+        .unwrap();
+        lua
+    }
+
+    /// teammates: addresses, access, replies, the text typed into a session.
+    #[test]
+    fn teammates_addresses_and_access() {
+        teammates_proto()
+            .load(
+                r#"
+                eq(M.root("agent/teammates/task_1"), "agent/teammates", "task suffix dropped")
+                eq(M.root("session/s_1"), "session/s_1")
+                eq({ M.sid("session/s_1"), M.sid("s_1") }, { "s_1", "s_1" })
+                local st = M.new_state()
+                eq({ M.allowed("start", "agent/teammates", nil, nil, "w1", CFG, st, WS) }, { true }, "opted in by name")
+                local ok, why = M.allowed("start", "agent/teammates", nil, nil, "w2", CFG, st, WS)
+                assert(not ok and why:find("not shared"), why)
+                eq({ M.allowed("start", "agent/teammates", nil, nil, "w2", { workspaces = { "w2" } }, st, WS) }, { true }, "by id")
+                eq({ M.allowed("start", "agent/teammates", nil, nil, "nope", CFG, st, WS) }, { false, "unknown workspace nope" })
+                local sess = { origin = "agent/teammates" }
+                eq({ M.allowed("send", "agent/teammates/x", sess, "a", "w1", CFG, st, WS) }, { true }, "the origin, any task")
+                assert(not M.allowed("send", "agent/other", sess, "a", "w1", CFG, st, WS), "another agent")
+                assert(not M.allowed("cancel", "agent/other", {}, "a", "w1", CFG, st, WS), "a t_ tab nobody shared")
+                st.shared.a = true
+                eq({ M.allowed("send", "agent/other", {}, "a", "w1", CFG, st, WS) }, { true }, "shared")
+                eq({ M.allowed("ask", "agent/other", nil, "a", "w1", CFG, M.new_state(), WS) }, { true }, "ask is read-only")
+                eq(({ M.allowed("read", "agent/other", nil, "c", "w2", CFG, st, WS) })[1], false, "not in an opted-in workspace")
+
+                local req = { id = "m1", from = "agent/teammates", to = "session/s_1", thread = "th", kind = "ask" }
+                eq(M.reply(req, "answer", { request = "m1", text = "x" }, "c1"),
+                   { body = { request = "m1", text = "x" }, from = "session/s_1", id = "c1", kind = "answer", thread = "th", to = "agent/teammates" })
+                eq(M.event({ reply_to = "agent/teammates", thread = "th" }, "s_1", "turn", { text = "hi" }, "c2"),
+                   { body = { text = "hi" }, from = "session/s_1", id = "c2", kind = "turn", thread = "th", to = "agent/teammates" })
+
+                local env = { from = "agent/teammates", thread = "th", body = { prompt = "do it", text = "more" } }
+                local p = M.start_prompt(env, "s_1")
+                assert(p:find("[kitchen session s_1]", 1, true) and p:find("do it", 1, true) and p:find("message from agent/teammates", 1, true), p)
+                eq(M.wrap(env, "s_1"), "[kitchen · message from agent/teammates · session s_1 · thread th]\nmore")
+
+                local s = M.decode_state("not json", kitchen.json.decode)
+                eq(s.sessions, {}, "garbage gives an empty state")
+                s = M.decode_state('{"shared":{"a":true},"seen":["x"]}', kitchen.json.decode)
+                eq({ s.shared.a, M.seen(s, "x"), M.seen(s, "y"), #s.pending }, { true, true, false, 0 })
+                for i = 1, M.SEEN_MAX + 3 do M.mark_seen(s, "id" .. i) end
+                eq({ #s.seen, M.seen(s, "id1"), M.seen(s, "id" .. (M.SEEN_MAX + 3)) }, { M.SEEN_MAX, false, true }, "trimmed")
+                "#,
+            )
+            .exec()
+            .unwrap();
+    }
+
+    /// teammates: agent-state transitions → state / turn / closed / deliver.
+    #[test]
+    fn teammates_transitions() {
+        teammates_proto()
+            .load(
+                r#"
+                local function kinds(actions)
+                  local out = {}
+                  for _, a in ipairs(actions) do out[#out + 1] = a.kind .. ":" .. (a.sid or a.entry.sid) .. (a.state and (":" .. a.state) or "") end
+                  return out
+                end
+                local st = M.new_state()
+                st.sessions.s_1 = { tab = "a", status = "running", last_state = "working" }
+                st.sessions.s_2 = { tab = "b", status = "running", armed = true }
+                st.sessions.s_9 = { tab = "a", status = "creating" }
+                eq(kinds(M.transitions(st, WS, 100)), { "state:s_1:idle" }, "idle; nil state is never idle; creating ignored")
+                eq(st.sessions.s_1.idle_since, 100)
+                eq(kinds(M.transitions(st, WS, 102)), {}, "no change")
+                st.sessions.s_1.armed = true
+                eq(kinds(M.transitions(st, WS, 104)), { "turn:s_1" }, "idle and armed")
+                WS[1].tabs[1].agent_state = "needs-you"
+                eq(kinds(M.transitions(st, WS, 106)), { "state:s_1:needs-you" })
+                WS[1].tabs[1].agent_state = "idle"
+                st.sessions.s_1.last_state = "idle"
+
+                local e = { sid = "s_1", env = { body = { text = "x" } }, sending = false, force_at = 0 }
+                st.pending = { e }
+                eq(kinds(M.transitions(st, WS, 108)), { "turn:s_1" }, "armed: the reply comes first")
+                st.sessions.s_1.armed = false
+                eq(kinds(M.transitions(st, WS, 110)), { "deliver:s_1" }, "its turn is over")
+                e.sending = true
+                eq(kinds(M.transitions(st, WS, 112)), {}, "already going")
+                e.sending = false
+                local e2 = { sid = "s_1", env = {}, sending = false, force_at = 0 }
+                st.pending = { e, e2 }
+                eq(kinds(M.transitions(st, WS, 113)), { "deliver:s_1" }, "one at a time per session")
+                st.pending = { { sid = "s_3", env = {}, sending = false, force_at = 120 } }
+                st.sessions.s_3 = { tab = "c", status = "running", armed = true, last_state = "working" }
+                eq(kinds(M.transitions(st, WS, 119)), {}, "working, not forced yet")
+                eq(kinds(M.transitions(st, WS, 120)), { "deliver:s_3" }, "force_at passed")
+
+                st = M.new_state()
+                st.sessions.s_4 = { tab = "gone", status = "running" }
+                st.sessions.t_x = { tab = "gone2" }
+                for i = 1, 10 do eq(kinds(M.transitions(st, {}, i)), {}, "an empty list closes nothing") end
+                local closed = {}
+                for i = 1, 8 do
+                  for _, k in ipairs(kinds(M.transitions(st, WS, i))) do closed[#closed + 1] = i .. ":" .. k end
+                end
+                eq(closed, { "5:closed:s_4", "5:closed:t_x" }, "after CLOSED_AFTER polls, once")
+                st.sessions.s_5 = { tab = "gone", status = "running" }
+                for i = 1, 3 do M.transitions(st, WS, i) end
+                st.sessions.s_5.tab = "a"
+                M.transitions(st, WS, 4)
+                eq(st.sessions.s_5.missing, 0, "a tab that comes back resets the count")
+                "#,
+            )
+            .exec()
+            .unwrap();
+    }
+
+    /// teammates: transcript tail, project dir, ask job, directory and resolve.
+    #[test]
+    fn teammates_transcript_and_directory() {
+        let lua = teammates_proto();
+        lua.load(
+            r#"
+            local enc = kitchen.json.encode
+            local function line(uuid, id, blocks, side)
+              return enc({ type = "assistant", uuid = uuid, isSidechain = side or false, message = { id = id, content = blocks } })
+            end
+            local text = function(t) return { type = "text", text = t } end
+            local tool = { type = "tool_use", name = "Bash" }
+            local out = table.concat({
+              "sess-1",
+              line("u1", "m1", { text("hello") }),
+              line("u1b", "m1", { text("world") }),
+              line("s1", "ms", { text("sidechain") }, true),
+              line("u2", "m2", { tool }),
+              "<<prs>>", "12", "  https://github.com/o/r/pull/3  ", "",
+            }, "\n")
+            local t = M.parse_transcript(out, kitchen.json.decode)
+            eq(t, { claude_session = "sess-1", prs = { "12", "https://github.com/o/r/pull/3" },
+                    reply = { pending_tool = true, text = "hello\n\nworld", uuid = "u1b" } }, "text blocks joined; a later tool call pends")
+            t = M.parse_transcript(out:gsub("<<prs>>", line("u3", "m3", { text("done") }) .. "\n<<prs>>"), kitchen.json.decode)
+            eq({ t.reply.text, t.reply.uuid, t.reply.pending_tool }, { "done", "u3", false })
+            t = M.parse_transcript("\n<<prs>>\n", kitchen.json.decode)
+            eq({ t.claude_session, t.reply, #t.prs }, { nil, nil, 0 }, "no transcript")
+
+            local argv, stdin = M.ask_job("sess-1", "-rf why?")
+            eq(argv[#argv], "--no-session-persistence")
+            for _, a in ipairs(argv) do assert(a ~= "-rf why?", "the question is never an argument") end
+            eq(stdin, M.SIDE_QUESTION .. "-rf why?")
+
+            local sh = M.transcript_sh("/r-a", "a", nil, "[kitchen session s_1]")
+            assert(sh:find("*'-r-a'", 1, true) and sh:find("<<prs>>", 1, true) and sh:find("'/r-a/.kitchen/tabs/a/prs'", 1, true), sh)
+
+            local st = M.new_state()
+            st.sessions.s_1 = { tab = "a", status = "running", origin = "agent/teammates" }
+            st.shared.b = true
+            local d = M.directory(CFG, st, WS, "mac")
+            eq(d, { node = "mac", workspaces = { { host = "local", id = "w1", name = "kitchen", repo = "/r", sessions = {
+                { access = "owner", branch = "william/a", origin = "agent/teammates", session = "s_1", state = "idle", tab = "a", title = "A" },
+                { access = "shared", session = "t_b", tab = "b", title = "B" } } } } }, "only opted-in workspaces")
+
+            eq(M.resolve(st, WS, CFG, "s_1").tab, "a")
+            eq(M.resolve(st, WS, CFG, "t_a").sid, "s_1", "a tab with an s_ session resolves to it")
+            local r = M.resolve(st, WS, CFG, "t_b")
+            eq({ r.sid, r.worktree, r.host, st.sessions.t_b.tab }, { "t_b", "/r-b", "local", "b" }, "made on demand")
+            eq({ M.resolve(st, WS, CFG, "t_c"), M.resolve(st, WS, CFG, "t_zz"), M.resolve(st, WS, CFG, "s_9") }, {}, "not opted in / gone / unknown")
+            eq(M.tab_sid(st, "a"), "s_1")
+            eq(M.tab_sid(st, "b"), "t_b")
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let m: mlua::Table = lua.globals().get("M").unwrap();
+        let dir: mlua::Function = m.get("project_dir").unwrap();
+        for path in ["/Users/w/Documents/the_kitchen-x", "/tmp/a b/c.d/", "/var/é/x", "/home/u/repo"] {
+            assert_eq!(dir.call::<String>(path).unwrap(), kitchen_core::trace::project_dir_name(path), "{path}");
+        }
+    }
+
     /// teammates: the bridge and the stub broker (`python3 -m unittest`), so
     /// `cargo test` runs the plugin's Python tests too. Skips without python3.
     #[test]
