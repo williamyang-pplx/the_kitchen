@@ -248,9 +248,10 @@ class Bridge:
         while not self.stop.is_set():
             with self.lock:
                 acks = list(self.acks)
+            wait = self.wait if self.connected else 0  # the first answer comes at once: "connected" shows now
             try:
                 got = self.broker.request("POST", f"/v1/nodes/{urllib.parse.quote(self.broker.node)}/pull",
-                                          {"wait_s": self.wait, "max": 50, "ack": acks}, timeout=self.wait + 10)
+                                          {"wait_s": wait, "max": 50, "ack": acks}, timeout=wait + 10)
             except AuthError as e:
                 if not refreshed:
                     refreshed = True
