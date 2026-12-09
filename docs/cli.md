@@ -76,6 +76,7 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `worktree remove PATH [--force] [-w W]` | `worktree.remove` | refuses the main checkout, worktrees an open tab uses, and dirty ones without `--force` |
 | `plugin timers` | `plugin.timers` | plugin timers (`kitchen.every`): interval, runs, last fired, next due, last error and stats |
 | `viewer open [PATH] [--line N] [--diff] [-t T]` | `viewer.open` | |
+| `viewer open-pr LINK [-t T]` | `viewer.open_pr` | loads a PR (URL or `owner/repo#N`) into the tab's viewer, as pasting it into ⌘⇧P does; the PR must be in the tab's repo |
 | `plan path` / `open` / `ready` | `plan.path` / `.open` / `.ready` | `ready` reloads the reviewer and notifies William |
 | `plan comments [--all]` | `plan.comments` | open (and sent) comments; `--all` includes resolved |
 | `plan resolve ID` | `plan.resolve` | |

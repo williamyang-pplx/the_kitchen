@@ -29,6 +29,8 @@ workspace and tab.
   as PR review comments. To address them, read them with
   `gh api repos/<owner>/<repo>/pulls/<N>/comments --paginate` (`path`,
   `line`, `side`, `body`, `in_reply_to_id` for replies).
+  `kitchenctl viewer open-pr <link> [--tab T]` loads a PR into a tab's
+  viewer the same way.
 - Handles: ids, 1-based indexes (`2`, `workspace:2`, `tab:3`), or names.
 
 ## Common tasks
@@ -43,6 +45,7 @@ kitchenctl tab send --tab 2 --enter "make test"
 kitchenctl tab read-screen --tab 2 --scrollback 200
 kitchenctl tab send-key --tab 2 C-c
 kitchenctl viewer open src/lib.rs --line 42 --diff
+kitchenctl viewer open-pr https://github.com/<owner>/<repo>/pull/123 --tab 2
 kitchenctl notify --title "tests green" --body "PR ready for review"
 kitchenctl worktree list
 ```

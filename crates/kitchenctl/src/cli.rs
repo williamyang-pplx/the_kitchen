@@ -379,6 +379,16 @@ pub enum ViewerCmd {
         #[command(flatten)]
         target: TabTarget,
     },
+    /// Load a PR into the tab's viewer, as pasting its link into ⌘⇧P does.
+    /// Returns once the link is handed to the plugins; the github plugin then
+    /// checks out the PR's head in <repo>-kitchen-pr-<N> and shows its diff.
+    #[command(after_help = "Examples:\n  kitchenctl viewer open-pr https://github.com/ppl-ai/air/pull/14211\n  kitchenctl viewer open-pr ppl-ai/air#14211 --tab 2")]
+    OpenPr {
+        /// A PR link: a github.com URL, or owner/repo#N. The PR must be in the tab's repo.
+        link: String,
+        #[command(flatten)]
+        target: TabTarget,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -554,6 +564,7 @@ impl Cli {
                 "viewer.open",
                 merge(tab(target), json!({"path": path, "line": line, "diff": if *diff { Some(true) } else { None }})),
             ),
+            Command::Viewer(ViewerCmd::OpenPr { link, target }) => api("viewer.open_pr", merge(tab(target), json!({"link": link}))),
             Command::Plan(c) => match c {
                 PlanCmd::Path { target } => api("plan.path", tab(target)),
                 PlanCmd::Open { target } => api("plan.open", tab(target)),
@@ -622,6 +633,13 @@ mod tests {
     fn verifies_clap_definition() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn viewer_open_pr() {
+        let (m, p) = api_call(&["viewer", "open-pr", "o/r#7", "-t", "2"]);
+        assert_eq!(m, "viewer.open_pr");
+        assert_eq!(p, json!({"tab": "2", "link": "o/r#7"}));
     }
 
     #[test]

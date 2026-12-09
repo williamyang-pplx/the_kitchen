@@ -393,6 +393,20 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
             engine.push_ui(UiCommand::OpenViewer { tab_id: id.clone(), path: a.path, line: a.line, diff: a.diff });
             Ok(json!({"id": id}))
         }
+        // A PR link pasted into ⌘⇧P, in the given tab.
+        "viewer.open_pr" => {
+            #[derive(Deserialize)]
+            struct P {
+                workspace: Option<String>,
+                tab: Option<String>,
+                link: String,
+            }
+            let a: P = p(params)?;
+            let id = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller)?;
+            engine.select_tab(&id);
+            crate::plugins::open_link(engine, &id, &a.link)?;
+            Ok(json!({"id": id, "link": a.link.trim()}))
+        }
         "plan.path" => {
             let t: Target = p(params)?;
             let id = engine.resolve_tab(t.tab.as_deref(), t.workspace.as_deref(), caller)?;

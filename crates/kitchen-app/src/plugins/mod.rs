@@ -240,6 +240,22 @@ pub fn command_context(engine: &Arc<Engine>, tab_id: &str, viewer: Option<serde_
     })
 }
 
+/// Open `link` (a URL, or `owner/repo#12`) in tab `tab_id`, as Enter on a link
+/// in ⌘⇧P does: the plugins' `open` handlers get it with the tab's command
+/// ctx. For a PR link the github plugin loads the PR into the tab's viewer.
+pub fn open_link(engine: &Arc<Engine>, tab_id: &str, link: &str) -> Result<()> {
+    let link = link.trim();
+    if !crate::ui::dialogs::is_link(link) {
+        bail!("{link:?} is not a link (a URL, or owner/repo#12)");
+    }
+    let mut ev = command_context(engine, tab_id, None);
+    ev["text"] = link.into();
+    if !engine.plugins().is_some_and(|p| p.emit("open", ev)) {
+        bail!("no plugin opens {link}");
+    }
+    Ok(())
+}
+
 pub fn filetype_of(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
@@ -1274,6 +1290,46 @@ mod tests {
         assert_eq!(args("a b/ü", true), serde_json::json!(["api", "-X", "POST", "repos/o/r/issues/7/labels", "-f", "labels[]=a b/ü", "--silent"]));
         assert_eq!(args("a b/ü", false), serde_json::json!(["api", "-X", "DELETE", "repos/o/r/issues/7/labels/a%20b%2F%C3%BC", "--silent"]));
         assert_eq!(args("run-ci", false)[3], "repos/o/r/issues/7/labels/run-ci");
+    }
+
+    /// `viewer.open_pr` hands the link to the `open` handlers with the named
+    /// tab's ctx, as Enter on a link in ⌘⇧P does; text that isn't a link is
+    /// refused before any plugin sees it.
+    #[test]
+    fn viewer_open_pr_emits_open() {
+        let root = std::env::temp_dir().join(format!("kt-openpr-{}", kitchen_core::util::new_id()));
+        let dir = root.join("opener");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = root.join("out.txt");
+        std::fs::write(dir.join("plugin.toml"), format!("name = \"opener\"\napi = {API_LEVEL}\n[config]\nout = {:?}\n", out.display().to_string())).unwrap();
+        std::fs::write(
+            dir.join("init.lua"),
+            r#"
+kitchen.on("open", function(ev)
+  local f = io.open(kitchen.config.out, "a"); f:write(ev.text .. " " .. ev.tab .. " " .. ev.workspace .. " " .. ev.worktree .. "\n"); f:close()
+end)
+"#,
+        )
+        .unwrap();
+        let (_ctx, engine) = crate::test_util::engine("local", "/x/repo", &["t1", "t2"]);
+        let host = host_with(&engine, vec![root.clone()]);
+        engine.set_plugins(host.clone());
+        wait(&|| host.listeners("open") == ["opener"]);
+        let call = |params: serde_json::Value| {
+            let line = serde_json::json!({ "id": 1, "method": "viewer.open_pr", "params": params }).to_string();
+            crate::api::handle_line_from(&engine, &line, false)
+        };
+        let resp = call(serde_json::json!({ "tab": "t2", "link": " o/r#7 " }));
+        assert!(resp.ok, "{:?}", resp.error);
+        assert_eq!(resp.result, serde_json::json!({ "id": "t2", "link": "o/r#7" }));
+        wait(&|| std::fs::read_to_string(&out).is_ok_and(|s| !s.is_empty()));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "o/r#7 t2 w /x/repo\n");
+
+        let resp = call(serde_json::json!({ "tab": "t1", "link": "fix retries" }));
+        assert!(resp.error.as_deref().is_some_and(|e| e.contains("is not a link")), "{:?}", resp.error);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 1, "no event for a non-link");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// kitchen.pick: the picker reaches the UI, its answer the callback

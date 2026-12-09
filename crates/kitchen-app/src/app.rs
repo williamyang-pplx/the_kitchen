@@ -801,18 +801,16 @@ impl KitchenApp {
 
     fn palette_ui(&mut self, ctx: &egui::Context) {
         let Some((kind, picker)) = &mut self.palette else { return };
-        // Enter on a link (`owner/repo#12`, a URL): the plugins' `open`
-        // handlers get it with the selected tab's command ctx.
+        // Enter on a link (`owner/repo#12`, a URL) opens it in the selected
+        // tab (`kitchenctl viewer open-pr` does the same).
         let commands = matches!(kind, Palette::Commands(_));
         let link = Some(picker.query.trim().to_string()).filter(|q| commands && crate::ui::dialogs::is_link(q));
         let km = keybindings::current();
         let choose = ctx.input(|i| keybindings::presses(i).iter().any(|p| km.lookup(KeyFocus::Palette, p) == Some(&Cmd::Menu(MenuCmd::Choose))));
         if let Some(link) = link.filter(|_| choose) {
             self.palette = None;
-            let mut ev = crate::plugins::command_context(&self.engine, &self.selected_tab_id().unwrap_or_default(), None);
-            ev["text"] = link.clone().into();
-            if !self.engine.plugins().is_some_and(|p| p.emit("open", ev)) {
-                self.engine.toast_err(format!("no plugin opens {link}"));
+            if let Err(e) = crate::plugins::open_link(&self.engine, &self.selected_tab_id().unwrap_or_default(), &link) {
+                self.engine.toast_err(format!("{e:#}"));
             }
             return;
         }
