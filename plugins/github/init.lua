@@ -316,16 +316,22 @@ local function is_queue_check(c)
   return (c.name or ""):find(QUEUE_CHECK) ~= nil
 end
 
--- A check run's or commit status's state as a check's: passed (or skipped)
--- done, running waiting, failed needed.
+-- A check run's or commit status's state as a check's, as GitHub draws it:
+-- passed (or skipped) done, failed failed, in progress running, and not
+-- started yet (queued, waiting, or gone stale) queued. A pending commit
+-- status can't say whether it runs: it is queued.
 local function gate_state(c)
   if c.status then -- a check run
-    if c.status ~= "COMPLETED" then
-      return "waiting"
+    if c.status == "IN_PROGRESS" then
+      return "running"
+    elseif c.status ~= "COMPLETED" then
+      return "queued"
+    elseif ({ SUCCESS = true, NEUTRAL = true, SKIPPED = true })[c.conclusion or ""] then
+      return "done"
     end
-    return ({ SUCCESS = true, NEUTRAL = true, SKIPPED = true })[c.conclusion or ""] and "done" or "needed"
+    return c.conclusion == "STALE" and "queued" or "failed"
   end
-  return c.state == "SUCCESS" and "done" or (c.state == "PENDING" or c.state == "EXPECTED") and "waiting" or "needed"
+  return c.state == "SUCCESS" and "done" or (c.state == "PENDING" or c.state == "EXPECTED") and "queued" or "failed"
 end
 
 -- The check runs and statuses on PR `p`'s last commit (GraphQL nodes).
@@ -385,8 +391,8 @@ end
 
 -- The checks that keep open PR `p` (a GraphQL node) from merging, for the
 -- viewer's file list: first, while it is in a merge queue, a merging row
--- (M.merging); then the required ones that failed, then those still
--- running, each { state, label = its name, note = its description }. Once
+-- (M.merging); then the required ones that failed, then those running,
+-- then those queued, each { state, label = its name, note = its description }. Once
 -- they all passed, one done row says so. A repo that requires no check
 -- counts every check as required. A queue's own check is never one of them
 -- (but a required one still means the repo requires checks).
@@ -404,7 +410,7 @@ function M.gates(p)
   end
   required = without_queue(required)
   local out = {}
-  for _, state in ipairs({ "needed", "waiting" }) do
+  for _, state in ipairs({ "failed", "running", "queued" }) do
     for _, c in ipairs(required) do
       if gate_state(c) == state then
         table.insert(out, { state = state, label = c.name or c.context or "?", note = c.description or "" })

@@ -376,7 +376,7 @@ mod tests {
                 { "section": "main ← a", "label": "#7 a", "view": { "rev": "refs/kitchen/pr/7", "name": "kitchen-pr-7", "base": "origin/main" } },
                 { "section": "main ← a", "label": "#8 b", "view": { "base": "origin/a" },
                   "reviewers": [{ "state": "waiting", "name": "team-x", "team": true, "status": "requested", "members": ["Al", "@bo"] }, { "state": "done", "name": "@cy", "status": "approved", "members": {} }],
-                  "gates": [{ "state": "merging", "label": "merging · #1 in the queue", "note": "queued by @al" }, { "state": "needed", "label": "lint", "note": "2 errors" }],
+                  "gates": [{ "state": "merging", "label": "merging · #1 in the queue", "note": "queued by @al" }, { "state": "failed", "label": "lint", "note": "2 errors" }],
                   "labels": [{ "name": "run-ci", "color": "#0e8a16", "description": "Override the CI skip" }, { "name": "wip" }],
                   "comments": [{ "path": "a", "count": 2 }] },
                 { "section": "main ← c", "label": "#9 c", "view": { "base": "origin/c" }, "reviewers": {}, "gates": {}, "labels": {}, "comments": {} },
@@ -397,7 +397,7 @@ mod tests {
                 (CheckState::Done, "@cy".into(), false, "approved".into(), vec![]),
             ]
         );
-        assert_eq!(gates.into_iter().map(|g| (g.state, g.label, g.note)).collect::<Vec<_>>(), vec![(CheckState::Merging, "merging · #1 in the queue".into(), "queued by @al".into()), (CheckState::Needed, "lint".into(), "2 errors".into())]);
+        assert_eq!(gates.into_iter().map(|g| (g.state, g.label, g.note)).collect::<Vec<_>>(), vec![(CheckState::Merging, "merging · #1 in the queue".into(), "queued by @al".into()), (CheckState::Failed, "lint".into(), "2 errors".into())]);
         assert_eq!(
             labels.into_iter().map(|l| (l.name, l.color, l.description)).collect::<Vec<_>>(),
             vec![("run-ci".into(), "#0e8a16".into(), "Override the CI skip".into()), ("wip".into(), String::new(), String::new())]

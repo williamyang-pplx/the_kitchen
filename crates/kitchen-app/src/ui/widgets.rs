@@ -173,19 +173,23 @@ fn merge_queue_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
 }
 
 /// The color of a PR check in `state`: green done, grey waiting on others,
-/// yellow for the author to act, GitHub's attention yellow while merging.
+/// yellow for the author to act or a CI check queued or running, GitHub's
+/// attention yellow while merging, red a failed CI check.
 pub fn check_color(state: CheckState) -> Color32 {
     match state {
         CheckState::Done => theme::GREEN,
         CheckState::Waiting => theme::MUTED,
-        CheckState::Needed => theme::YELLOW,
+        CheckState::Needed | CheckState::Queued | CheckState::Running => theme::YELLOW,
         CheckState::Merging => MERGING,
+        CheckState::Failed => theme::RED,
     }
 }
 
 /// The icon of a PR check in `state`, filling the square `rect`: a check
 /// mark (done), a clock (waiting), an exclamation mark in a ring (needed),
-/// the merge-queue octicon (merging).
+/// the merge-queue octicon (merging), and as GitHub draws CI checks a dot
+/// (queued), a turning arc on a faint ring (running) and a cross (failed).
+/// The arc turns on the working rings' clock (`spin`), in their frames.
 pub fn check_icon(painter: &egui::Painter, rect: egui::Rect, state: CheckState) {
     let color = check_color(state);
     let unit = rect.width() / 16.0;
@@ -207,6 +211,25 @@ pub fn check_icon(painter: &egui::Painter, rect: egui::Rect, state: CheckState) 
             painter.circle_filled(at(8.0, 11.5), 1.0 * unit, color);
         }
         CheckState::Merging => merge_queue_icon(painter, rect, color),
+        CheckState::Queued => {
+            painter.circle_filled(at(8.0, 8.0), 4.0 * unit, color);
+        }
+        CheckState::Running => {
+            painter.circle_stroke(at(8.0, 8.0), 6.25 * unit, egui::Stroke::new(1.75 * unit, color.gamma_multiply(0.3)));
+            let spin = spin(painter.ctx()).unwrap_or(0.0);
+            // One clockwise turn per spin, easing in and out, as the working ring turns.
+            let turn = spin * spin * (3.0 - 2.0 * spin) * std::f32::consts::TAU;
+            // A quarter of the ring, from the top clockwise when still.
+            let points: Vec<_> = (0..=8)
+                .map(|i| -std::f32::consts::FRAC_PI_2 + i as f32 / 8.0 * std::f32::consts::FRAC_PI_2 + turn)
+                .map(|a| at(8.0, 8.0) + 6.25 * unit * egui::vec2(a.cos(), a.sin()))
+                .collect();
+            painter.add(egui::Shape::line(points, stroke));
+        }
+        CheckState::Failed => {
+            painter.line_segment([at(4.0, 4.0), at(12.0, 12.0)], stroke);
+            painter.line_segment([at(12.0, 4.0), at(4.0, 12.0)], stroke);
+        }
     }
 }
 

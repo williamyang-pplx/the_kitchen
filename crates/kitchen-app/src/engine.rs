@@ -371,6 +371,12 @@ pub enum CheckState {
     Needed,
     /// The PR is in a merge queue (a check's state only).
     Merging,
+    /// A CI check not started yet, or gone stale (a check's state only).
+    Queued,
+    /// A CI check in progress (a check's state only).
+    Running,
+    /// A CI check that failed (a check's state only).
+    Failed,
 }
 
 /// A PR's state on GitHub, as a menu row's icon.

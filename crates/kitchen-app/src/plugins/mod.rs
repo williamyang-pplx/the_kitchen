@@ -1646,7 +1646,7 @@ end)
         assert_eq!(reviewers(pr_with("CHANGES_REQUESTED", reviewed)), vec![r("done", "@paul", "approved", &[]), r("needed", "@max", "changes requested", &[])]);
 
         // M.gates: the required checks keeping the PR from merging, failed
-        // first, or one row once they all passed.
+        // first, then running, then queued, or one row once they all passed.
         let gates = |contexts: serde_json::Value| -> Vec<(String, String, String)> {
             let pr = pr_with("APPROVED", serde_json::json!({ "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": contexts } } } }] } }));
             let list: serde_json::Value = lua.from_value(m.get::<mlua::Function>("gates").unwrap().call(pr).unwrap()).unwrap();
@@ -1659,16 +1659,20 @@ end)
             gates(serde_json::json!([
                 st("[Blocking] Ownership Requirements", "PENDING", "Waiting for team review: team-x", true),
                 run("lint", "IN_PROGRESS", None, true),
+                run("deploy", "WAITING", None, true),
                 st("atlantis/apply-gate", "FAILURE", "still need an apply", true),
                 run("build", "COMPLETED", Some("TIMED_OUT"), true),
+                run("old", "COMPLETED", Some("STALE"), true),
                 run("eval", "COMPLETED", Some("FAILURE"), false),
                 st("[Blocking] Tests", "SUCCESS", "passed", true),
             ])),
             vec![
-                c("needed", "atlantis/apply-gate", "still need an apply"),
-                c("needed", "build", ""),
-                c("waiting", "[Blocking] Ownership Requirements", "Waiting for team review: team-x"),
-                c("waiting", "lint", ""),
+                c("failed", "atlantis/apply-gate", "still need an apply"),
+                c("failed", "build", ""),
+                c("running", "lint", ""),
+                c("queued", "[Blocking] Ownership Requirements", "Waiting for team review: team-x"),
+                c("queued", "deploy", ""),
+                c("queued", "old", ""),
             ],
             "a check no rule requires blocks nothing"
         );
@@ -1676,7 +1680,7 @@ end)
             gates(serde_json::json!([st("[Blocking] Tests", "SUCCESS", "passed", true), run("skip", "COMPLETED", Some("SKIPPED"), true), run("eval", "COMPLETED", Some("FAILURE"), false)])),
             vec![c("done", "all 2 required checks passed", "")]
         );
-        assert_eq!(gates(serde_json::json!([run("ci", "COMPLETED", Some("FAILURE"), false)])), vec![c("needed", "ci", "")], "nothing required: every check counts");
+        assert_eq!(gates(serde_json::json!([run("ci", "COMPLETED", Some("FAILURE"), false)])), vec![c("failed", "ci", "")], "nothing required: every check counts");
         assert_eq!(gates(serde_json::json!([run("ci", "COMPLETED", Some("SUCCESS"), false)])), vec![c("done", "the check passed", "")]);
         assert_eq!(gates(serde_json::json!([])), vec![], "no checks at all");
 
@@ -1711,7 +1715,7 @@ end)
         let lint = run("lint", "COMPLETED", Some("FAILURE"), false);
         assert_eq!(
             gates_of(queued(serde_json::Value::Null, serde_json::json!([trunk("IN_PROGRESS", None, false), lint.clone()]))),
-            vec![c("merging", "merging · in the Trunk queue", "Trunk Merge Queue (main)"), c("needed", "lint", "")],
+            vec![c("merging", "merging · in the Trunk queue", "Trunk Merge Queue (main)"), c("failed", "lint", "")],
             "nothing required: Trunk's own run isn't a waiting check"
         );
         assert_eq!(
