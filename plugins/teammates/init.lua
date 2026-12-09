@@ -63,6 +63,7 @@ local bridge = { proc = nil, buf = "", connected = false, detail = "off", spoole
                  next_start = 0, backoff = 2, warned = false }
 local last_directory, last_directory_at = nil, 0
 local on_line -- forward: a line from the bridge
+local render_dashboard -- forward: this plugin's dashboard sections
 
 local function bridge_write(obj)
   return bridge.proc ~= nil and bridge.proc:write(json.encode(obj) .. "\n")
@@ -484,6 +485,9 @@ kitchen.every("poll", POLL_S, function()
     save()
   end
   publish_directory()
+  for _, ws_id in ipairs(kitchen.dashboard.showing()) do
+    render_dashboard(ws_id)
+  end
   local running = 0
   for sid in pairs(state.sessions) do
     if sid:sub(1, 2) == "s_" then
@@ -503,6 +507,123 @@ kitchen.command("share", function(ctx)
   kitchen.notify(state.shared[ctx.tab] and "teammates may now send to this tab"
     or "this tab is read-only for teammates again")
 end, { desc = "let teammates send to this tab (toggle)" })
+
+-- A kitchen agent's messages: post every file in its tab's teammates outbox.
+-- `to:` names the teammate; without it the message goes to whoever the
+-- session reports to. Posted files move to outbox/sent/, and
+-- outbox/last-result.txt says what happened (the agent sees no toast).
+kitchen.command("send", function(ctx)
+  local workspaces = kitchen.workspaces()
+  local tab, ws = proto.find_tab(workspaces, ctx.tab or "")
+  local function result(text, level)
+    kitchen.notify("teammates: " .. text, level)
+    if tab then
+      kitchen.run({ sh = "mkdir -p " .. q(proto.outbox_dir(tab.worktree, tab.id)) .. " && printf '%s\\n' "
+        .. q(text) .. " > " .. q(proto.outbox_dir(tab.worktree, tab.id) .. "/last-result.txt"), host = ws.host })
+    end
+  end
+  if not tab then
+    kitchen.notify("teammates: run this from a kitchen tab", "warn")
+    return
+  end
+  if not enabled() then
+    return result("not connected: broker_url is not set", "warn")
+  end
+  if not select(2, proto.workspace(cfg, workspaces, ws.id)) then
+    return result("workspace " .. ws.name .. " is not shared with teammates", "warn")
+  end
+  local dir = proto.outbox_dir(tab.worktree, tab.id)
+  kitchen.run({ sh = proto.outbox_sh(tab.worktree, tab.id), host = ws.host, timeout = 30 }, function(res)
+    if res.code ~= 0 then
+      return result("could not read the outbox: " .. util.why(res), "error")
+    end
+    local r = proto.resolve(state, kitchen.workspaces(), cfg, proto.tab_sid(state, tab.id))
+    if not r then
+      return result("this tab is gone", "error")
+    end
+    local sent, problems = {}, {}
+    for _, f in ipairs(proto.split_outbox(res.stdout)) do
+      local m, err = proto.parse_outbox(f.text)
+      local to = m and proto.root(m.to or r.sess.reply_to or "")
+      if not m then
+        problems[#problems + 1] = f.name .. ": " .. err
+      elseif to == "" then
+        problems[#problems + 1] = f.name .. ": no recipient: add a 'to: agent/<name>' line, then '---'"
+      else
+        -- The tab's agent wrote first, so that teammate may answer it.
+        r.sess.origin = r.sess.origin or to
+        r.sess.reply_to = r.sess.reply_to or to
+        local thread = m.thread or (to == r.sess.reply_to and r.sess.thread or nil)
+        post({ from = "session/" .. r.sid, to = to, thread = thread, kind = "message", body = { text = m.text } })
+        sent[#sent + 1] = f.name
+      end
+    end
+    save()
+    if #sent > 0 then
+      local words = {}
+      for _, name in ipairs(sent) do
+        words[#words + 1] = q(name)
+      end
+      kitchen.run({ sh = "cd " .. q(dir) .. " && mkdir -p sent && mv -f -- " .. table.concat(words, " ") .. " sent/",
+                    host = ws.host })
+    end
+    if #sent == 0 and #problems == 0 then
+      return result("the outbox is empty (" .. dir .. ")", "warn")
+    end
+    local text = ("sent %d message%s"):format(#sent, #sent == 1 and "" or "s")
+    if #problems > 0 then
+      text = text .. "; kept " .. table.concat(problems, "; ")
+    end
+    result(text, #problems > 0 and "warn" or "info")
+  end)
+end, { desc = "send this tab's teammates outbox", remote = true })
+
+-- Dashboard: the broker link and this workspace's teammate sessions.
+local shown = {} -- ws id → what was last drawn
+render_dashboard = function(ws_id)
+  if not enabled() then
+    return
+  end
+  local workspaces = kitchen.workspaces()
+  local ws, opted = proto.workspace(cfg, workspaces, ws_id)
+  if not ws then
+    return
+  end
+  local link = { title = "Teammates", note = opted and "this workspace is shared" or "this workspace is not shared",
+    rows = {
+      { label = "broker", value = bridge.connected and "connected" or bridge.detail, mark = not bridge.connected },
+      { label = "waiting to send", value = tostring(bridge.spooled + #state.unsent) },
+    } }
+  if bridge.dead > 0 then
+    table.insert(link.rows, { label = "rejected by the broker", value = tostring(bridge.dead), mark = true })
+  end
+  local sections = { link }
+  local rows = {}
+  for _, t in ipairs(ws.tabs or {}) do
+    local sid = proto.tab_sid(state, t.id)
+    local sess = state.sessions[sid]
+    if sess and (sess.origin or sess.reply_to) or state.shared[t.id] then
+      local who = sess and (sess.origin or sess.reply_to) or "shared"
+      rows[#rows + 1] = { label = t.title, value = who .. " · " .. (t.agent_state or "no report yet"),
+                          mark = t.agent_state == "needs-you" }
+    end
+  end
+  if #rows > 0 then
+    sections[#sections + 1] = { title = "Teammate sessions", rows = rows }
+  end
+  local key = json.encode(sections)
+  if shown[ws_id] ~= key then
+    shown[ws_id] = key
+    kitchen.dashboard.set(ws_id, sections)
+  end
+end
+
+kitchen.on("dashboard", function(ev)
+  if ev.open then
+    shown[ev.workspace] = nil
+    render_dashboard(ev.workspace)
+  end
+end)
 
 kitchen.on("startup", function()
   -- Work a restart cut short: report it, so the teammate can retry.

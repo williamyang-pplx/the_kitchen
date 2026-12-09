@@ -137,9 +137,14 @@ local function header(env, sid)
   return ("[kitchen · message from %s · session %s · thread %s]"):format(env.from or "?", sid, env.thread or "?")
 end
 
+-- How a session's agent writes to the teammate before its turn ends.
+M.REPLY_NOTE = "\n\n(Your reply goes back to the teammate when this turn ends. To write to it sooner, "
+  .. "put the text in .kitchen/tabs/$KITCHEN_TAB_ID/teammates/outbox/<name>.md and run "
+  .. "`kitchenctl plugin run teammates.send`.)"
+
 -- The text typed into a session for a `send`.
 function M.wrap(env, sid)
-  return header(env, sid) .. "\n" .. ((env.body or {}).text or "")
+  return header(env, sid) .. "\n" .. ((env.body or {}).text or "") .. M.REPLY_NOTE
 end
 
 M.MARKER = "[kitchen session %s]"
@@ -147,7 +152,7 @@ M.MARKER = "[kitchen session %s]"
 -- The first prompt of a session a teammate started: the header, the marker that
 -- finds its transcript, then the prompt.
 function M.start_prompt(env, sid)
-  return header(env, sid) .. "\n" .. M.MARKER:format(sid) .. "\n\n" .. ((env.body or {}).prompt or "")
+  return header(env, sid) .. "\n" .. M.MARKER:format(sid) .. "\n\n" .. ((env.body or {}).prompt or "") .. M.REPLY_NOTE
 end
 
 -- A running session record (s_ while running; t_ entries always).
@@ -400,6 +405,69 @@ end
 -- An event of session `sid`, to whoever it reports to.
 function M.event(sess, sid, kind, body, id)
   return { id = id, from = "session/" .. sid, to = sess.reply_to, thread = sess.thread, kind = kind, body = body }
+end
+
+-- An outbox file → { to = "agent/…" | nil, thread = id | nil, text }, or nil and why.
+-- Optional header lines ("to: agent/teammates", "thread: thr_…") end at a "---" line.
+function M.parse_outbox(text)
+  local head, body = text:match("^(.-)\n%-%-%-[ \t]*\n(.*)$")
+  local m = { text = body or text }
+  if head then
+    for line in (head .. "\n"):gmatch("([^\n]*)\n") do
+      local key, value = line:match("^%s*(%a+)%s*:%s*(.-)%s*$")
+      if key == "to" then
+        m.to = value
+      elseif key == "thread" then
+        m.thread = value
+      elseif line:match("%S") then
+        return nil, "header lines are 'to:' and 'thread:', then a '---' line"
+      end
+    end
+  end
+  m.text = m.text:gsub("^%s+", ""):gsub("%s+$", "")
+  if m.text == "" then
+    return nil, "the message is empty"
+  end
+  if m.to and not m.to:match("^agent/[%w._-]+") then
+    return nil, "to: must be an agent/<name> address"
+  end
+  return m
+end
+
+-- Shell printing each file in the tab's outbox as "<<file NAME>>" + its text,
+-- oldest first (sent/, last-result.txt and *.tmp skipped).
+function M.outbox_sh(worktree, tab)
+  return table.concat({
+    "cd " .. q(M.outbox_dir(worktree, tab)) .. " 2>/dev/null || exit 0",
+    "ls -1tr | while IFS= read -r f; do",
+    '  [ -f "$f" ] || continue',
+    '  case "$f" in last-result.txt|*.tmp) continue ;; esac',
+    "  printf '<<file %s>>\\n' \"$f\"; cat -- \"$f\"; printf '\\n'",
+    "done",
+  }, "\n")
+end
+
+function M.outbox_dir(worktree, tab)
+  return worktree .. "/.kitchen/tabs/" .. tab .. "/teammates/outbox"
+end
+
+-- outbox_sh's output → { { name, text }, … }.
+function M.split_outbox(out)
+  local s, marks, pos = "\n" .. out, {}, 1
+  while true do
+    local a, b, name = s:find("\n<<file ([^\n]-)>>\n", pos)
+    if not a then
+      break
+    end
+    marks[#marks + 1] = { a = a, b = b, name = name }
+    pos = b + 1
+  end
+  local files = {}
+  for i, m in ipairs(marks) do
+    local stop = marks[i + 1] and (marks[i + 1].a - 1) or #s
+    files[#files + 1] = { name = m.name, text = s:sub(m.b + 1, stop) }
+  end
+  return files
 end
 
 return M

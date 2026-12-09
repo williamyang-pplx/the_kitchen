@@ -3599,7 +3599,8 @@ end)
                 local env = { from = "agent/teammates", thread = "th", body = { prompt = "do it", text = "more" } }
                 local p = M.start_prompt(env, "s_1")
                 assert(p:find("[kitchen session s_1]", 1, true) and p:find("do it", 1, true) and p:find("message from agent/teammates", 1, true), p)
-                eq(M.wrap(env, "s_1"), "[kitchen · message from agent/teammates · session s_1 · thread th]\nmore")
+                eq(M.wrap(env, "s_1"), "[kitchen · message from agent/teammates · session s_1 · thread th]\nmore" .. M.REPLY_NOTE)
+                assert(M.REPLY_NOTE:find("teammates.send", 1, true) and p:find(M.REPLY_NOTE, 1, true), "both say how to write back")
 
                 local s = M.decode_state("not json", kitchen.json.decode)
                 eq(s.sessions, {}, "garbage gives an empty state")
@@ -3734,6 +3735,46 @@ end)
         for path in ["/Users/w/Documents/the_kitchen-x", "/tmp/a b/c.d/", "/var/é/x", "/home/u/repo"] {
             assert_eq!(dir.call::<String>(path).unwrap(), kitchen_core::trace::project_dir_name(path), "{path}");
         }
+    }
+
+    /// teammates: a kitchen agent's outbox files.
+    #[test]
+    fn teammates_outbox() {
+        teammates_proto()
+            .load(
+                r#"
+                eq(M.parse_outbox("to: agent/teammates\nthread: thr_1\n---\nhello\nthere\n"),
+                   { text = "hello\nthere", thread = "thr_1", to = "agent/teammates" }, "header")
+                eq(M.parse_outbox("  just text\n"), { text = "just text" }, "no header")
+                eq(M.parse_outbox("a --- b"), { text = "a --- b" }, "--- only counts on its own line")
+                eq({ M.parse_outbox("to: kitchen/mac\n---\nx") }, { nil, "to: must be an agent/<name> address" })
+                eq({ M.parse_outbox("to: agent/t\n---\n  \n") }, { nil, "the message is empty" })
+                eq({ M.parse_outbox("hi: there\n---\nx") }, { nil, "header lines are 'to:' and 'thread:', then a '---' line" })
+                eq(M.split_outbox("<<file a.md>>\nto: agent/t\n---\none\n\n<<file b c.md>>\n\n<<file d>>\ntwo\n"),
+                   { { name = "a.md", text = "to: agent/t\n---\none\n" }, { name = "b c.md", text = "" }, { name = "d", text = "two\n" } },
+                   "the newline before a marker belongs to it")
+                eq(M.split_outbox(""), {})
+                local sh = M.outbox_sh("/r-a", "a")
+                assert(sh:find("'/r-a/.kitchen/tabs/a/teammates/outbox'", 1, true) and sh:find("last-result.txt", 1, true), sh)
+                "#,
+            )
+            .exec()
+            .unwrap();
+        // The shell lists files oldest first and skips sent/ and the result file.
+        let dir = std::env::temp_dir().join(format!("kt-teammates-outbox-{}", kitchen_core::util::new_id()));
+        let outbox = dir.join(".kitchen/tabs/a/teammates/outbox");
+        std::fs::create_dir_all(outbox.join("sent")).unwrap();
+        std::fs::write(outbox.join("first.md"), "one").unwrap();
+        std::fs::write(outbox.join("last-result.txt"), "sent 1").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(outbox.join("first.md")).unwrap().set_modified(old).unwrap();
+        std::fs::write(outbox.join("second file.md"), "two").unwrap();
+        let lua = teammates_proto();
+        let m: mlua::Table = lua.globals().get("M").unwrap();
+        let sh: String = m.get::<mlua::Function>("outbox_sh").unwrap().call((dir.to_str().unwrap(), "a")).unwrap();
+        let out = std::process::Command::new("sh").arg("-c").arg(&sh).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "<<file first.md>>\none\n<<file second file.md>>\ntwo\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// teammates: the bridge and the stub broker (`python3 -m unittest`), so

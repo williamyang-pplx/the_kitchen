@@ -65,7 +65,10 @@ kitchen sessions through a broker: a python bridge (`bin/bridge.py`)
 long-polls it, and each session's state changes and turn-end replies go
 back. It is off until `broker_url` is set; teammates see only the
 `workspaces` it lists, and `teammates.share` lets them send to one of your
-tabs. The protocol, the skill teammates read and a stub broker are in
+tabs. A kitchen agent writes to a teammate by putting the text in
+`.kitchen/tabs/<tab>/teammates/outbox/` and running `kitchenctl plugin run
+teammates.send` (a `remote = true` command, so it works on a devbox too); each
+workspace's dashboard shows the broker link and its teammate sessions. The protocol, the skill teammates read and a stub broker are in
 `plugins/teammates/`. `install.sh` links `ruff`, `python`, `todo`, `github`,
 `markdown`, `prune-worktrees`, `bazel-cache`, `dashboard`, `download`,
 `mcp-token-sync`, `cli-token-sync` and `teammates` into `~/.kitchen/plugins/`.
