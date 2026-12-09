@@ -3526,6 +3526,20 @@ end)
         rx.recv_timeout(Duration::from_secs(120)).expect("provider answered")
     }
 
+    /// teammates: the bridge and the stub broker (`python3 -m unittest`), so
+    /// `cargo test` runs the plugin's Python tests too. Skips without python3.
+    #[test]
+    fn teammates_python_tests() {
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            eprintln!("python3 not installed; skipping");
+            return;
+        }
+        let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/teammates/tests");
+        let out = std::process::Command::new("python3").args(["-m", "unittest", "discover", "-s"]).arg(&tests).output().unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "python tests failed:\n{log}");
+    }
+
     /// A plugin whose kitchen.lsp server is `testdata/fake_lsp.py`, over a
     /// fresh worktree; None (the test skips) without python3.
     struct FakeLsp {
