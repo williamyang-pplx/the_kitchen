@@ -1,7 +1,7 @@
 name = "github"
 version = "0.1.0"
-description = "Review a GitHub PR in the current tab: paste its link into ⌘⇧P to see its diff and review comments; ⌘M posts to the PR; ⌥S (or ⌘S) switches between the tab's PRs (a check on approved ones, a yellow merge-queue icon on queued ones); the viewer's file list shows the PR's reviewers (a team's members on hover), the checks blocking its merge (and its place in a merge queue), its labels, a comment bubble on changed files with unresolved review threads, Description and Comments rows with the PR's description and thread (⌘⇧M comments on the PR; \\ap / \\aa / \\au fill in Atlantis commands, with each project as a suggestion); ⌘⇧L adds or removes a label; ⌘⇧O opens it in Chrome"
-api = 20
+description = "Review a GitHub PR in the current tab: paste its link into ⌘⇧P to see its diff and review comments; ⌘M posts to the PR; ⌥S (or ⌘S) switches between the tab's PRs (a check on approved ones, a yellow merge-queue icon on queued ones); the viewer's file list shows the PR's reviewers (a team's members on hover), the checks blocking its merge (and its place in a merge queue), its labels, a comment bubble on changed files with unresolved review threads, Description and Comments rows with the PR's description and thread (⌘⇧M comments on the PR; \\ap / \\aa / \\au fill in Atlantis commands, with each project as a suggestion); x / u resolve or unresolve the highlighted review thread, yy copies its link; ⌘⇧L adds or removes a label; ⌘⇧O opens it in Chrome"
+api = 21
 
 [config]
 # Where gh lives when the kitchen was started from Finder (minimal PATH).

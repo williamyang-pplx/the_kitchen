@@ -321,7 +321,7 @@ static VIEWER: [ActionDef; 6] = [
     app("comment_on_pr", Action::CommentOnPr, "comment on the PR (its Comments page)"),
 ];
 
-static VIM: [ActionDef; 61] = [
+static VIM: [ActionDef; 64] = [
     vim("down", VimCmd::Down, "down"),
     vim("up", VimCmd::Up, "up"),
     vim("left", VimCmd::Left, "left"),
@@ -374,6 +374,9 @@ static VIM: [ActionDef; 61] = [
     vim("prev_file", VimCmd::PrevFile, "previous changed file"),
     vim("next_diag", VimCmd::NextDiag, "next diagnostic"),
     vim("prev_diag", VimCmd::PrevDiag, "previous diagnostic"),
+    vim("close_box", VimCmd::CloseBox, "resolve the highlighted comment, or close the ask"),
+    vim("unresolve_box", VimCmd::UnresolveBox, "unresolve the highlighted comment"),
+    vim("copy_box_link", VimCmd::CopyBoxLink, "copy the highlighted comment's link"),
     vim("parent", VimCmd::Parent, "the folder one level up"),
     vim("search_forward", VimCmd::SearchForward, "search"),
     vim("search_backward", VimCmd::SearchBackward, "search backwards"),

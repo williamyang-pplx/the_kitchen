@@ -18,7 +18,10 @@
 -- the thread; \ap, \aa and \au fill the box with an Atlantis command, and
 -- the box suggests each project's plan / apply from Atlantis's latest
 -- comments. Comments draw as GitHub's cards (pictures, roles, Atlantis
--- status, reactions as their emoji; a comment's smiley or a pill reacts). ⌘⇧L picks a label to add to or remove from the shown PR, and
+-- status, reactions as their emoji; a comment's smiley or a pill reacts).
+-- On a highlighted review thread (one under the cursor's line), x resolves
+-- it, u unresolves it and yy copies its link; yy also copies a Comments-page
+-- entry's link. ⌘⇧L picks a label to add to or remove from the shown PR, and
 -- ⌘⇧O opens it in Chrome, keeping the kitchen in front (both: in the ⌥S
 -- menu, the row under the cursor). The menu's query asks every row only
 -- what a row shows, and the file list's details only for the PR on screen:
@@ -812,7 +815,7 @@ local ACTOR = "__typename login avatarUrl(size: 80)"
 -- reacted is left out: asking for the first reactors of every comment in
 -- 100 review threads × 100 comments made GitHub price the query at 103 of
 -- the 5,000 points an hour; without them it costs 1.
-local POST = "id databaseId author { " .. ACTOR .. " } authorAssociation body"
+local POST = "id databaseId url author { " .. ACTOR .. " } authorAssociation body"
   .. " reactionGroups { content viewerHasReacted reactors { totalCount } }"
 
 -- The GraphQL query for PR `n` of `slug`: who you are, its author, its
@@ -825,7 +828,7 @@ function M.thread_query(slug, n)
     .. " pullRequest(number: " .. n .. ") { author { login }"
     .. " comments(last: 100) { nodes { " .. POST .. " createdAt } }"
     .. " reviews(last: 100) { nodes { " .. POST .. " state submittedAt } }"
-    .. " reviewThreads(first: 100) { nodes { isResolved isOutdated path line originalLine startLine originalStartLine diffSide subjectType"
+    .. " reviewThreads(first: 100) { nodes { id isResolved isOutdated path line originalLine startLine originalStartLine diffSide subjectType"
     .. " comments(first: 100) { nodes { " .. POST .. " createdAt } } } } } }"
     .. " rateLimit { remaining } }"
 end
@@ -903,6 +906,7 @@ function M.post_of(node, verb, at, pr_author)
     labels = M.post_labels(node, pr_author),
     reactions = M.reactions(node.reactionGroups),
     react = val(node.id),
+    url = val(node.url),
   }
 end
 
@@ -974,6 +978,7 @@ function M.items(threads, path, slug, pr_author)
       item.body = ((val(root.body) or ""):gsub("\r\n", "\n"))
       item.repo, item.dim, item.heading, item.tags = slug, outdated or t.isResolved == true, heading, tags
       item.collapsed = outdated or t.isResolved == true
+      item.resolved = t.isResolved == true
       item.replies = {}
       for i = 2, #list do
         local r = M.post_of(list[i], nil, list[i].createdAt, pr_author)
@@ -1323,6 +1328,52 @@ kitchen.on("react", function(ev)
       kitchen.notify("reaction not " .. (ev.add and "added" or "removed") .. ": " .. why(res), "error")
     end
     M.fetch(pr)
+  end)
+end)
+
+-- The review thread among `threads` whose first comment has databaseId `id`
+-- (a comment item's id).
+function M.thread_of(threads, id)
+  for _, t in ipairs(threads or {}) do
+    local root = nodes(t.comments)[1]
+    if root and tostring(root.databaseId) == id then
+      return t
+    end
+  end
+end
+
+-- The gh arguments that resolve (or, `resolve` false, unresolve) review
+-- thread `thread_id`.
+function M.resolve_args(thread_id, resolve)
+  local field = resolve and "resolveReviewThread" or "unresolveReviewThread"
+  local q = "mutation($t: ID!) { " .. field .. "(input: { threadId: $t }) { thread { isResolved } } }"
+  return { "api", "graphql", "-f", "query=" .. q, "-f", "t=" .. thread_id }
+end
+
+-- x / u on a review thread: it shows resolved (collapsed) or unresolved at
+-- once, then changes on GitHub; a refusal puts it back. The fetch at the end
+-- is what makes the screen right, even if another fetch replaced the threads
+-- meanwhile.
+kitchen.on("resolve", function(ev)
+  local pr = ev.file and M.pr_of(ev.file)
+  local t = pr and M.thread_of(pr.review_threads, ev.id)
+  if not (t and val(t.id)) then
+    return
+  end
+  local was = t.isResolved
+  t.isResolved = ev.resolve
+  render(pr)
+  gh(M.resolve_args(t.id, ev.resolve), function(res)
+    if res.code ~= 0 then
+      local now = M.thread_of(pr.review_threads, ev.id)
+      if now then
+        now.isResolved = was
+      end
+      render(pr)
+      kitchen.notify("not " .. (ev.resolve and "resolved" or "unresolved") .. ": " .. why(res), "error")
+    end
+    M.fetch(pr)
+    refresh_menu(ev.tab and ev.tab.tab)
   end)
 end)
 

@@ -53,7 +53,12 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   timeline, inline threads as one card each (Outdated / Resolved ones start
   collapsed: a click, Enter or zo opens one, zc closes it), and
   reactions as pills (their emoji); a comment's smiley or a pill adds or
-  removes your reaction. ⌘⇧L adds or removes a
+  removes your reaction. The comment or ⌘⇧A answer under the cursor line is
+  outlined, with its keys on it (j / k step between several on one line):
+  `x` resolves a review thread (it collapses at once) or closes an answer,
+  `u` unresolves the thread, and `yy` copies its GitHub link (on the
+  Comments page, the entry's); the plan reviewer's answers close with `x`
+  too. ⌘⇧L adds or removes a
   label: the PR's own come first, checked, then `favorite_labels` (run-ci),
   then the repo's others A–Z. Its
   review comments show under their lines, and ⌘M … ⌘Enter posts a comment (or a reply, on a

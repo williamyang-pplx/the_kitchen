@@ -111,13 +111,14 @@ impl Viewer {
 
     /// The open file's questions and answers, as cards under their lines.
     pub(super) fn ask_blocks(&self) -> Vec<Block> {
+        self.ask_rows().into_iter().flat_map(|(t, row)| t.blocks(row, &self.engine.ctx)).collect()
+    }
+
+    /// The open file's ask threads, each with the row its cards hang under,
+    /// in the order `ask_blocks` draws them.
+    pub(super) fn ask_rows(&self) -> Vec<(&Thread, usize)> {
         let Some(path) = self.current.as_ref().filter(|_| !self.browsing && !self.outline) else { return Vec::new() };
-        self.asks
-            .iter()
-            .filter(|a| &a.path == path)
-            .filter_map(|a| Some((self.row_at(a.side, a.line)?, a)))
-            .flat_map(|(row, a)| a.thread.blocks(row, &self.engine.ctx))
-            .collect()
+        self.asks.iter().filter(|a| &a.path == path).filter_map(|a| Some((&a.thread, self.row_at(a.side, a.line)?))).collect()
     }
 
     /// The threads about the cursor line, oldest first.

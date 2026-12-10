@@ -8,6 +8,7 @@
 //! workspaces work the same.
 
 mod ask;
+mod boxes;
 mod changes_tree;
 pub mod code_view;
 pub mod doc;
@@ -1061,6 +1062,7 @@ impl Viewer {
                     self.abandon_nav();
                     self.status = None;
                 }
+                VimAction::CloseBox | VimAction::UnresolveBox | VimAction::CopyBoxLink => self.box_action(a),
                 VimAction::Plugin(command) => self.run_plugin(&command),
                 VimAction::NoMapping(keys) => self.status = Some((format!("no mapping for {keys}"), false)),
                 VimAction::ScrollBy(_) | VimAction::Center | VimAction::Top | VimAction::Bottom => {}
@@ -1613,6 +1615,7 @@ impl Viewer {
             // GitHub renders the workspace's Markdown in its repo's context.
             let repo = self.engine.find_tab(&self.tab_id).and_then(|(w, _)| w.row.github_slug);
             let two_gutters = self.diff && !self.outline && !self.browsing && self.current.as_ref().is_some_and(|p| self.diffable(p));
+            let (box_spans, _) = self.boxes();
             let mut out = CodeView {
                 doc: &self.doc,
                 vim: &mut self.vim,
@@ -1626,6 +1629,7 @@ impl Viewer {
                 overlay,
                 repo: repo.as_deref(),
                 suggestions: self.conversation_shown.as_ref().filter(|_| self.describing).map_or(&[], |c| c.suggestions.as_slice()),
+                boxes: &box_spans,
                 id: egui::Id::new(("viewer", &self.tab_id)),
                 focus: KeyFocus::Viewer,
             }
@@ -2883,7 +2887,7 @@ end)"#,
         assert!(v.editor.is_none(), "submitted");
         h.settle(&mut v, &|v| !v.comment_blocks().is_empty());
         let (block, id) = v.comment_blocks().remove(0);
-        assert_eq!((block.after, id.as_deref()), (Some(v.vim.line), Some("c1")));
+        assert_eq!((block.after, id.id.as_deref()), (Some(v.vim.line), Some("c1")));
         assert_eq!(block.body, "why?|old:2|nil|-");
         assert_eq!((block.repo.as_deref(), block.replies[0].body.as_str()), (Some("o/r"), "+1"), "a thread's card");
         // ⌘M on the commented row replies to it.
@@ -2896,6 +2900,85 @@ end)"#,
         h.settle(&mut v, &|v| v.comment_blocks().first().is_some_and(|(b, _)| b.body.ends_with("|c1")));
         h.frame(&mut v);
         assert!(v.comments.blocks[0].body.ends_with("|c1"), "the drawn cards follow the plugin's update");
+        let _ = std::fs::remove_dir_all(&plugins);
+    }
+
+    /// The thread and the ask under the cursor line are boxes: j / k step
+    /// through them, x resolves the thread (or closes the ask), u unresolves
+    /// it, yy copies its link; each box's pill lists the keys that work on it.
+    #[test]
+    fn x_u_and_yy_act_on_the_highlighted_box() {
+        let plugins = std::env::temp_dir().join(format!("kt-plugins-{}", kitchen_core::util::new_id()));
+        let plug = plugins.join("threads");
+        std::fs::create_dir_all(&plug).unwrap();
+        std::fs::write(plug.join("plugin.toml"), format!("name = \"threads\"\napi = {}\nfiletypes = [\"py\"]\n", crate::plugins::API_LEVEL)).unwrap();
+        std::fs::write(
+            plug.join("init.lua"),
+            r#"local resolved, log = false, ""
+local function set(file)
+  kitchen.comments.set(file, { { id = "c1", line = 2, side = "new", title = "@al", body = "hm" .. log, resolved = resolved,
+    url = "https://gh/c1", author = { name = "al" } } })
+end
+kitchen.on("file_opened", function(ev) set(ev.file) end)
+kitchen.on("resolve", function(ev)
+  resolved, log = ev.resolve, log .. "|" .. ev.id .. ":" .. tostring(ev.resolve)
+  set(ev.file)
+end)"#,
+        )
+        .unwrap();
+        let h = Harness::new(TestRepo::new("printf 'a\\nb\\nc\\n' > a.py"));
+        h.repo.sh("printf 'a\\nB\\nc\\n' > a.py && git commit -qam change");
+        let engine = &h.engine;
+        engine.set_plugins(crate::plugins::PluginHost::start(engine, vec![plugins.clone()]));
+        let mut v = h.viewer();
+        v.answerer = |_, _| Ok("because".into());
+        h.settle(&mut v, &|v| v.current.as_deref() == Some("a.py") && v.bases.contains_key("a.py") && v.hunk_goto.is_none() && !v.comment_blocks().is_empty());
+        let body = |v: &Viewer| v.comment_blocks().first().map(|(b, _)| b.body.clone()).unwrap_or_default();
+        let picked_hint = |v: &Viewer| {
+            let (spans, _) = v.boxes();
+            v.view.picked(&spans, v.vim.line).map(|i| spans[i].hint.clone())
+        };
+        v.place_cursor(2, 0);
+        h.frame(&mut v);
+        let row = v.vim.line;
+        assert_eq!(picked_hint(&v).as_deref(), Some("x resolve · yy copy link"));
+
+        // x resolves; the plugin sets it again, resolved: the pill offers u.
+        h.text(&mut v, "x");
+        assert_eq!(v.status.as_ref().map(|s| s.0.as_str()), Some("resolving…"));
+        h.settle(&mut v, &|v| body(v) == "hm|c1:true");
+        h.frame(&mut v);
+        assert_eq!(picked_hint(&v).as_deref(), Some("u unresolve · yy copy link"));
+        // x on a resolved thread does nothing; u unresolves it.
+        h.text(&mut v, "x");
+        h.text(&mut v, "u");
+        h.settle(&mut v, &|v| body(v) == "hm|c1:true|c1:false");
+
+        // yy copies the thread's link.
+        h.text(&mut v, "yy");
+        assert_eq!(v.status.as_ref().map(|s| s.0.as_str()), Some("copied https://gh/c1"));
+
+        // An ask on the same line is a second box after the thread.
+        v.command(PanelCmd::Ask);
+        h.frame(&mut v);
+        h.text(&mut v, "why?");
+        h.key(&mut v, egui::Key::Enter);
+        h.settle(&mut v, &|v| v.ask_blocks().first().is_some_and(|b| !b.dim) && v.editor.is_some());
+        h.key(&mut v, egui::Key::Escape);
+        assert!(v.editor.is_none() && v.ask_blocks().len() == 1, "Esc in the follow-up field keeps the thread");
+        assert_eq!(picked_hint(&v).as_deref(), Some("x resolve · yy copy link"), "the thread first");
+        h.text(&mut v, "j");
+        assert_eq!((v.vim.line, picked_hint(&v).as_deref()), (row, Some("x close")), "j: the ask, on the same line");
+        h.text(&mut v, "j");
+        assert_eq!(v.vim.line, row + 1, "then the next line");
+        h.text(&mut v, "k");
+        assert_eq!((v.vim.line, picked_hint(&v).as_deref()), (row, Some("x close")), "k comes back to the nearest box, the ask");
+        h.text(&mut v, "k");
+        assert_eq!((v.vim.line, picked_hint(&v).as_deref()), (row, Some("x resolve · yy copy link")));
+        h.text(&mut v, "j");
+        h.text(&mut v, "x");
+        assert!(v.ask_blocks().is_empty(), "x closed the ask");
+        assert_eq!(body(&v), "hm|c1:true|c1:false", "and left the thread alone");
         let _ = std::fs::remove_dir_all(&plugins);
     }
 

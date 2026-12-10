@@ -168,6 +168,9 @@ pub struct Post {
     /// The id handed back in the `react` event; no reaction button without it.
     #[serde(default)]
     pub react: Option<String>,
+    /// Its page on GitHub, which yy copies.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 /// A note drawn under a line, e.g. a review comment thread.
@@ -208,6 +211,10 @@ pub struct Comment {
     /// until shown in full (resolved, outdated).
     #[serde(default)]
     pub collapsed: bool,
+    /// Whether the thread is resolved; `None`: it can't be. With an `id`,
+    /// x / u on its box send `resolve`.
+    #[serde(default)]
+    pub resolved: Option<bool>,
 }
 
 /// One reply in a comment thread.

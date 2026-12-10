@@ -39,6 +39,8 @@ pub(super) enum Spot {
 pub(super) struct PageRow {
     pub id: Option<String>,
     pub long: bool,
+    /// The entry's page on GitHub, which yy copies.
+    pub url: Option<String>,
 }
 
 /// Whether `e` starts clipped: many lines, or a `<details>` block (a
@@ -79,11 +81,11 @@ pub(super) fn page(conv: Option<&Conversation>, expanded: &HashSet<String>, open
         .map(|e| {
             let (shown, long) = (expanded.contains(&e.id), long(e));
             let card = e.post.author.as_ref().map(|_| Arc::new(cards::entry(e, long && !shown, open, now)));
-            (markdown(e, shown), PageRow { id: Some(e.id.clone()), long }, card)
+            (markdown(e, shown), PageRow { id: Some(e.id.clone()), long, url: e.post.url.clone() }, card)
         })
         .collect();
     if parts.is_empty() {
-        parts.push((NO_COMMENTS.to_string(), PageRow { id: None, long: false }, None));
+        parts.push((NO_COMMENTS.to_string(), PageRow { id: None, long: false, url: None }, None));
     }
     // One source text; each part covers its own lines of it.
     let mut text = String::new();
@@ -196,6 +198,18 @@ impl Viewer {
         }
     }
 
+    /// The file a card event is about, as plugins get it: `{ host, worktree,
+    /// path, abs }`, or on the PR's pages the view's `{ host, worktree }`.
+    pub(super) fn event_file(&self) -> serde_json::Value {
+        match (self.describing, self.current.as_deref()) {
+            (true, _) | (_, None) => serde_json::json!({ "host": self.host.label(), "worktree": self.worktree }),
+            (false, Some(path)) => {
+                let k = self.file_key(path);
+                serde_json::json!({ "host": k.host, "worktree": k.worktree, "path": k.path, "abs": k.abs() })
+            }
+        }
+    }
+
     /// A link clicked in a comment card: the smiley opens (or closes) its
     /// post's reaction picker; a pill or a picker choice hands `react` to
     /// the plugins (on the Comments page with `conversation = true`, on a
@@ -208,15 +222,8 @@ impl Viewer {
             }
             CardLink::React { target, key, add } => {
                 self.react_picker = None;
-                let file = match (self.describing, self.current.as_deref()) {
-                    (true, _) | (_, None) => serde_json::json!({ "host": self.host.label(), "worktree": self.worktree }),
-                    (false, Some(path)) => {
-                        let k = self.file_key(path);
-                        serde_json::json!({ "host": k.host, "worktree": k.worktree, "path": k.path, "abs": k.abs() })
-                    }
-                };
                 let ev = serde_json::json!({
-                    "target": target, "key": key, "add": add, "file": file, "conversation": self.describing,
+                    "target": target, "key": key, "add": add, "file": self.event_file(), "conversation": self.describing,
                     "tab": crate::plugins::command_context(&self.engine, &self.tab_id, None),
                 });
                 let sent = self.engine.plugins().is_some_and(|p| p.emit("react", ev));
@@ -237,7 +244,7 @@ impl Viewer {
     /// Show (`Some(true)`), clip (`Some(false)`) or toggle (`None`) the long
     /// entry on row `row`; false when it isn't one.
     pub(super) fn expand_entry(&mut self, row: usize, open: Option<bool>) -> bool {
-        let Some(PageRow { id: Some(id), long: true }) = self.conv_rows.get(row).cloned() else { return false };
+        let Some(PageRow { id: Some(id), long: true, .. }) = self.conv_rows.get(row).cloned() else { return false };
         if self.editor.is_some() {
             self.status = Some(("close the comment box first".into(), false));
             return true;
@@ -508,7 +515,7 @@ end)"#
         h.settle(&mut v, &|v| v.current.as_deref() == Some("a") && !v.describing);
         let k = FileKey { host: "local".into(), worktree: v.worktree.clone(), path: "a".into() };
         let post = Post { author: Some(Author { name: "al".into(), ..Default::default() }), react: Some("RC_1".into()), ..Default::default() };
-        let comment = Comment { id: Some("1".into()), line: Some(1), side: Default::default(), title: "@al".into(), body: "hm".into(), dim: false, replies: vec![], repo: None, post, heading: Some("Comment on line +1".into()), tags: vec![], collapsed: false };
+        let comment = Comment { id: Some("1".into()), line: Some(1), side: Default::default(), title: "@al".into(), body: "hm".into(), dim: false, replies: vec![], repo: None, post, heading: Some("Comment on line +1".into()), tags: vec![], collapsed: false, resolved: None };
         host.decor.set_comments(&k, "test", vec![comment.clone()]);
         h.frame(&mut v);
         let blocks = v.comment_blocks();
@@ -596,6 +603,39 @@ end)"#
         }
         assert_eq!((v.view.top, v.view.offset), (0, 0.0), "the box atop a tall entry is in view");
         let _ = std::fs::remove_dir_all(&plugins);
+    }
+
+    /// yy on a Comments-page entry copies its link; the entry's pill says so.
+    #[test]
+    fn yy_copies_an_entrys_link() {
+        use crate::panels::PanelCmd;
+        use crate::test_util::{Harness, TestRepo};
+
+        let h = Harness::new(TestRepo::new("echo 1 > a"));
+        h.repo.sh("echo 2 > a && git commit -qam change");
+        let engine = &h.engine;
+        engine.set_plugins(crate::plugins::PluginHost::start(engine, vec![]));
+        let set: crate::engine::ViewSet = serde_json::from_value(serde_json::json!({ "tab": "t", "entries": [
+            { "section": "main ← a", "label": "#8 b", "view": { "base": "origin/main" }, "description": "# b" },
+        ] }))
+        .unwrap();
+        engine.set_views(set).unwrap();
+        let mut v = h.viewer();
+        let mut linked = entry("a", "hi");
+        linked.post.url = Some("https://gh/IC_1".into());
+        let conv = Conversation { entries: vec![linked, entry("b", "no link")], ..Default::default() };
+        engine.plugins().unwrap().conversation.set("test", v.pr_view(), conv);
+        h.settle(&mut v, &|v| v.current.as_deref() == Some("a") && v.bases.contains_key("a"));
+        v.command(PanelCmd::PrevFile);
+        h.settle(&mut v, &|v| v.conv_doc && v.doc.lines.len() == 2);
+        assert_eq!(v.conv_rows.iter().map(|r| r.url.as_deref()).collect::<Vec<_>>(), [None, Some("https://gh/IC_1")], "newest first");
+        let hints: Vec<String> = v.boxes().0.into_iter().map(|b| b.hint).collect();
+        assert_eq!(hints, ["", "yy copy link"]);
+        h.text(&mut v, "yy");
+        assert_eq!(v.status, None, "the newest has no link: nothing to copy");
+        h.text(&mut v, "j");
+        h.text(&mut v, "yy");
+        assert_eq!(v.status.as_ref().map(|s| s.0.as_str()), Some("copied https://gh/IC_1"));
     }
 
     #[test]

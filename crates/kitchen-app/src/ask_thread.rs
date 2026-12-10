@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use kitchen_core::ask::{self, Asker, Prompt};
 
-use crate::viewer::code_view::{Block, Editor};
+use crate::viewer::code_view::{Block, BoxAt, BoxSpan, Editor};
 
 /// Answers in a thread (the model; a fake in tests).
 pub type Answerer = fn(&Asker, &Prompt) -> anyhow::Result<String>;
@@ -74,6 +74,23 @@ impl Thread {
             Block::answer(after, &title, t.answer.as_ref(), t.asked)
         })
     }
+}
+
+/// The boxes of ask `threads` (each with the row its cards hang under), one
+/// per thread, in the order `Thread::blocks` draws them; their blocks start
+/// at index `from`. Each pill says x closes it.
+pub fn boxes<'a>(mut from: usize, threads: impl IntoIterator<Item = &'a (&'a Thread, usize)>) -> Vec<BoxSpan> {
+    use crate::keybindings::{Place, hint_line};
+    use crate::viewer::vim::VimCmd;
+    let hint = hint_line(&[(Place::Vim, VimCmd::CloseBox.into(), "close")]);
+    threads
+        .into_iter()
+        .map(|(t, row)| {
+            let n = t.turns.len();
+            from += n;
+            BoxSpan { row: *row, at: BoxAt::Blocks(from - n..from), hint: hint.clone() }
+        })
+        .collect()
 }
 
 /// Put `ans` in its thread among `threads`, and offer a follow-up

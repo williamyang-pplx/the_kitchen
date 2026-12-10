@@ -34,15 +34,16 @@ use crate::keybindings::Binding;
 use timers::{Fire, TimerSpec, TimerState, Timers};
 
 /// The plugin API level this build implements.
-pub const API_LEVEL: u32 = 20;
+pub const API_LEVEL: u32 = 21;
 /// Events the kitchen hands to the plugins that listen (`kitchen.on`):
 /// `open` (a link typed into ⌘⇧P, with the tab's command ctx), `comment`
 /// (a viewer comment to post), `dashboard` (a workspace's dashboard was shown
 /// or hidden), `views` (⌥S wants the tab's PR menu: the tab's command ctx
 /// plus `prs`, the lines of its PR list, and `branch`, the one checked out),
 /// `conversation` (a PR's description or comments were shown or hidden),
-/// `react` (a reaction picked or a reaction pill clicked on a comment card).
-pub const EMITTED: &[&str] = &["open", "comment", "dashboard", "views", "conversation", "react"];
+/// `react` (a reaction picked or a reaction pill clicked on a comment card),
+/// `resolve` (x / u on a highlighted review thread).
+pub const EMITTED: &[&str] = &["open", "comment", "dashboard", "views", "conversation", "react", "resolve"];
 /// File text above this is not handed to plugins (`ev.text()` returns nil).
 pub const MAX_TEXT: usize = 2 * 1024 * 1024;
 /// Most held files replayed to a plugin after it reloads (the newest are kept).
@@ -1108,17 +1109,17 @@ mod tests {
         assert_eq!(s["have"][1], serde_json::json!({ "rev": "b1", "commit": "b1" }), "merged: the base commit itself");
 
         // Review threads (GraphQL) as cards for the viewer, then post arguments.
-        let post = |id: &str, db: u64, who: &str, body: &str, at: &str| serde_json::json!({ "id": id, "databaseId": db, "author": { "__typename": "User", "login": who, "avatarUrl": format!("https://a/{who}") }, "authorAssociation": "MEMBER", "body": body, "createdAt": at, "reactionGroups": [] });
+        let post = |id: &str, db: u64, who: &str, body: &str, at: &str| serde_json::json!({ "id": id, "databaseId": db, "url": format!("https://gh/{id}"), "author": { "__typename": "User", "login": who, "avatarUrl": format!("https://a/{who}") }, "authorAssociation": "MEMBER", "body": body, "createdAt": at, "reactionGroups": [] });
         let threads = lua
             .to_value(&serde_json::json!([
-                { "path": "a.py", "line": 40, "startLine": 38, "diffSide": "RIGHT", "subjectType": "LINE", "isOutdated": false, "isResolved": false,
+                { "id": "T_1", "path": "a.py", "line": 40, "startLine": 38, "diffSide": "RIGHT", "subjectType": "LINE", "isOutdated": false, "isResolved": false,
                   "comments": { "nodes": [post("RC_1", 1, "al", "use a set", "2026-10-01T00:00:00Z"), post("RC_2", 2, "bo", "agreed", "2026-10-02T00:00:00Z")] } },
-                { "path": "a.py", "originalLine": 7, "diffSide": "LEFT", "subjectType": "LINE", "isOutdated": true, "isResolved": true,
+                { "id": "T_2", "path": "a.py", "originalLine": 7, "diffSide": "LEFT", "subjectType": "LINE", "isOutdated": true, "isResolved": true,
                   "comments": { "nodes": [post("RC_3", 3, "cy", "old", "2026-10-03T00:00:00Z")] } },
                 { "path": "b.py", "line": 1, "diffSide": "RIGHT", "comments": { "nodes": [post("RC_4", 4, "dee", "x", "2026-10-03T00:00:00Z")] } },
             ]))
             .unwrap();
-        let items = to_json(m.get::<mlua::Function>("items").unwrap().call((threads, "a.py", "o/r", "al")).unwrap());
+        let items = to_json(m.get::<mlua::Function>("items").unwrap().call((threads.clone(), "a.py", "o/r", "al")).unwrap());
         assert_eq!(items.as_array().unwrap().len(), 2, "b.py's thread is elsewhere");
         assert_eq!((items[0]["id"].as_str(), items[0]["line"].as_u64(), items[0]["side"].as_str()), (Some("1"), Some(40), Some("new")), "replies go to the first comment");
         assert_eq!(items[0]["heading"], "Comment on lines +38 to +40");
@@ -1130,8 +1131,19 @@ mod tests {
         assert_eq!((items[1]["dim"].as_bool(), items[1]["heading"].as_str()), (Some(true), Some("Comment on line -7")));
         assert_eq!(items[1]["tags"], serde_json::json!([{ "text": "Outdated", "tone": "attention" }, { "text": "Resolved", "tone": "success" }]));
         assert_eq!((items[0]["collapsed"].as_bool(), items[1]["collapsed"].as_bool()), (Some(false), Some(true)), "outdated and resolved threads start collapsed");
+        // x / u resolve a thread; yy copies its first comment's link.
+        assert_eq!((items[0]["resolved"].as_bool(), items[1]["resolved"].as_bool()), (Some(false), Some(true)));
+        assert_eq!((items[0]["url"].as_str(), items[0]["replies"][0]["url"].as_str()), (Some("https://gh/RC_1"), Some("https://gh/RC_2")));
+        let thread_of: mlua::Function = m.get("thread_of").unwrap();
+        assert_eq!(to_json(thread_of.call((threads.clone(), "3")).unwrap())["id"], "T_2", "found by its first comment's databaseId");
+        assert!(thread_of.call::<mlua::Value>((threads, "2")).unwrap().is_nil(), "a reply's id is no thread's");
+        let resolve: mlua::Function = m.get("resolve_args").unwrap();
+        let args = to_json(resolve.call(("T_1", true)).unwrap());
+        assert!(args[3].as_str().unwrap().contains("resolveReviewThread(input: { threadId: $t })") && args[5] == "t=T_1", "{args}");
+        assert!(to_json(resolve.call(("T_1", false)).unwrap())[3].as_str().unwrap().contains("unresolveReviewThread"));
         let q: String = m.get::<mlua::Function>("thread_query").unwrap().call(("o/r", 5)).unwrap();
         assert!(q.contains(r#"repository(owner: "o", name: "r") { pullRequest(number: 5)"#) && q.contains("reviewThreads(first: 100)") && q.contains("reactionGroups"), "{q}");
+        assert!(q.contains("reviewThreads(first: 100) { nodes { id isResolved") && q.contains("databaseId url author"), "thread ids to resolve, links to copy: {q}");
         let post: mlua::Function = m.get("post_args").unwrap();
         let ev = lua.to_value(&serde_json::json!({ "path": "a.py", "line": 12, "side": "old", "start_line": 10, "start_side": "new", "text": "hm", "quote": "x = 1\ny = 2" })).unwrap();
         let args = to_json(post.call(("o/r", 5, ev.clone(), "abc")).unwrap());
@@ -1799,7 +1811,7 @@ end)
         };
 
         // Comments and reviews with text, by time; empty approvals and pending reviews stay out.
-        let node = |id: &str, who: &str, kind: &str, body: &str| serde_json::json!({ "id": id, "author": { "__typename": kind, "login": who, "avatarUrl": format!("https://a/{who}") }, "authorAssociation": if kind == "Bot" { "NONE" } else { "CONTRIBUTOR" }, "body": body, "reactionGroups": [] });
+        let node = |id: &str, who: &str, kind: &str, body: &str| serde_json::json!({ "id": id, "url": format!("https://gh/{id}"), "author": { "__typename": kind, "login": who, "avatarUrl": format!("https://a/{who}") }, "authorAssociation": if kind == "Bot" { "NONE" } else { "CONTRIBUTOR" }, "body": body, "reactionGroups": [] });
         let mut plan = node("IC_2", "atlantis", "Bot", "Ran Plan for dir: `infra/prod` workspace: `default`\r\n\r\nPlan: 1 to add, 2 to change, 0 to destroy.");
         plan["createdAt"] = "2026-12-04T12:05:00Z".into();
         plan["reactionGroups"] = serde_json::json!([
@@ -1824,6 +1836,7 @@ end)
         let ids: Vec<&str> = entries.as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["IC_1", "PRR_7", "IC_2"]);
         assert_eq!((entries[0]["verb"].as_str(), entries[0]["react"].as_str()), (Some("commented"), Some("IC_1")));
+        assert_eq!((entries[0]["url"].as_str(), entries[1]["url"].as_str()), (Some("https://gh/IC_1"), Some("https://gh/PRR_7")), "yy copies an entry's link");
         assert_eq!(entries[0]["labels"], serde_json::json!([{ "text": "Author" }, { "text": "Contributor" }]));
         assert_eq!((entries[1]["review"].as_str(), entries[1]["verb"].as_str()), (Some("approved"), Some("approved these changes")));
         assert_eq!(entries[2]["author"]["bot"], true);

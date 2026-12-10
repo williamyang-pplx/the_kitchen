@@ -23,7 +23,7 @@ use crate::links::Link;
 use crate::panels::{PanelCmd, PanelCtx};
 use crate::theme;
 use crate::ui::widgets;
-use crate::viewer::code_view::{Block, CodeView, Editor, ViewState};
+use crate::viewer::code_view::{Block, BoxSpan, CodeView, Editor, ViewState};
 use crate::viewer::doc::Doc;
 use crate::viewer::highlight;
 use crate::viewer::vim::{Vim, VimAction};
@@ -198,6 +198,14 @@ impl PlanView {
             })
             .chain(self.asks.iter().flat_map(|a| a.thread.blocks(a.line.min(last), &self.engine.ctx)))
             .collect()
+    }
+
+    /// The ask threads' boxes (their blocks follow the plan comments') and
+    /// their ids. Plan comments are not boxes: x leaves them alone.
+    fn boxes(&self) -> (Vec<BoxSpan>, Vec<u64>) {
+        let last = self.doc.lines.len().saturating_sub(1);
+        let rows: Vec<(&Thread, usize)> = self.asks.iter().map(|a| (&a.thread, a.line.min(last))).collect();
+        (ask_thread::boxes(self.comments.len(), &rows), self.asks.iter().map(|a| a.thread.id).collect())
     }
 
     /// ⌘⇧A: a question field under the cursor line or visual selection. On
@@ -422,6 +430,7 @@ impl PlanView {
         } else {
             self.offer_follow_up(cx.focused);
             let blocks = self.blocks();
+            let (boxes, ask_ids) = self.boxes();
             let mut out = CodeView {
                 doc: &self.doc,
                 vim: &mut self.vim,
@@ -435,6 +444,7 @@ impl PlanView {
                 overlay: None,
                 repo: None,
                 suggestions: &[],
+                boxes: &boxes,
                 id: egui::Id::new(("plan", &self.tab_id)),
                 focus: KeyFocus::Plan,
             }
@@ -456,6 +466,12 @@ impl PlanView {
                     self.submit_ask();
                 } else {
                     self.submit_comment();
+                }
+            }
+            // x closes the picked ask; u and yy have nothing to act on here.
+            if out.actions.iter().any(|a| matches!(a, VimAction::CloseBox)) {
+                if let Some(i) = self.view.picked(&boxes, self.vim.line) {
+                    ask_thread::close(&mut self.asks, &[ask_ids[i]], |a| &mut a.thread);
                 }
             }
             if out.actions.iter().any(|a| matches!(a, VimAction::Escape)) {
@@ -596,5 +612,28 @@ mod tests {
         frame(&ctx, &engine, &mut p, vec![egui::Event::Text("j".into())]);
         frame(&ctx, &engine, &mut p, key(egui::Key::Escape));
         assert!(ask(&p).is_none() && follow(&p).is_none());
+    }
+
+    /// x closes the ask whose cards hang under the cursor line, not one elsewhere.
+    #[test]
+    fn x_closes_the_ask_under_the_cursor_line() {
+        let repo = TestRepo::with_files(&[(".kitchen/tabs/t/plan.md", "# Plan\n## F1 cache\nuse an LRU\n")]);
+        let (ctx, engine) = engine("local", &repo.path(), &["t"]);
+        let w = engine.workspaces()[0].clone();
+        let mut p = PlanView::new(&engine, &w, &w.tabs[0]);
+        p.answerer = |_, _| Ok("because".into());
+        settle(&ctx, &engine, &mut p, &|p| p.doc.lines.len() == 3);
+        frame(&ctx, &engine, &mut p, vec![egui::Event::Text("jj".into())]);
+        p.command(PanelCmd::Ask);
+        frame(&ctx, &engine, &mut p, Vec::new());
+        frame(&ctx, &engine, &mut p, vec![egui::Event::Text("why?".into())]);
+        frame(&ctx, &engine, &mut p, key(egui::Key::Enter));
+        settle(&ctx, &engine, &mut p, &|p| p.editor.is_some());
+        frame(&ctx, &engine, &mut p, key(egui::Key::Escape));
+        assert_eq!(p.boxes().0.iter().map(|b| (b.row, b.hint.as_str())).collect::<Vec<_>>(), [(2, "x close")]);
+        frame(&ctx, &engine, &mut p, vec![egui::Event::Text("kx".into())]);
+        assert_eq!(p.asks.len(), 1, "x on another line leaves it");
+        frame(&ctx, &engine, &mut p, vec![egui::Event::Text("jx".into())]);
+        assert!(p.asks.is_empty(), "x on its line closes it");
     }
 }

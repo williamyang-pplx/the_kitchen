@@ -351,6 +351,7 @@ mod tests {
                 Reaction { emoji: "👀".into(), key: "EYES".into(), mine: false },
             ],
             react: react.map(str::to_string),
+            url: None,
         }
     }
 
@@ -422,6 +423,7 @@ mod tests {
             heading: Some("Comment on lines +40 to +41".into()),
             tags: vec![Label { text: "Outdated".into(), tone: Tone::Attention }],
             collapsed: false,
+            resolved: None,
         };
         let parts = thread(&c, &HashSet::new(), Open::default(), at("2026-12-04T12:00:00Z")).unwrap();
         assert_eq!(parts.iter().map(|p| p.markdown.as_str()).collect::<Vec<_>>(), ["back off?", "done"]);

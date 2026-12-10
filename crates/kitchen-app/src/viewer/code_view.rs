@@ -42,6 +42,10 @@ pub struct ViewState {
     /// Height of the open comment field, measured as it was last painted (it
     /// grows with its text); `None` until it is painted.
     editor_h: Option<f32>,
+    /// Which of the cursor line's boxes x / u / yy act on (an index among
+    /// that line's boxes), and the line it was picked on.
+    pick: usize,
+    pick_line: Option<usize>,
 }
 
 impl ViewState {
@@ -50,6 +54,54 @@ impl ViewState {
         self.top = top;
         self.offset = 0.0;
     }
+
+    /// The picked box on `line`, as an index into `boxes`.
+    pub fn picked(&self, boxes: &[BoxSpan], line: usize) -> Option<usize> {
+        (self.pick_line == Some(line)).then(|| line_boxes(boxes, line).get(self.pick).copied()).flatten()
+    }
+
+    /// The cursor is on `line`: pick its first box, or its last when the
+    /// cursor came up from the line below (that box is nearest).
+    fn repick(&mut self, boxes: &[BoxSpan], line: usize) {
+        if self.pick_line == Some(line) {
+            return;
+        }
+        let from_below = self.pick_line == Some(line + 1);
+        self.pick = if from_below { line_boxes(boxes, line).len().saturating_sub(1) } else { 0 };
+        self.pick_line = Some(line);
+    }
+}
+
+/// A box that the line owning it can focus: a review thread, an ask thread
+/// (several blocks), or a Comments-page entry (the row itself). Built each
+/// frame, in the order they are drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoxSpan {
+    /// The row that owns it: the row it hangs under; row 0 for one above the first line.
+    pub row: usize,
+    pub at: BoxAt,
+    /// What its pill says, e.g. "x resolve · yy copy link". Empty: no pill.
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoxAt {
+    /// These blocks, all under (or, for row 0, above) `row`.
+    Blocks(std::ops::Range<usize>),
+    /// The row itself (a Comments-page entry card).
+    Row,
+}
+
+/// The indices in `boxes` of the boxes that `line` owns, in order.
+fn line_boxes(boxes: &[BoxSpan], line: usize) -> Vec<usize> {
+    boxes.iter().enumerate().filter(|(_, b)| b.row == line).map(|(i, _)| i).collect()
+}
+
+/// j (`down`) or k on `line` with its `pick`-th box picked: the next or
+/// previous box on the line, or None when the motion leaves the line.
+fn step_box(boxes: &[BoxSpan], line: usize, pick: usize, down: bool) -> Option<usize> {
+    let n = line_boxes(boxes, line).len();
+    if down { (pick + 1 < n).then_some(pick + 1) } else { pick.checked_sub(1).filter(|_| n > 0) }
 }
 
 /// Measured heights: Markdown rows by doc row, cards by `card_key`. Cards
@@ -180,6 +232,8 @@ pub struct CodeView<'a> {
     pub repo: Option<&'a str>,
     /// What the editor's suggestion list offers (with `Editor::suggest`).
     pub suggestions: &'a [Suggestion],
+    /// The boxes the cursor line can focus. Empty: none.
+    pub boxes: &'a [BoxSpan],
     pub id: egui::Id,
     /// Viewer or Plan: which keys drive `vim`.
     pub focus: KeyFocus,
@@ -260,15 +314,35 @@ impl Geometry<'_> {
         }
     }
 
-    /// Height of the blocks drawn after `after`, with their gaps.
-    fn blocks_height(&self, ui: &mut Ui, after: Option<usize>, heights: &mut Heights) -> f32 {
+    /// Height of the blocks drawn after `after`, with their gaps; with
+    /// `upto`, only the blocks up to and including block `upto`.
+    fn blocks_height(&self, ui: &mut Ui, after: Option<usize>, upto: Option<usize>, heights: &mut Heights) -> f32 {
         let painter = ui.painter();
         self.blocks
             .iter()
             .zip(self.card_keys)
-            .filter(|(b, _)| b.after == after)
-            .map(|(b, &key)| card_height(painter, b, key, self.block_width, self.font_size, heights) + BLOCK_GAP)
+            .enumerate()
+            .filter(|(_, (b, _))| b.after == after)
+            .take_while(|(i, _)| upto.is_none_or(|u| *i <= u))
+            .map(|(_, (b, &key))| card_height(painter, b, key, self.block_width, self.font_size, heights) + BLOCK_GAP)
             .sum()
+    }
+
+    /// Pixels from row `row`'s top to the bottom of box `b` under it: the
+    /// row, its comment field, and its blocks up to the box's last. A box
+    /// above row 0 gives 0; a Row box gives the row.
+    fn box_bottom(&self, ui: &mut Ui, b: &BoxSpan, heights: &mut Heights) -> f32 {
+        let e = self.extent(ui, b.row, heights);
+        let BoxAt::Blocks(range) = &b.at else { return e.row };
+        let Some(last) = range.end.checked_sub(1) else { return e.row };
+        if self.blocks.get(last).is_some_and(|bl| bl.after.is_none()) {
+            return 0.0;
+        }
+        let field = match self.editor {
+            Some((end, h, false)) if end == b.row => h + EDITOR_GAP,
+            _ => 0.0,
+        };
+        e.row + field + self.blocks_height(ui, Some(b.row), Some(last), heights)
     }
 
     /// Row `idx`'s extent. A Markdown row's height comes from `heights`
@@ -278,7 +352,7 @@ impl Geometry<'_> {
             Some((_, h, true)) if idx == 0 => h + EDITOR_GAP,
             _ => 0.0,
         };
-        let lead = if idx == 0 { self.blocks_height(ui, None, heights) + top_field } else { 0.0 };
+        let lead = if idx == 0 { self.blocks_height(ui, None, None, heights) + top_field } else { 0.0 };
         let markdown = self.doc.lines[idx].render.is_some();
         let row = match heights.rows.get(&idx).filter(|_| markdown) {
             Some(h) => *h,
@@ -294,14 +368,14 @@ impl Geometry<'_> {
             Some((end, h, false)) if end == idx => h + EDITOR_GAP,
             _ => 0.0,
         };
-        let below = self.blocks_height(ui, Some(idx), heights);
+        let below = self.blocks_height(ui, Some(idx), None, heights);
         Extent { lead, row, unit: lead + row + field + below }
     }
 }
 
 impl CodeView<'_> {
     pub fn show(self, ui: &mut Ui) -> Output {
-        let CodeView { doc, vim, state, blocks, mut editor, focused, font_size, two_gutters, relative, overlay, repo, suggestions, id, focus } = self;
+        let CodeView { doc, vim, state, blocks, mut editor, focused, font_size, two_gutters, relative, overlay, repo, suggestions, boxes, id, focus } = self;
         let mut out = Output::default();
         let rect = ui.available_rect_before_wrap();
         let resp = ui.interact(rect, id.with("area"), Sense::click());
@@ -355,6 +429,8 @@ impl CodeView<'_> {
             links: Default::default(),
         };
         let before = (state.top, state.offset);
+        // j / k moved between the boxes of the cursor line.
+        let mut box_moved = false;
 
         // ---- keys -> vim
         if focused && !editor_focused && n > 0 {
@@ -362,10 +438,10 @@ impl CodeView<'_> {
             let now = Instant::now();
             for press in ui.input(keybindings::presses) {
                 let view = Viewport { top: state.top, rows: state.rows };
+                let anchored = vim.anchor.is_some();
                 // A row taller than the view (a whole rendered document)
                 // scrolls under the motion keys until its edge shows.
-                let mut intercept = |cmd: VimCmd, count: Option<usize>, line: usize| -> bool {
-                    let cur = line.min(n - 1);
+                let mut tall = |state: &mut ViewState, cmd: VimCmd, count: Option<usize>, cur: usize| -> bool {
                     let row = rows_in_view(state.top, state.offset, height, n, &mut |i| geo.extent(ui, i, &mut state.heights)).into_iter().find(|r| r.0 == cur);
                     let Some((_, top, h)) = row.filter(|r| r.2 > height) else { return false };
                     let (at_top, at_bottom) = (top >= -0.5, top + h <= height + 0.5);
@@ -390,6 +466,26 @@ impl CodeView<'_> {
                     let d = d.clamp(top.min(0.0), (top + h - height).max(0.0));
                     (state.top, state.offset) = scroll_px(state.top, state.offset, d, height, n, &mut |i| geo.extent(ui, i, &mut state.heights));
                     true
+                };
+                // Then j / k step through the line's boxes before leaving it.
+                let mut intercept = |cmd: VimCmd, count: Option<usize>, line: usize| -> bool {
+                    let cur = line.min(n - 1);
+                    if tall(state, cmd, count, cur) {
+                        return true;
+                    }
+                    // Several presses in one frame (jj, gg j) move the line first.
+                    state.repick(boxes, cur);
+                    if !matches!(cmd, VimCmd::Down | VimCmd::Up) || count.is_some() || anchored {
+                        return false;
+                    }
+                    match step_box(boxes, cur, state.pick, cmd == VimCmd::Down) {
+                        Some(p) => {
+                            state.pick = p;
+                            box_moved = true;
+                            true
+                        }
+                        None => false,
+                    }
                 };
                 let acts = vim.feed(press, &km, focus, now, lines, view, &mut intercept);
                 apply(acts, vim.line.min(n - 1), (n, height), state, &geo, ui, &mut out);
@@ -421,7 +517,7 @@ impl CodeView<'_> {
             let cur = vim.line.min(n - 1);
             let view_moved = (state.top, state.offset) != before;
             let just_opened = editor.as_deref().filter(|ed| ed.needs_focus);
-            let cursor_moved = state.last_line != Some(vim.line) || just_opened.is_some();
+            let cursor_moved = state.last_line != Some(vim.line) || just_opened.is_some() || box_moved;
             let mut ext = |i| geo.extent(ui, i, &mut state.heights);
             let rows = rows_in_view(state.top, state.offset, height, n, &mut ext);
             if view_moved && !cursor_moved {
@@ -429,6 +525,7 @@ impl CodeView<'_> {
                 if line != vim.line {
                     vim.set_cursor(line, vim.col);
                 }
+                state.repick(boxes, vim.line);
             } else if just_opened.is_some_and(|ed| ed.top) {
                 // A field above the first row: the view goes to the very top, to show it.
                 (state.top, state.offset) = (0, 0.0);
@@ -440,10 +537,18 @@ impl CodeView<'_> {
                         // A follow-up field is under the thread: show the thread too.
                         (i, if ed.follow_up { e.unit - e.lead } else { e.row + editor_h + EDITOR_GAP })
                     }
-                    None => (cur, ext(cur).row),
+                    None => {
+                        // The picked box shows too, as far as the view is tall.
+                        let row = ext(cur).row;
+                        state.repick(boxes, cur);
+                        let need = state.picked(boxes, cur).map_or(row, |i| geo.box_bottom(ui, &boxes[i], &mut state.heights).min(height).max(row));
+                        (cur, need)
+                    }
                 };
+                let mut ext = |i| geo.extent(ui, i, &mut state.heights);
                 (state.top, state.offset) = follow(state.top, state.offset, height, n, idx, need, &mut ext);
             }
+            state.repick(boxes, vim.line);
         } else {
             (state.top, state.offset) = (0, 0.0);
         }
@@ -469,9 +574,11 @@ impl CodeView<'_> {
         let mut y = rect.top() - state.offset;
         let mut row_hits: Vec<(Rect, usize)> = Vec::new();
         let mut editor_rect: Option<Rect> = None;
+        // Each painted block's rect, by index (for the picked box's outline).
+        let mut block_rects: Vec<(usize, Rect)> = Vec::new();
 
-        let draw_blocks = |after: Option<usize>, y: &mut f32, ui: &mut Ui, heights: &mut Heights| {
-            for (b, &key) in blocks.iter().zip(&card_keys).filter(|(b, _)| b.after == after) {
+        let draw_blocks = |after: Option<usize>, y: &mut f32, ui: &mut Ui, heights: &mut Heights, rects: &mut Vec<(usize, Rect)>| {
+            for (i, (b, &key)) in blocks.iter().zip(&card_keys).enumerate().filter(|(_, (b, _))| b.after == after) {
                 if *y > rect.bottom() {
                     break;
                 }
@@ -484,6 +591,7 @@ impl CodeView<'_> {
                     heights.cards.insert(key, painted);
                     ui.ctx().request_repaint();
                 }
+                rects.push((i, Rect::from_min_size(at, Vec2::new(block_width, painted))));
                 *y += h + BLOCK_GAP;
             }
         };
@@ -494,7 +602,7 @@ impl CodeView<'_> {
                 editor_rect = Some(Rect::from_min_size(Pos2::new(rect.left() + gutter + 10.0, y + BLOCK_TOP), Vec2::new(block_width, editor_h)));
                 y += editor_h + EDITOR_GAP;
             }
-            draw_blocks(None, &mut y, ui, &mut state.heights);
+            draw_blocks(None, &mut y, ui, &mut state.heights, &mut block_rects);
         }
         for idx in state.top..n {
             if y > rect.bottom() {
@@ -628,13 +736,25 @@ impl CodeView<'_> {
             if field == Some(false) {
                 place_field(&mut y);
             }
-            draw_blocks(Some(idx), &mut y, ui, &mut state.heights);
+            draw_blocks(Some(idx), &mut y, ui, &mut state.heights, &mut block_rects);
             if field == Some(true) {
                 place_field(&mut y);
             }
         }
         if n == 0 {
             painter.text(Pos2::new(text_x, rect.top() + 8.0), egui::Align2::LEFT_TOP, "(empty)", font.clone(), theme::DIM);
+        }
+
+        // ---- the picked box: an outline, and its keys on a pill.
+        if let Some(b) = state.picked(boxes, vim.line).filter(|_| focused && editor.is_none()).map(|i| &boxes[i]) {
+            let r = match &b.at {
+                BoxAt::Blocks(range) => block_rects.iter().filter(|(i, _)| range.contains(i)).map(|(_, r)| *r).reduce(|a, r| a.union(r)),
+                // The entry card, as its row draws it (`layout_row`).
+                BoxAt::Row => row_hits.iter().find(|(_, i)| *i == b.row).map(|(r, _)| Rect::from_min_max(Pos2::new(text_x + cw * 0.8 - 4.0, r.top() + 2.0), Pos2::new(rect.right() - 14.0, r.bottom() - 2.0))),
+            };
+            if let Some(r) = r {
+                draw_box_focus(&painter, r, &b.hint, font_size);
+            }
         }
 
         // ---- editor: it slides under the edges like a block. A focused field
@@ -964,6 +1084,23 @@ fn draw_card(painter: &egui::Painter, paint: bool, b: &Block, at: Pos2, width: f
     y + CARD_PAD_Y - at.y
 }
 
+/// The picked box's outline (`r` grown by 3 px) and `hint` on a pill on its
+/// bottom edge, at the right. The pill sits half in the gap under the box, so
+/// the box's layout and height don't change.
+fn draw_box_focus(painter: &egui::Painter, r: Rect, hint: &str, font_size: f32) {
+    let r = r.expand(3.0);
+    painter.rect_stroke(r, 6.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Outside);
+    if hint.is_empty() {
+        return;
+    }
+    let galley = painter.layout_no_wrap(hint.to_string(), theme::ui_font(font_size - 2.0), theme::MUTED);
+    let size = galley.size() + Vec2::new(12.0, 4.0);
+    let pill = Rect::from_min_size(Pos2::new(r.right() - 12.0 - size.x, r.bottom() - size.y / 2.0), size);
+    painter.rect_filled(pill, 4.0, theme::PANEL);
+    painter.rect_stroke(pill, 4.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+    painter.galley(pill.min + Vec2::new(6.0, 2.0), galley, theme::MUTED);
+}
+
 /// What the vim actions of one press do to the view; the rest go to the owner.
 fn apply(acts: Vec<VimAction>, cur: usize, (n, height): (usize, f32), state: &mut ViewState, geo: &Geometry, ui: &mut Ui, out: &mut Output) {
     for a in acts {
@@ -1079,5 +1216,27 @@ mod tests {
         assert_eq!(nearest_visible(&rows, 3, H), 3);
         assert_eq!(nearest_visible(&rows, 7, H), 3);
         assert_eq!(nearest_visible(&rows, 1, H), 3);
+    }
+
+    #[test]
+    fn j_and_k_walk_a_lines_boxes() {
+        let span = |row| BoxSpan { row, at: BoxAt::Row, hint: String::new() };
+        // Row 3 owns two boxes, row 5 one.
+        let boxes = [span(3), span(3), span(5)];
+        assert_eq!((step_box(&boxes, 3, 0, true), step_box(&boxes, 3, 1, true)), (Some(1), None), "j: the next box, then off the line");
+        assert_eq!((step_box(&boxes, 3, 1, false), step_box(&boxes, 3, 0, false)), (Some(0), None), "k: the box before, then off the line");
+        assert_eq!((step_box(&boxes, 5, 0, true), step_box(&boxes, 4, 0, false)), (None, None));
+
+        let mut st = ViewState::default();
+        assert_eq!(st.picked(&boxes, 3), None, "nothing picked before the cursor is there");
+        st.repick(&boxes, 2);
+        st.repick(&boxes, 3);
+        assert_eq!(st.picked(&boxes, 3), Some(0), "down onto a line: its first box");
+        st.repick(&boxes, 4);
+        assert_eq!(st.picked(&boxes, 4), None, "a line without boxes");
+        st.repick(&boxes, 3);
+        assert_eq!(st.picked(&boxes, 3), Some(1), "up from the line below: its last box");
+        st.repick(&boxes, 5);
+        assert_eq!(st.picked(&boxes, 5), Some(2));
     }
 }

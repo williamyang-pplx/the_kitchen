@@ -26,16 +26,25 @@ pub(super) struct OverlayCache {
     diags: Vec<(usize, usize, Severity, String)>,
 }
 
-/// The open file's comment cards and their ids (see `comment_blocks`),
-/// rebuilt only when the decorations, the file or its doc changed (a
-/// thread shown or hidden sets `key` to None).
+/// The open file's comment cards and what their boxes act on (see
+/// `comment_blocks`), rebuilt only when the decorations, the file or its
+/// doc changed (a thread shown or hidden sets `key` to None).
 #[derive(Default)]
 pub(super) struct CommentsCache {
     /// (decorations generation, file, `doc_rev`, cards' stamp, open picker)
     /// they were built at; None builds them again.
     pub key: Option<(Option<u64>, Option<String>, u64, (u64, u64), Option<String>)>,
     pub blocks: Vec<Block>,
-    pub ids: Vec<Option<String>>,
+    pub refs: Vec<ThreadRef>,
+}
+
+/// What a comment's box acts on: its id (`reply_to`, and `resolve`'s `id`),
+/// whether it is resolved (None: it can't be), and its first post's link.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct ThreadRef {
+    pub id: Option<String>,
+    pub resolved: Option<bool>,
+    pub url: Option<String>,
 }
 
 /// File contents plus a size/mtime stamp, in one round trip.
@@ -263,10 +272,10 @@ impl Viewer {
         self.picker = Some((PickerKind::Defs(locs), Picker::new(format!("diagnostics in {path}"), items)));
     }
 
-    /// Plugin comments on the open file as blocks under their rows, with
-    /// their ids. A collapsed thread not in `expanded_threads` is drawn as
+    /// Plugin comments on the open file as blocks under their rows, each
+    /// with what its box acts on. A collapsed thread not in `expanded_threads` is drawn as
     /// its header. Old-side lines only map onto a diff.
-    pub(super) fn comment_blocks(&self) -> Vec<(Block, Option<String>)> {
+    pub(super) fn comment_blocks(&self) -> Vec<(Block, ThreadRef)> {
         let Some(plugins) = self.engine.plugins() else { return Vec::new() };
         let Some(path) = self.current.as_ref().filter(|_| !self.browsing && !self.outline) else { return Vec::new() };
         let Some(decor) = plugins.decor.get(&self.file_key(path)) else { return Vec::new() };
@@ -294,7 +303,7 @@ impl Viewer {
                     card,
                     ..Default::default()
                 };
-                (block, c.id.clone())
+                (block, ThreadRef { id: c.id.clone(), resolved: c.resolved, url: c.post.url.clone() })
             })
             .collect()
     }
@@ -335,8 +344,8 @@ impl Viewer {
         if self.comments.key == key {
             return;
         }
-        let (blocks, ids) = self.comment_blocks().into_iter().unzip();
-        self.comments = CommentsCache { key, blocks, ids };
+        let (blocks, refs) = self.comment_blocks().into_iter().unzip();
+        self.comments = CommentsCache { key, blocks, refs };
     }
 
     /// The doc row showing line `n` of `side` (a fold row if it is folded: a
@@ -393,7 +402,7 @@ impl Viewer {
         }
         let (start, end) = self.vim.visual_lines().unwrap_or((self.vim.line, self.vim.line));
         self.refresh_comments();
-        let thread = self.comments.blocks.iter().zip(&self.comments.ids).find(|(b, id)| b.after == Some(end) && id.is_some()).map(|(b, id)| (b.clone(), id.clone()));
+        let thread = self.comments.blocks.iter().zip(&self.comments.refs).find(|(b, r)| b.after == Some(end) && r.id.is_some()).map(|(b, r)| (b.clone(), r.id.clone()));
         let (first, last) = (self.row_line(start, false).1.unwrap_or(start + 1), self.row_line(end, true).1.unwrap_or(end + 1));
         let what = match &thread {
             Some((b, _)) => format!("Reply to {}", b.title),

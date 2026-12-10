@@ -88,7 +88,7 @@ enabled = false
 
 Extra plugin folders: settings `plugin_dirs` (e.g. `~/Documents/dotfiles/kitchen-plugins`).
 
-## API (level 20)
+## API (level 21)
 
 A manifest's `api = N` is the level it needs: a kitchen with a lower level
 refuses the plugin (logged).
@@ -109,6 +109,7 @@ kitchen.on("comment", function(ev) end)       -- ⌘M … ⌘Enter in the viewer
 kitchen.on("dashboard", function(ev) end)     -- a dashboard was shown / hidden (see Dashboard)
 kitchen.on("conversation", function(ev) end)  -- a PR's description or comments was shown / hidden (see Conversation)
 kitchen.on("react", function(ev) end)         -- a reaction picked on a comment card (see Cards)
+kitchen.on("resolve", function(ev) end)       -- x / u on a highlighted review thread (see Comments)
 ```
 
 `ev.file = {host, worktree, path, abs}` identifies the file (pass it back to
@@ -433,6 +434,16 @@ end)
   the first line), shows it; zc or another click hides it again. The viewer
   keeps what you opened while it lives. `plugins/github` collapses Outdated
   and Resolved threads.
+* The box under the cursor line (a comment, or a ⌘⇧A answer) is outlined,
+  with the keys that work on it on a pill at its edge; on a line with
+  several, j / k step through them. x resolves a thread (or closes an
+  answer), u unresolves it, yy copies its first post's `url` (see Cards).
+* A comment with an `id` and `resolved = true | false` is a thread x and u
+  act on: they send `resolve`,
+  `ev = { id, resolve, file = { host, worktree, path, abs }, tab }`. The
+  plugin changes it and sets the comments again; `plugins/github` shows the
+  change at once (a resolved thread collapses) and puts it back if GitHub
+  refuses. Without `resolved`, x and u do nothing.
 * On a PR's Comments page the box posts to the PR's thread:
   `ev = { conversation = true, file = { host, worktree }, text, tab }`, no
   path or line (see Conversation).
@@ -485,7 +496,8 @@ kitchen.on("conversation", function(ev) end)   -- ev = { host, worktree, tab, op
   at = "2026-12-04T12:03:00Z", verb = "commented",
   labels = { { text = "Member" }, { text = "plan ready", tone = "success" } },   -- tone: accent, success, attention, danger
   reactions = { { emoji = "👍", key = "THUMBS_UP", mine = true } },        -- only those someone gave
-  react = "IC_kwDO…" }                                      -- handed back in `react`
+  react = "IC_kwDO…",                                       -- handed back in `react`
+  url = "https://github.com/o/r/pull/1#discussion_r1" }     -- what yy copies
 -- A conversation entry only:  review = "approved" | "changes_requested" | "commented" | "dismissed"
 
 kitchen.reactions({ { emoji = "👍", key = "THUMBS_UP" }, … })   -- what a card's smiley offers
@@ -508,6 +520,8 @@ end)
   `kitchen.reactions` choices on its card; picking one, or clicking a
   reaction pill, sends `react` (`add = false` for one you gave) and closes
   the row. The plugin adds or removes it and sets the posts again.
+* `url` is the post's page: yy copies a thread's first post's, and on the
+  Comments page, the entry's under the cursor.
 * Every rendered Markdown (comments, the PR description, ⌘⇧V files) is
   set in Menlo, like the kitchen's terminal and code view.
 
