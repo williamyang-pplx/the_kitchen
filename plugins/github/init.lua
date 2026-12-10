@@ -319,7 +319,14 @@ end
 -- A check run's or commit status's state as a check's, as GitHub draws it:
 -- passed (or skipped) done, failed failed, in progress running, and not
 -- started yet (queued, waiting, or gone stale) queued. A pending commit
--- status can't say whether it runs: it is queued.
+-- status has only its description to say it runs: Buildkite's "Build #12
+-- started" (after "Build #12 scheduled"), "Stellar Code Review is running";
+-- any other pending one is queued.
+local function status_runs(c)
+  local d = (c.description or ""):lower()
+  return d:find("%f[%a]started%f[%A]") ~= nil or d:find("%f[%a]running%f[%A]") ~= nil or d:find("in progress", 1, true) ~= nil
+end
+
 local function gate_state(c)
   if c.status then -- a check run
     if c.status == "IN_PROGRESS" then
@@ -331,7 +338,12 @@ local function gate_state(c)
     end
     return c.conclusion == "STALE" and "queued" or "failed"
   end
-  return c.state == "SUCCESS" and "done" or (c.state == "PENDING" or c.state == "EXPECTED") and "queued" or "failed"
+  if c.state == "SUCCESS" then
+    return "done"
+  elseif c.state == "PENDING" then
+    return status_runs(c) and "running" or "queued"
+  end
+  return c.state == "EXPECTED" and "queued" or "failed"
 end
 
 -- The check runs and statuses on PR `p`'s last commit (GraphQL nodes).

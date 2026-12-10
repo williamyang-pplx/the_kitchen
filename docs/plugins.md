@@ -363,7 +363,8 @@ author), a `name` (`team = true` draws it in that team's own color), a
 on hover). Its `gates` follow under "Checks": what blocks the PR's merge,
 each a `state`, a `label`, and a `note` shown on hover, or one done row
 saying nothing does. A CI check's `state` draws as GitHub draws it: `"queued"`
-(not started, or stale) a yellow dot, `"running"` a yellow arc that turns
+(not started, or stale; a pending commit status whose description doesn't
+say it started or is running) a yellow dot, `"running"` a yellow arc that turns
 with the working rings, `"failed"` a red cross; a `"merging"` gate (the merge-queue icon, in yellow)
 says where the PR is in a merge queue. Its `labels` follow under "Labels": a pill each in
 its `color` (`#rrggbb`), its `description` on hover. Its `comments` (each a
