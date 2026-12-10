@@ -160,8 +160,16 @@ pub fn pr_icon(painter: &egui::Painter, rect: egui::Rect, state: PrState) {
 
 /// GitHub's git-merge-queue octicon in `color`, filling the square `rect`:
 /// on its 16-unit grid, two queued dots, a stem down into the base's ring,
-/// and the head's ring on the right.
+/// and the head's ring on the right. On the working rings' clock (`spin`) it
+/// flashes: it brightens, and a ring around it swells out and fades.
 fn merge_queue_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let spin = spin(painter.ctx()).unwrap_or(0.0);
+    let swell = (spin * std::f32::consts::PI).sin();
+    if swell > 0.0 {
+        let radius = rect.width() * (0.55 + 0.2 * spin);
+        painter.circle_stroke(rect.center(), radius, egui::Stroke::new(rect.width() / 12.0, color.gamma_multiply(0.8 * swell)));
+    }
+    let color = color.lerp_to_gamma(Color32::WHITE, 0.35 * swell);
     let unit = rect.width() / 16.0;
     let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * unit;
     let stroke = egui::Stroke::new(1.5 * unit, color);
