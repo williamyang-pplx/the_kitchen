@@ -68,6 +68,16 @@ function M.hosts(workspaces)
   return hosts, ws_of
 end
 
+-- Whether `pmset -g systemstate` (exit `code`, `stdout`) says the mac is in a
+-- dark wake: a few seconds awake with the lid closed, no display ("Current
+-- System Capabilities are: CPU Network", no Graphics), and then back to
+-- sleep. False when the output can't be read, so a pmset change can't stop
+-- every refresh.
+function M.dark_wake(code, stdout)
+  local caps = code == 0 and (stdout or ""):match("Current System Capabilities are:([^\r\n]*)") or nil
+  return caps ~= nil and not caps:find("Graphics", 1, true)
+end
+
 -- The token syncs' schedule: a `pass` timer every config.interval_minutes
 -- (default 5) that calls pass(manual) and returns its stats, a `run` command
 -- for a pass now (manual = true), and a `new-hosts` poll that starts a pass

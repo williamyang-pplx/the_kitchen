@@ -1005,7 +1005,7 @@ mod tests {
         lua.globals().get::<mlua::Table>("package").unwrap().get::<mlua::Table>("preload").unwrap().set("kitchen.util", load).unwrap();
     }
 
-    /// kitchen.util: shell quoting, sizes, paths, job errors and devbox hosts.
+    /// kitchen.util: shell quoting, sizes, paths, job errors, devbox hosts and dark wakes.
     #[test]
     fn util_lua_helpers() {
         use mlua::LuaSerdeExt;
@@ -1038,6 +1038,11 @@ mod tests {
         let (hosts, ws_of): (mlua::Value, mlua::Value) = f("hosts").call(workspaces).unwrap();
         assert_eq!(to_json(hosts), serde_json::json!(["box-a", "box-b"]));
         assert_eq!(to_json(ws_of), serde_json::json!({ "box-a": ["w2", "w4"], "box-b": ["w3"] }));
+        let dark = |code: i32, out: &str| -> bool { f("dark_wake").call((code, out)).unwrap() };
+        assert!(dark(0, "Current System Capabilities are: CPU Network \nCurrent Power State: 4\n"), "no Graphics");
+        assert!(!dark(0, "Current System Capabilities are: CPU Graphics Audio Network \nCurrent Power State: 4\n"), "awake");
+        assert!(!dark(1, "Current System Capabilities are: CPU Network \n"), "pmset failed");
+        assert!(!dark(0, "something else\n"), "unreadable output");
     }
 
     /// markdown: the document is one Markdown row, front matter as a yaml block.
@@ -2406,12 +2411,6 @@ end)
         assert_eq!(status(1, "", "No MCP server named \"x\". Configured servers: a"), "missing");
         assert_eq!(status(0, "  Status: ⚠ Needs authentication\n", ""), "⚠ Needs authentication");
         assert_eq!(status(127, "", "sh: claude: not found"), "unknown");
-
-        let dark = |code: i32, out: &str| -> bool { f("dark_wake").call((code, out)).unwrap() };
-        assert!(dark(0, "Current System Capabilities are: CPU Network \nCurrent Power State: 4\n"), "no Graphics");
-        assert!(!dark(0, "Current System Capabilities are: CPU Graphics Audio Network \nCurrent Power State: 4\n"), "awake");
-        assert!(!dark(1, "Current System Capabilities are: CPU Network \n"), "pmset failed");
-        assert!(!dark(0, "something else\n"), "unreadable output");
     }
 
     /// mcp-token-sync: MERGE_PY against a temp HOME — creates the file (600),

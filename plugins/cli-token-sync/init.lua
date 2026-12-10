@@ -20,6 +20,10 @@
 -- second user of the mac's chain would log the mac out. A refresh token a box
 -- got from its own login stays, so that box carries on while the mac sleeps.
 -- A devbox workspace that opens is pushed to within 10 s, not at the next pass.
+-- No pass runs in a dark wake (util.dark_wake): the mac sleeps again within
+-- seconds, so a refresh request is sent but its answer is lost, the refresh
+-- token is spent, and the login with it. The boxes lose nothing by waiting:
+-- a token changes only when the mac refreshes it.
 --
 -- Token values never reach a log, a toast or the dashboard.
 
@@ -182,6 +186,11 @@ end
 -- One pass (see the header). Returns the dashboard stats and per-workspace
 -- stats { [ws_id] = { pushed = <sources> } or { failed = "…" } }.
 local function pass(was_manual)
+  local res = kitchen.run_sync({ host = "local", timeout = 10, cmd = { "pmset", "-g", "systemstate" } })
+  if util.dark_wake(res.code, res.stdout) then
+    kitchen.log("dark wake: skipped the pass, so no login is refreshed while the mac sleeps")
+    return { skipped = "dark wake" }, {}
+  end
   local window = math.max(1, tonumber(kitchen.config.refresh_minutes) or 15) * 60
   local warn_days = tonumber(kitchen.config.warn_days) or 7
   local hosts, ws_of = util.hosts(kitchen.workspaces())

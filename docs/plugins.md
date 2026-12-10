@@ -51,7 +51,9 @@ clears those servers from Claude's needs-auth cache there; a newly opened
 devbox workspace is pushed to within 10 seconds; Claude on the mac stays the
 only one that refreshes) and `cli-token-sync` (every 5 minutes,
 refreshes the mac's logins of OAuth CLIs when a token has 15 minutes or less
-left (12 hours for Serval), the way each CLI does it, and copies their access tokens, without
+left (12 hours for Serval), the way each CLI does it, but not while the mac is
+in a dark wake (asleep, awake for seconds), when a refresh's answer can be lost
+and the login with it, and copies their access tokens, without
 refresh tokens, to every devbox with an open workspace; a box's own refresh
 token stays. Each CLI is a source in `lua/sources/`: `shipyard`
 (`bin/shipyard`'s Okta login in `tokens.json`, into
