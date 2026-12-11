@@ -269,7 +269,11 @@ pub struct Viewer {
     files: HashMap<String, FileData>,
     bases: HashMap<String, BaseData>,
     loading: HashSet<String>,
-    load_errors: HashMap<String, String>,
+    /// Files whose read failed: the error, and the size/mtime stamp a
+    /// re-read was last tried at (None: not tried yet). `check_fresh`
+    /// keeps stat-ing the current one and reads it again when its stamp
+    /// changes.
+    load_errors: HashMap<String, (String, Option<String>)>,
     /// A read found the worktree gone (see [`Viewer::take_worktree_gone`]).
     worktree_gone: bool,
 
@@ -698,10 +702,12 @@ impl Viewer {
                                     p.file_loaded(self.file_key(&path), std::sync::Arc::from(data.text.as_str()), changed);
                                 }
                             }
+                            self.load_errors.remove(&path);
                             self.files.insert(path.clone(), data);
                         }
                         Err(e) => {
-                            self.load_errors.insert(path.clone(), e);
+                            let tried = self.load_errors.remove(&path).and_then(|(_, m)| m);
+                            self.load_errors.insert(path.clone(), (e, tried));
                         }
                     }
                     self.doc_key = None;
@@ -725,6 +731,17 @@ impl Viewer {
                 }
                 Msg::Stat { path, meta } => {
                     self.stat_pending = false;
+                    // A file that failed to read (it was missing while a
+                    // commit was being made) and is now on disk: read it
+                    // again, once per change of its stamp.
+                    if let (Some(m), Some((_, tried))) = (&meta, self.load_errors.get_mut(&path))
+                        && tried.as_ref() != Some(m)
+                        && !self.loading.contains(&path)
+                    {
+                        *tried = Some(m.clone());
+                        self.read_file(&path);
+                        continue;
+                    }
                     let known = self.files.get(&path).map(|f| f.meta.clone());
                     if meta.is_some() && known.is_some() && meta != known && !self.loading.contains(&path) {
                         self.reloading.insert(path.clone());
@@ -1578,7 +1595,7 @@ impl Viewer {
                 k => format!("{k} to open a file"),
             }, false)),
             (Some(p), _) if !self.files.contains_key(p) => Some(match self.load_errors.get(p) {
-                Some(e) => (format!("cannot read {p}: {e}"), false),
+                Some((e, _)) => (format!("cannot read {p}: {e}"), false),
                 None => (format!("loading {p}…"), true),
             }),
             _ => None,
@@ -2803,6 +2820,29 @@ mod tests {
         v.command(PanelCmd::Open { path: Some("a.rs".into()), line: None, diff: None });
         settle(&mut v, "a.rs");
         assert_eq!(added(&v), 1, "the next changed file is a diff");
+    }
+
+    /// A file that was missing when the viewer read it (an agent mid-way
+    /// through rewriting it) loads once it is back on disk, instead of
+    /// showing the read error until the kitchen restarts.
+    #[test]
+    fn missing_file_loads_once_it_is_back() {
+        let h = Harness::new(TestRepo::new("seq 1 3 > a.rs"));
+        let mut v = h.viewer();
+        h.settle(&mut v, &|v| v.index.is_some());
+        v.command(PanelCmd::Open { path: Some("b.rs".into()), line: None, diff: None });
+        h.settle(&mut v, &|v| v.load_errors.contains_key("b.rs"));
+        // Still missing: the stat finds nothing and the error stays.
+        let due = std::time::Duration::from_secs(10);
+        v.stat_at -= due;
+        h.settle(&mut v, &|v| !v.stat_pending && v.stat_at.elapsed() < due);
+        assert!(v.load_errors.contains_key("b.rs") && !v.files.contains_key("b.rs"));
+
+        h.repo.sh("echo back > b.rs");
+        v.stat_at -= due;
+        h.settle(&mut v, &|v| v.files.contains_key("b.rs"));
+        assert!(v.load_errors.is_empty());
+        assert_eq!(v.files["b.rs"].text, "back\n");
     }
 
     /// ⌘M … ⌘Enter hands the comment to the `comment` listener with its

@@ -130,9 +130,10 @@ impl Viewer {
         crate::hidden::active() || self.engine.ctx.input(|i| i.focused)
     }
 
-    /// Re-stat the current file every few seconds; a change re-reads it.
+    /// Re-stat the current file every few seconds; a change re-reads it,
+    /// and so does a file that failed to read showing up on disk.
     pub(super) fn check_fresh(&mut self) {
-        let Some(path) = self.current.clone().filter(|p| self.files.contains_key(p)) else { return };
+        let Some(path) = self.current.clone().filter(|p| self.files.contains_key(p) || self.load_errors.contains_key(p)) else { return };
         if !self.window_focused() {
             return;
         }
