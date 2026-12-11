@@ -296,7 +296,7 @@ impl KitchenApp {
                 }
                 UiCommand::Compose { tab_id, text } => {
                     self.open_side_for(&tab_id, SideKind::Viewer);
-                    self.panel_command_for(&tab_id, SideKind::Viewer, PanelCmd::CommentOnPr { text: Some(text) });
+                    self.panel_command_for(&tab_id, SideKind::Viewer, PanelCmd::CommentOnPr { text });
                 }
             }
         }
@@ -402,7 +402,6 @@ impl KitchenApp {
             Action::FilePicker => self.side_command(PanelCmd::FilePicker),
             Action::OpenPlan => self.open_side(SideKind::Plan, Some(PanelCmd::Reload)),
             Action::Comment => self.side_command(PanelCmd::Comment),
-            Action::CommentOnPr => self.side_command(PanelCmd::CommentOnPr { text: None }),
             Action::Ask => self.side_command(PanelCmd::Ask),
             Action::Submit => self.side_command(PanelCmd::Submit),
             Action::ToggleDiff => self.side_command(PanelCmd::ToggleDiff),

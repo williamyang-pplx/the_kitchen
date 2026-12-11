@@ -1350,7 +1350,7 @@ impl Viewer {
     pub fn command(&mut self, cmd: PanelCmd) {
         match cmd {
             PanelCmd::Comment => self.start_comment(),
-            PanelCmd::CommentOnPr { text } => self.comment_on_pr(text.unwrap_or_default()),
+            PanelCmd::CommentOnPr { text } => self.comment_on_pr(text),
             PanelCmd::Ask => self.start_ask(),
             // Submit after this frame's typing reaches the editor.
             PanelCmd::Submit if self.editor.is_some() => self.submit_pending = true,
@@ -2200,10 +2200,10 @@ fn pr_page_row(ui: &mut Ui, page: usize, label: &str, comments: Option<usize>, c
     ui.add_space(2.0);
     let (text, hover) = match (page, comments) {
         (0, _) => (label.to_string(), "The PR's description, as on GitHub"),
-        (_, Some(0)) => ("No comments yet".to_string(), "The PR's thread (⌘⇧M comments on the PR)"),
-        (_, Some(1)) => ("1 comment".to_string(), "The PR's thread (⌘⇧M comments on the PR)"),
-        (_, Some(n)) => (format!("{n} comments"), "The PR's thread (⌘⇧M comments on the PR)"),
-        (_, None) => ("The PR's thread".to_string(), "The PR's thread (⌘⇧M comments on the PR)"),
+        (_, Some(0)) => ("No comments yet".to_string(), "The PR's thread (⌘M there comments on the PR)"),
+        (_, Some(1)) => ("1 comment".to_string(), "The PR's thread (⌘M there comments on the PR)"),
+        (_, Some(n)) => (format!("{n} comments"), "The PR's thread (⌘M there comments on the PR)"),
+        (_, None) => ("The PR's thread".to_string(), "The PR's thread (⌘M there comments on the PR)"),
     };
     let text = RichText::new(text).font(theme::ui_font(theme::TEXT_BODY)).color(if open { theme::TEXT } else { theme::MUTED });
     let r = row(ui, cursor, open, text).on_hover_text(hover);

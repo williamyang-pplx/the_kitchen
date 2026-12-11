@@ -5,9 +5,8 @@
 //! summaries), newest first. It opens on the newest entry, at the top, and
 //! keeps the cursor on its entry as entries arrive; long entries are
 //! clipped until expanded (Enter, zo / zc, zR / zM). ⌘M on either page
-//! (⌘⇧M from any page of the PR, `kitchen.conversation.compose` from a
-//! plugin) opens a comment box under the newest entry, with the plugins'
-//! suggestions below it.
+//! (or `kitchen.conversation.compose` from a plugin) opens a comment box
+//! under the newest entry, with the plugins' suggestions below it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -268,8 +267,8 @@ impl Viewer {
         self.doc_key = None;
     }
 
-    /// ⌘⇧M (`text` empty) or `kitchen.conversation.compose`: the PR's
-    /// Comments page with its comment box open, filled with `text`.
+    /// ⌘M on a PR page (`text` empty) or `kitchen.conversation.compose`:
+    /// the PR's Comments page with its comment box open, filled with `text`.
     pub(super) fn comment_on_pr(&mut self, text: String) {
         if self.described_entry().is_none() {
             self.status = Some(("the viewer isn't showing a PR (paste a PR link into ⌘⇧P)".into(), false));
@@ -347,8 +346,8 @@ mod tests {
     /// top; Enter /
     /// zc show and clip a long one; an entry that arrives keeps the cursor on
     /// its entry; ⌘M opens the box under the newest entry and ⌘Enter hands
-    /// the plugins a `conversation` comment; ⌘⇧M from a file opens the
-    /// page with the box, and a plugin's compose fills it.
+    /// the plugins a `conversation` comment; a plugin's compose from a file
+    /// opens the page with the box filled in.
     #[test]
     fn the_page_scrolls_expands_and_takes_comments() {
         use crate::panels::PanelCmd;
@@ -439,11 +438,11 @@ end)"#,
         assert_eq!(v.vim.line, 0, "from the newest, the cursor follows to the new one");
         assert!(v.doc.lines[0].render.as_ref().unwrap().markdown.ends_with("atlantis plan"), "a plain entry (no author): its title and body");
 
-        // ⌘⇧M from a file, with text (a plugin's compose): the page, the box filled in.
+        // A plugin's compose from a file: the page, the box filled in.
         v.command(PanelCmd::NextFile);
         h.settle(&mut v, &|v| v.current.as_deref() == Some("a"));
         assert!(!v.describing && !v.conv_doc);
-        v.command(PanelCmd::CommentOnPr { text: Some("atlantis apply ".into()) });
+        v.command(PanelCmd::CommentOnPr { text: "atlantis apply ".into() });
         h.settle(&mut v, &|v| v.editor.is_some());
         assert!(v.describing && v.pr_page == 1);
         assert_eq!(v.editor.as_ref().unwrap().text, "atlantis apply ");
@@ -556,7 +555,7 @@ end)"#
         let _ = std::fs::remove_dir_all(&plugins);
     }
 
-    /// ⌘⇧M before the thread has loaded: the box opens atop the page and
+    /// A compose before the thread has loaded: the box opens atop the page and
     /// stays open when the entries arrive under it.
     #[test]
     fn the_box_stays_open_while_the_thread_loads() {
@@ -578,7 +577,7 @@ end)"#
         engine.set_views(set).unwrap();
         let mut v = h.viewer();
         h.settle(&mut v, &|v| v.current.as_deref() == Some("a") && v.bases.contains_key("a") && !engine.plugins().unwrap().listeners("comment").is_empty());
-        v.command(PanelCmd::CommentOnPr { text: None });
+        v.command(PanelCmd::CommentOnPr { text: String::new() });
         h.settle(&mut v, &|v| v.editor.is_some());
         for _ in 0..3 {
             h.frame(&mut v);
@@ -592,12 +591,12 @@ end)"#
         assert!(v.editor.as_ref().is_some_and(|e| e.top), "and the box is still open atop them");
         assert_eq!((v.view.top, v.view.offset), (0, 0.0), "and in view, above the newest");
 
-        // ⌘⇧M again over a tall newest entry: the view goes to the top, so the box shows.
+        // A compose again over a tall newest entry: the view goes to the top, so the box shows.
         let long = (0..200).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n\n");
         v.editor = None;
         store.set("test", v.pr_view(), Conversation { entries: vec![entry("a", "hi"), entry("z", &long)], ..Default::default() });
         h.frame(&mut v);
-        v.command(PanelCmd::CommentOnPr { text: None });
+        v.command(PanelCmd::CommentOnPr { text: String::new() });
         for _ in 0..3 {
             h.frame(&mut v);
         }

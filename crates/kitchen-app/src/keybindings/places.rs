@@ -312,13 +312,12 @@ static PANEL: [ActionDef; 6] = [
     app("focus_terminal", Action::FocusTerminal, "back to the terminal"),
 ];
 
-static VIEWER: [ActionDef; 6] = [
+static VIEWER: [ActionDef; 5] = [
     app("file_picker", Action::FilePicker, "find a file"),
     app("focus_file_list", Action::FocusFileList, "to the file list"),
     app("focus_code", Action::FocusCode, "to the code"),
     app("next_file", Action::NextFile, "next changed file"),
     app("prev_file", Action::PrevFile, "previous changed file"),
-    app("comment_on_pr", Action::CommentOnPr, "comment on the PR (its Comments page)"),
 ];
 
 static VIM: [ActionDef; 64] = [

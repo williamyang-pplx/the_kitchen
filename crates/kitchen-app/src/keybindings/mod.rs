@@ -754,12 +754,11 @@ mod tests {
         assert_eq!(km.lookup(KeyFocus::ViewerInput, &enter), Some(&Cmd::Field(FieldCmd::Submit)));
     }
 
-    /// The Comments page's keys: ⌘⇧M in the viewer, and the comment
-    /// box's suggestion keys in its field (zc: the vim tests).
+    /// The Comments page's comment box: its suggestion keys in its field
+    /// (zc: the vim tests).
     #[test]
     fn conversation_keys_have_defaults() {
         let km = Keymap::defaults();
-        assert_eq!(km.lookup(KeyFocus::Viewer, &chord("cmd+shift+m")), Some(&Cmd::App(Action::CommentOnPr)));
         let key = |key, ctrl| Press::Key { key, mods: Mods { ctrl, ..Default::default() } };
         assert_eq!(km.lookup(KeyFocus::ViewerInput, &key(Key::Space, true)), Some(&Cmd::Field(FieldCmd::Suggest)));
         assert_eq!(km.lookup(KeyFocus::ViewerInput, &key(Key::Tab, false)), Some(&Cmd::Field(FieldCmd::AcceptSuggestion)));

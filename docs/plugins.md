@@ -474,7 +474,7 @@ kitchen.on("conversation", function(ev) end)   -- ev = { host, worktree, tab, op
   An entry with more than 30 lines or a `<details>` block is clipped to 20
   rows until Enter (zo) shows it all, with its `<details>` open; zc, zR and
   zM clip and show again.
-* ⌘M on either page, ⌘⇧M from any page of the PR, or `compose` opens the box
+* ⌘M on either page, or `compose`, opens the box
   atop the page, above the newest entry; ⌘Enter sends `comment` with `conversation = true`.
   Under the box, the `suggestions` whose `text` holds every word of the
   box's first line drop down as it changes (⌃Space shows or hides them,

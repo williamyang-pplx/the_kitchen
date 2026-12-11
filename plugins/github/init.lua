@@ -14,7 +14,7 @@
 -- comment bubble on each changed file with unresolved review threads (not
 -- outdated; their number when there are 2 or more), a Description row (the PR's description) and a Comments row below it (⌥K
 -- from the first file: its thread, comments and review summaries), rendered
--- as on GitHub; the thread is re-read every 15 s while either is shown. ⌘M there (⌘⇧M from any page of the PR) posts to
+-- as on GitHub; the thread is re-read every 15 s while either is shown. ⌘M there posts to
 -- the thread; \ap, \aa and \au fill the box with an Atlantis command, and
 -- the box suggests each project's plan / apply from Atlantis's latest
 -- comments. Comments draw as GitHub's cards (pictures, roles, Atlantis
