@@ -265,17 +265,17 @@ pub fn filetype_of(path: &str) -> String {
 pub enum ToPlugin {
     File(Arc<FileEvent>),
     Invoke { command: String, ctx: serde_json::Value },
-    JobDone { generation: u64, callback: u64, result: jobs::JobResult },
+    JobDone { callback: u64, result: jobs::JobResult },
     /// The answer to a `kitchen.pick`: the chosen item (0-based), None on Esc.
-    Picked { generation: u64, callback: u64, choice: Option<usize> },
+    Picked { callback: u64, choice: Option<usize> },
     /// Answer a viewer query; the plugin replies via [`PluginHost::reply`].
     Provide { kind: String, request: u64, ctx: serde_json::Value },
     /// An [`EMITTED`] event for its `kitchen.on` handlers.
     Event { name: String, value: serde_json::Value },
-    ProcOut { generation: u64, proc: u64, stream: procs::Stream, data: Vec<u8> },
-    ProcExit { generation: u64, proc: u64, code: i32 },
+    ProcOut { proc: u64, stream: procs::Stream, data: Vec<u8> },
+    ProcExit { proc: u64, code: i32 },
     /// Run timer `name` (a `kitchen.every` fn); report back with [`PluginHost::timer_done`].
-    Timer { generation: u64, name: String, run: u64 },
+    Timer { name: String, run: u64 },
     Stop,
 }
 
@@ -606,7 +606,7 @@ impl PluginHost {
     /// gone (reloaded, stopped): nobody gets the answer.
     pub fn picked(&self, pick: &PluginPick, choice: Option<usize>) -> bool {
         let tx = lock(&self.slots).iter().find(|s| s.name == pick.plugin && s.generation == pick.generation).and_then(|s| s.tx.clone());
-        tx.is_some_and(|tx| tx.send(ToPlugin::Picked { generation: pick.generation, callback: pick.callback, choice }).is_ok())
+        tx.is_some_and(|tx| tx.send(ToPlugin::Picked { callback: pick.callback, choice }).is_ok())
     }
 
     /// `plugin`'s pending answers will never come: let the askers fall back.
@@ -780,7 +780,7 @@ impl PluginHost {
     /// Hand a started run to its plugin; if it can't take it, the run ends now.
     fn send_fire(&self, fire: Fire) {
         let tx = lock(&self.slots).iter().find(|s| s.name == fire.plugin && s.generation == fire.generation).and_then(|s| s.tx.clone());
-        let sent = tx.is_some_and(|tx| tx.send(ToPlugin::Timer { generation: fire.generation, name: fire.name.clone(), run: fire.run }).is_ok());
+        let sent = tx.is_some_and(|tx| tx.send(ToPlugin::Timer { name: fire.name.clone(), run: fire.run }).is_ok());
         if !sent {
             self.log(&fire.plugin, &format!("timer {}: the plugin is not running", fire.name));
             self.timer_done(&fire.plugin, &fire.name, fire.run, Err("the plugin is not running".into()));

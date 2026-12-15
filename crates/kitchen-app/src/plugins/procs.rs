@@ -41,8 +41,8 @@ pub struct Proc {
 }
 
 impl Proc {
-    /// Start `spec`; output and exit arrive on `tx` tagged with `id`/`generation`.
-    pub fn spawn(spec: &ProcSpec, id: u64, generation: u64, tx: Sender<ToPlugin>) -> Result<Proc, String> {
+    /// Start `spec`; output and exit arrive on `tx` tagged with `id`.
+    pub fn spawn(spec: &ProcSpec, id: u64, tx: Sender<ToPlugin>) -> Result<Proc, String> {
         if spec.argv.is_empty() {
             return Err("empty command".into());
         }
@@ -76,7 +76,7 @@ impl Proc {
                     match pipe.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            if tx.send(ToPlugin::ProcOut { generation, proc: id, stream, data: buf[..n].to_vec() }).is_err() {
+                            if tx.send(ToPlugin::ProcOut { proc: id, stream, data: buf[..n].to_vec() }).is_err() {
                                 break;
                             }
                         }
@@ -99,7 +99,7 @@ impl Proc {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             };
-            let _ = tx.send(ToPlugin::ProcExit { generation, proc: id, code });
+            let _ = tx.send(ToPlugin::ProcExit { proc: id, code });
         });
         Ok(Proc { child, stdin: Some(win), group })
     }
@@ -160,7 +160,7 @@ mod tests {
     fn streams_and_exits() {
         let (tx, rx) = channel();
         let spec = ProcSpec { host: Host::Local, argv: vec!["sh".into(), "-c".into(), "read x; echo got $x; echo oops >&2; exit 3".into()], cwd: None };
-        let p = Proc::spawn(&spec, 7, 1, tx).unwrap();
+        let p = Proc::spawn(&spec, 7, tx).unwrap();
         assert!(p.write(b"hi\n".to_vec()));
         let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
         while code.is_none() {
@@ -178,7 +178,7 @@ mod tests {
     fn kill_takes_the_group() {
         let (tx, rx) = channel();
         let spec = ProcSpec { host: Host::Local, argv: vec!["sh".into(), "-c".into(), "sleep 60 & echo $!; wait".into()], cwd: None };
-        let p = Proc::spawn(&spec, 1, 1, tx).unwrap();
+        let p = Proc::spawn(&spec, 1, tx).unwrap();
         let mut out = Vec::new();
         let pid: i32 = loop {
             if let ToPlugin::ProcOut { stream: Stream::Stdout, data, .. } = rx.recv_timeout(Duration::from_secs(10)).expect("pid") {
@@ -204,7 +204,7 @@ mod tests {
     fn shutdown_all_lets_processes_exit_first() {
         let (tx, rx) = channel();
         let spec = ProcSpec { host: Host::Local, argv: vec!["sh".into(), "-c".into(), "read x; exit 7".into()], cwd: None };
-        let p = Proc::spawn(&spec, 1, 1, tx).unwrap();
+        let p = Proc::spawn(&spec, 1, tx).unwrap();
         shutdown_all(vec![p], Duration::from_secs(5));
         loop {
             if let ToPlugin::ProcExit { code, .. } = rx.recv_timeout(Duration::from_secs(5)).expect("exit") {
@@ -218,7 +218,7 @@ mod tests {
     fn drop_kills() {
         let (tx, rx) = channel();
         let spec = ProcSpec { host: Host::Local, argv: vec!["sleep".into(), "30".into()], cwd: None };
-        let p = Proc::spawn(&spec, 1, 1, tx).unwrap();
+        let p = Proc::spawn(&spec, 1, tx).unwrap();
         drop(p);
         loop {
             if let ToPlugin::ProcExit { .. } = rx.recv_timeout(Duration::from_secs(5)).expect("exit after kill") {

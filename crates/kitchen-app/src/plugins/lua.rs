@@ -159,10 +159,7 @@ fn run(host: Arc<PluginHost>, name: &str, dir: &Path, config: serde_json::Value,
                     }
                 }
             }
-            ToPlugin::ProcOut { generation: g, proc, stream, data } => {
-                if g != generation {
-                    continue;
-                }
+            ToPlugin::ProcOut { proc, stream, data } => {
                 let r = (|| -> mlua::Result<()> {
                     let cbs: Option<Table> = state(&lua)?.get::<Table>("procs")?.get(proc)?;
                     let key = if stream == Stream::Stdout { "on_stdout" } else { "on_stderr" };
@@ -175,10 +172,7 @@ fn run(host: Arc<PluginHost>, name: &str, dir: &Path, config: serde_json::Value,
                     host.report_error(name, &format!("process output: {e}"));
                 }
             }
-            ToPlugin::ProcExit { generation: g, proc, code } => {
-                if g != generation {
-                    continue;
-                }
+            ToPlugin::ProcExit { proc, code } => {
                 cx.procs.borrow_mut().remove(&proc);
                 let r = (|| -> mlua::Result<()> {
                     let procs: Table = state(&lua)?.get("procs")?;
@@ -193,37 +187,27 @@ fn run(host: Arc<PluginHost>, name: &str, dir: &Path, config: serde_json::Value,
                     host.report_error(name, &format!("process exit: {e}"));
                 }
             }
-            ToPlugin::Timer { generation: g, name: timer, run } => {
-                let out = if g != generation {
-                    Err("sent to an older load of the plugin".to_string())
-                } else {
-                    (|| -> mlua::Result<(serde_json::Value, serde_json::Value)> {
-                        let timers: Table = state(&lua)?.get("timers")?;
-                        let Some(f) = timers.get::<Option<Function>>(timer.as_str())? else {
-                            return Err(mlua::Error::runtime(format!("timer {timer} is not defined")));
-                        };
-                        let (stats, per_ws): (Value, Value) = f.call(())?;
-                        Ok((lua.from_value(stats)?, lua.from_value(per_ws)?))
-                    })()
-                    .map_err(|e| e.to_string())
-                };
+            ToPlugin::Timer { name: timer, run } => {
+                let out = (|| -> mlua::Result<(serde_json::Value, serde_json::Value)> {
+                    let timers: Table = state(&lua)?.get("timers")?;
+                    let Some(f) = timers.get::<Option<Function>>(timer.as_str())? else {
+                        return Err(mlua::Error::runtime(format!("timer {timer} is not defined")));
+                    };
+                    let (stats, per_ws): (Value, Value) = f.call(())?;
+                    Ok((lua.from_value(stats)?, lua.from_value(per_ws)?))
+                })()
+                .map_err(|e| e.to_string());
                 if let Err(e) = &out {
                     host.report_error(name, &format!("timer {timer}: {e}"));
                 }
                 host.timer_done(name, &timer, run, out);
             }
-            ToPlugin::JobDone { generation: g, callback, result } => {
-                if g != generation {
-                    continue; // from before a reload
-                }
+            ToPlugin::JobDone { callback, result } => {
                 if let Err(e) = to_lua(&lua, &result).and_then(|v| call_back(&lua, callback, v)) {
                     host.report_error(name, &format!("job callback: {e}"));
                 }
             }
-            ToPlugin::Picked { generation: g, callback, choice } => {
-                if g != generation {
-                    continue; // from before a reload
-                }
+            ToPlugin::Picked { callback, choice } => {
                 let arg = choice.map_or(Value::Nil, |i| Value::Integer(i as i64 + 1));
                 if let Err(e) = call_back(&lua, callback, arg) {
                     host.report_error(name, &format!("pick callback: {e}"));
@@ -525,10 +509,10 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
                 let callbacks: Table = state(lua)?.get("callbacks")?;
                 callbacks.set(id, cb)?;
             }
-            let (tx, generation) = (c.self_tx.clone(), c.generation);
+            let tx = c.self_tx.clone();
             std::thread::spawn(move || {
                 let result = jobs::run(&spec);
-                let _ = tx.send(ToPlugin::JobDone { generation, callback: id, result });
+                let _ = tx.send(ToPlugin::JobDone { callback: id, result });
             });
             Ok(id)
         })?,
@@ -549,7 +533,7 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
             for key in ["on_stdout", "on_stderr", "on_exit"] {
                 cbs.set(key, t.get::<Option<Function>>(key)?)?;
             }
-            let p = Proc::spawn(&spec, id, c.generation, c.self_tx.clone()).map_err(mlua::Error::runtime)?;
+            let p = Proc::spawn(&spec, id, c.self_tx.clone()).map_err(mlua::Error::runtime)?;
             state(lua)?.get::<Table>("procs")?.set(id, cbs)?;
             c.procs.borrow_mut().insert(id, p);
             Ok(ProcHandle { id, cx: c.clone() })
