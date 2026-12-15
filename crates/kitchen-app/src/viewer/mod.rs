@@ -358,7 +358,7 @@ impl Viewer {
     /// A viewer of the tab's own worktree (the app goes through `at` and its cache).
     #[cfg(test)]
     pub fn new(engine: &Arc<Engine>, ws: &crate::engine::Workspace, tab: &crate::engine::Tab) -> Self {
-        Self::at(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), tab.diff_base(ws))
+        Self::at(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), ws.diff_base())
     }
 
     /// A viewer for tab `tab_id` on any worktree of its host (a PR's, `kitchen.view`).

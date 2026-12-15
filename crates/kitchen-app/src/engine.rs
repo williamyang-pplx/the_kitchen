@@ -116,6 +116,11 @@ impl Workspace {
     pub fn selected(&self) -> Option<&Tab> {
         self.selected_tab.as_deref().and_then(|id| self.tab(id)).or(self.tabs.first())
     }
+
+    /// Rev its tabs' changes are shown against.
+    pub fn diff_base(&self) -> String {
+        diff_base_of(&self.row)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -129,9 +134,9 @@ pub struct Tab {
 }
 
 impl Tab {
-    /// Rev the tab's changes are shown against.
-    pub fn diff_base(&self, ws: &Workspace) -> String {
-        diff_base_of(&ws.row)
+    /// What the tab's viewer shows until one is picked: its worktree vs the diff base.
+    pub fn own_view(&self, ws: &Workspace) -> Shown {
+        (self.row.worktree.clone(), ws.diff_base())
     }
 
     /// The tab runs in the workspace's main checkout (⌘I), not a worktree of
@@ -1127,7 +1132,7 @@ impl Engine {
             }
             None => tab.row.worktree.clone(),
         };
-        Some((worktree, v.at.base.clone().unwrap_or_else(|| tab.diff_base(&ws))))
+        Some((worktree, v.at.base.clone().unwrap_or_else(|| ws.diff_base())))
     }
 
     /// A spare refill is running (tests wait for it before cleaning up).

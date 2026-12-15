@@ -545,7 +545,7 @@ impl KitchenApp {
     fn viewer_key(&self, tab_id: &str) -> Option<(String, Shown)> {
         let shown = match self.shown.get(tab_id) {
             Some(s) => s.clone(),
-            None => self.engine.find_tab(tab_id).map(|(ws, tab)| own_view(&ws, &tab))?,
+            None => self.engine.find_tab(tab_id).map(|(ws, tab)| tab.own_view(&ws))?,
         };
         Some((tab_id.to_string(), shown))
     }
@@ -1683,13 +1683,8 @@ const WARM_RETRY: Duration = Duration::from_secs(120);
 /// free function over just the fields it needs, so a caller can keep
 /// `&self.engine` borrowed for a `PanelCtx`.
 fn tab_viewer<'a>(viewers: &'a mut HashMap<(String, Shown), Viewer>, shown: &HashMap<String, Shown>, engine: &Arc<Engine>, ws: &Workspace, tab: &Tab) -> &'a mut Viewer {
-    let key = shown.get(&tab.row.id).cloned().unwrap_or_else(|| own_view(ws, tab));
+    let key = shown.get(&tab.row.id).cloned().unwrap_or_else(|| tab.own_view(ws));
     viewers.entry((tab.row.id.clone(), key.clone())).or_insert_with(|| Viewer::at(engine, ws.host(), &tab.row.id, key.0, key.1))
-}
-
-/// What a tab's viewer shows until one is picked: its worktree vs its diff base.
-fn own_view(ws: &Workspace, tab: &Tab) -> Shown {
-    (tab.row.worktree.clone(), tab.diff_base(ws))
 }
 
 #[cfg(test)]

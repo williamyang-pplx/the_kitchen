@@ -63,7 +63,7 @@ impl Viewer {
         }
         // The tab's worktree against its diff base, unless a row already is.
         if let Some((ws, tab)) = self.engine.find_tab(&self.tab_id) {
-            let own = (tab.row.worktree.clone(), tab.diff_base(&ws));
+            let own = tab.own_view(&ws);
             if !rows.views.iter().any(|(_, at)| *at == own) {
                 let detail = format!("{} vs {}", tab.row.branch.as_deref().unwrap_or("HEAD"), own.1);
                 push(&mut rows, "This tab", "worktree", &detail, None, View { tab: self.tab_id.clone(), at: ViewAt::default() }, own);
