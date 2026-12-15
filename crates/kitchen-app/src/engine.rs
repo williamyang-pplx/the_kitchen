@@ -2017,9 +2017,6 @@ fn unique_path(host: &Host, path: &str) -> String {
     (2..100).map(|n| format!("{path}-{n}")).find(|p| !host.exists(p)).unwrap_or_else(|| format!("{path}-{}", new_id()))
 }
 
-/// Local tabs point kitchenctl at this app's socket explicitly (it differs
-/// from the default when the app runs with `KITCHEN_STATE_DIR`). Devbox tabs
-/// use the relay's default socket there.
 /// Write `bytes` as `host`'s tab mirror in one round trip: `umask 077`,
 /// `mkdir -p`, then `cat` to a temporary file and `mv` it over `tabs.json`, so
 /// a reader never sees half a file. The mac's goes beside this app's socket
@@ -2034,6 +2031,9 @@ fn write_tabs_mirror(host: &Host, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Local tabs point kitchenctl at this app's socket explicitly (it differs
+/// from the default when the app runs with `KITCHEN_STATE_DIR`). Devbox tabs
+/// use the relay's default socket there.
 fn local_socket_env(host: &Host) -> Option<(String, String)> {
     host.is_local()
         .then(|| (kitchen_proto::ENV_SOCKET.to_string(), kitchen_proto::default_socket_path().display().to_string()))
