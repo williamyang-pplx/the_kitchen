@@ -369,7 +369,7 @@ impl PlanView {
                 self.reload_comments();
                 self.poll_file(true);
             }
-            PanelCmd::ToggleDiff | PanelCmd::ToggleOutline | PanelCmd::FilePicker | PanelCmd::FocusList | PanelCmd::FocusCode | PanelCmd::ToggleFiles | PanelCmd::NextFile | PanelCmd::PrevFile | PanelCmd::Diagnostics | PanelCmd::Render(_) | PanelCmd::Open { .. } | PanelCmd::ViewMenu | PanelCmd::CommentOnPr { .. } => {
+            PanelCmd::ToggleDiff | PanelCmd::ToggleOutline | PanelCmd::FilePicker | PanelCmd::FocusList | PanelCmd::FocusCode | PanelCmd::ToggleFiles | PanelCmd::NextFile | PanelCmd::PrevFile | PanelCmd::Diagnostics | PanelCmd::Render | PanelCmd::Open { .. } | PanelCmd::ViewMenu | PanelCmd::CommentOnPr { .. } => {
                 let keys = keybindings::hint_line(&[(Place::Panel, Action::Comment.into(), "comment"), (Place::Panel, Action::Ask.into(), "ask"), (Place::Panel, Action::Submit.into(), "submit / send to agent")]);
                 self.status = Some((format!("plan reviewer: {keys}"), false));
             }

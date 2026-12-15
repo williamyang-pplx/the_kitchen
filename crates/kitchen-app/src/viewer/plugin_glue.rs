@@ -459,14 +459,9 @@ impl Viewer {
 
     /// The viewer state handed to plugin commands.
     pub fn context(&self) -> serde_json::Value {
-        let sel = self.vim.visual_lines().map(|(a, b)| {
-            let doc = &self.doc.lines;
-            serde_json::json!({ "from": doc.get(a).and_then(|l| l.first_no()), "to": doc.get(b).and_then(|l| l.last_no()) })
-        });
         let line = if self.browsing { None } else { self.current_source_line() };
         let raw_line = line.and_then(|n| self.current.as_ref().and_then(|p| self.files.get(p)).and_then(|f| f.text.lines().nth(n - 1)));
         let here = self.word_here();
-        let word = here.as_ref().map(|(_, w)| w.clone());
         let file = self.current.as_ref().filter(|_| !self.browsing).map(|p| {
             let k = self.file_key(p);
             serde_json::json!({ "host": k.host, "worktree": k.worktree, "path": k.path, "abs": k.abs() })
@@ -480,14 +475,6 @@ impl Viewer {
             // 1-based character of the raw line (tabs count once), like diagnostics.
             // Where the shown word starts, so a provider is asked about that word.
             "col": here.map(|(c, _)| c).or_else(|| raw_line.map(|l| raw_col(l, self.vim.col))).unwrap_or(self.vim.col + 1),
-            "word": word,
-            "sel": sel,
-            "dir": self.dir,
-            // Diff mode (⌘D) rather than the plain file.
-            "diff": self.diff,
-            // A removed diff row: `line` is then the next current-file line.
-            "removed": self.on_removed_row(),
-            "version": self.current.as_ref().and_then(|p| self.files.get(p)).map(|f| f.version.clone()),
             "menu": self.menu_row(),
         })
     }

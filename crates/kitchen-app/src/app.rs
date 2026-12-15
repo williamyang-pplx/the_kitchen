@@ -269,9 +269,9 @@ impl KitchenApp {
                     }
                 }
                 UiCommand::ReloadViewer { tab_id, worktree } => self.reload_viewers(&tab_id, &worktree),
-                UiCommand::Render { tab_id, on } => {
+                UiCommand::Render { tab_id } => {
                     if let Some(v) = self.viewer_key(&tab_id).and_then(|k| self.viewers.get_mut(&k)) {
-                        v.command(PanelCmd::Render(on));
+                        v.command(PanelCmd::Render);
                     }
                 }
                 UiCommand::ReloadPlan { tab_id } => {

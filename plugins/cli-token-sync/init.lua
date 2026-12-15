@@ -83,19 +83,8 @@ function M.problem(src, row, login_exp, now, warn_days)
   return nil
 end
 
-local warned = {} -- key → the message toasted while that problem stands
-
--- Toast `msg` once per `key` (again if the message changes); warn(key, nil)
--- clears it. 5-minute ticks would repeat it otherwise.
-local function warn(key, msg)
-  if msg == nil then
-    warned[key] = nil
-  elseif warned[key] ~= msg then
-    warned[key] = msg
-    kitchen.log(msg)
-    kitchen.notify("cli-token-sync: " .. msg, "warn")
-  end
-end
+-- 5-minute ticks would repeat a warning otherwise; a changed message is toasted again.
+local warn = util.warner(true)
 
 local login_exp = {} -- "<source>|<key>" → when the mac's login ends (unix s)
 local introspected = {} -- source name → this load has asked when its logins end
@@ -186,38 +175,21 @@ end
 -- One pass (see the header). Returns the dashboard stats and per-workspace
 -- stats { [ws_id] = { pushed = <sources> } or { failed = "…" } }.
 local function pass(was_manual)
-  local res = kitchen.run_sync({ host = "local", timeout = 10, cmd = { "pmset", "-g", "systemstate" } })
-  if util.dark_wake(res.code, res.stdout) then
+  if util.in_dark_wake() then
     kitchen.log("dark wake: skipped the pass, so no login is refreshed while the mac sleeps")
     return { skipped = "dark wake" }, {}
   end
   local window = math.max(1, tonumber(kitchen.config.refresh_minutes) or 15) * 60
   local warn_days = tonumber(kitchen.config.warn_days) or 7
   local hosts, ws_of = util.hosts(kitchen.workspaces())
-  local stats, pushed, failed = { hosts = #hosts, pushed = 0, failed = 0 }, {}, {}
+  local stats, per_ws = { hosts = #hosts, pushed = 0, failed = 0 }, {}
   for _, src in ipairs(enabled()) do
     local payload = mac_side(src, window, warn_days, stats)
     if #payload.servers > 0 then
       local stdin = kitchen.json.encode(payload)
-      for _, host in ipairs(hosts) do
-        local ok, err = pcall(push, src, host, stdin)
-        if ok then
-          stats.pushed = stats.pushed + 1
-          pushed[host] = (pushed[host] or 0) + 1
-        else
-          stats.failed = stats.failed + 1
-          kitchen.log("[" .. host .. "]", err)
-          failed[host] = tostring(err):sub(1, 120)
-        end
-      end
-    end
-  end
-
-  local per_ws = {}
-  for _, host in ipairs(hosts) do
-    local row = failed[host] and { failed = failed[host] } or (pushed[host] and { pushed = pushed[host] }) or nil
-    for _, id in ipairs(ws_of[host]) do
-      per_ws[id] = row
+      util.push_hosts(hosts, ws_of, function(host)
+        push(src, host, stdin)
+      end, stats, per_ws)
     end
   end
   if was_manual then

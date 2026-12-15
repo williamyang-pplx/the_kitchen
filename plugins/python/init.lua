@@ -5,6 +5,7 @@
 -- to use: a venv the kitchen builds from uv.lock, else the nearest .venv.
 
 local lsp = require("kitchen.lsp")
+local q = require("kitchen.util").q
 
 local servers = {
   ty = "ty server",
@@ -28,10 +29,6 @@ end
 
 local server -- the kitchen.lsp server, set by define below
 local building = {} -- host .. venv dir -> true: a build started (or failed) in this load
-
-local function q(s)
-  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
-end
 
 -- uvx fetches the server on first use and caches it. A binary in the
 -- project's .venv wins.

@@ -4,6 +4,8 @@
 -- box without a keychain it uses /dev/shm/buildkite-cli-<uid>/credentials.json,
 -- which a restart wipes. Access tokens last an hour. bk refreshes only after a
 -- request gets a 401, so the mac refreshes here before expiry.
+local py = require("sources.py")
+
 local S = {
   name = "buildkite",
   title = "Buildkite",
@@ -37,8 +39,8 @@ end
 -- go-keyring's prefix), the refresh token first: with only that written, bk
 -- still recovers. A refused refresh whose refresh token bk has rotated
 -- meanwhile uses bk's tokens. Messages never carry a token.
-S.MAC_PY = [==[
-import base64, calendar, json, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+S.MAC_PY = py .. [==[
+import base64, calendar, subprocess, time
 
 CLIENT_ID = "5214b230f06b48938ab5"  # bk's oauth.DefaultClientID
 ACCESS, REFRESH = "buildkite-cli", "buildkite-cli-refresh"  # bk's keychain services
@@ -49,9 +51,6 @@ org = req["org"]
 security = req.get("security", "/usr/bin/security")
 api = req.get("api", "https://api.buildkite.com")
 oauth = req.get("oauth", "https://buildkite.com")
-
-class Refused(RuntimeError):
-    pass
 
 def get(service):
     r = subprocess.run([security, "find-generic-password", "-s", service, "-wa", org], capture_output=True, text=True)
@@ -75,30 +74,10 @@ def put(service, value):
     if r.returncode != 0 or get(service) != value:
         raise RuntimeError("keychain write failed (exit %d)" % r.returncode)
 
-def http(url, form=None, token=None):
-    data = urllib.parse.urlencode(form).encode() if form is not None else None
-    headers = {"Accept": "application/json"}
-    if data is not None:
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=20) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        try:
-            body = json.load(e)
-        except ValueError:
-            body = {}
-        body = body if isinstance(body, dict) else {}
-        detail = " ".join(str(body.get(k, "")) for k in ("error", "error_description")).strip()
-        err = Refused if 400 <= e.code < 500 else RuntimeError
-        raise err(("HTTP %d %s" % (e.code, detail)).strip())
-
 def info(token):
     """(works, expires_at unix s or 0) for an access token."""
     try:
-        d = http(api + "/v2/access-token", token=token)
+        d = http_json(api + "/v2/access-token", token=token)
     except Refused as e:
         if str(e).startswith("HTTP 401"):
             return False, 0
@@ -118,7 +97,7 @@ if not works or (exp and exp - time.time() <= req["window"]):
         row["error"] = "no refresh token"
     else:
         try:
-            tok = http(oauth + "/oauth/token", {"grant_type": "refresh_token", "refresh_token": ref, "client_id": CLIENT_ID})
+            tok = http_json(oauth + "/oauth/token", {"grant_type": "refresh_token", "refresh_token": ref, "client_id": CLIENT_ID})
             put(REFRESH, tok.get("refresh_token") or ref)
             put(ACCESS, tok["access_token"])
             acc = tok["access_token"]
@@ -154,8 +133,8 @@ print(json.dumps({"servers": [row]}))
 --   * prints "updated <org>" for each org it changed, nothing for the rest
 --   * when anything changed: a temp file (mode 600) renamed over the file.
 --     Nothing changed: the file is left alone.
-S.MERGE_PY = [==[
-import fcntl, json, os, sys, tempfile
+S.MERGE_PY = py .. [==[
+import fcntl
 
 ACCESS = "buildkite-cli"
 want = json.load(sys.stdin)["servers"]
@@ -201,16 +180,7 @@ try:
         print("updated", org)
 
     if changed:
-        fd, tmp = tempfile.mkstemp(dir=d, prefix=".credentials-", suffix=".tmp")
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w") as f:
-                json.dump(store, f, indent=2)
-                f.write("\n")
-            os.replace(tmp, path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        write_json(path, store, prefix=".credentials-", suffix=".tmp", end="\n")
 finally:
     os.close(lock)
 ]==]

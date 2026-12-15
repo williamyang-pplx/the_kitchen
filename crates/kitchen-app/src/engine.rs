@@ -169,8 +169,8 @@ fn tab_env(ws: &WorkspaceRow, tab: &TabRow, host: &Host) -> Vec<(String, String)
 pub enum UiCommand {
     OpenViewer { tab_id: String, path: Option<String>, line: Option<usize>, diff: Option<bool> },
     OpenPlan { tab_id: String },
-    /// The tab's viewer shows plugin renderings (`kitchen.render.show`; `None` toggles).
-    Render { tab_id: String, on: Option<bool> },
+    /// Toggle whether the tab's viewer shows plugin renderings (`kitchen.render.show`).
+    Render { tab_id: String },
     ReloadPlan { tab_id: String },
     /// Show `view` in the tab's viewer (a cached viewer of it, or a new one,
     /// starting from `listing` when the checkout listed it), unless the UI

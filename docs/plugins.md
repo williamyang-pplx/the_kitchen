@@ -92,7 +92,9 @@ A manifest's `api = N` is the level it needs: a kitchen with a lower level
 refuses the plugin (logged).
 Besides `kitchen.lint` and `kitchen.lsp` (below), `require("kitchen.util")`
 has the helpers the bundled plugins share (`q` shell quoting, `shell_path`,
-`human`, `basename`, `sh`, `why`, `hosts`); see
+`human`, `basename`, `sh`, `why`, `why_with_stdout`, `hosts`, `warner` for
+warnings that stand across timer runs, `in_dark_wake`, `push_hosts`, and
+`schedule` / `sync_schedule` for a `pass` timer with a `run` command); see
 `crates/kitchen-app/src/plugins/util.lua`.
 
 ### Events
@@ -100,7 +102,6 @@ has the helpers the bundled plugins share (`q` shell quoting, `shell_path`,
 ```lua
 kitchen.on("file_opened", function(ev) end)   -- the viewer loaded a file
 kitchen.on("file_changed", function(ev) end)  -- …and it changed on disk since
-kitchen.on("startup", function() end)         -- after init.lua ran
 kitchen.on("stop", function() end)            -- before a reload or stop kills its processes
 kitchen.on("open", function(ev) end)          -- a link typed into ⌘⇧P (see Views)
 kitchen.on("comment", function(ev) end)       -- ⌘M … ⌘Enter in the viewer (see Comments)
@@ -125,13 +126,11 @@ kitchen.keymap("cmd+shift+y", target, { when = "viewer" })
 kitchen.keymap("viewer", "<leader>xy", target)   -- <leader> then 1–3 keys, viewer normal mode
 ```
 
-`target` is a command name or a function. `ctx = {workspace, tab, host,
-worktree, viewer = {path, file, line, col, word, sel = {from, to}, dir, diff,
-removed, version, menu}}` (`diff`: the viewer is in diff mode; `removed`: the
-cursor is on a removed row, and `line` is the next current-file line): `file`
-is `{host, worktree, path, abs}` like `ev.file`, `word` the identifier under
-(or right after) the cursor and `col` the 1-based character of the raw line
-where it starts. While the ⌥S menu is up (a plugin chord still fires then), `menu` is
+`target` is a command name. `ctx = {workspace, tab, host, worktree, viewer =
+{path, file, worktree, line, col, menu}}`: `file` is `{host, worktree, path,
+abs}` like `ev.file`, `worktree` the one the viewer shows (a PR's, after
+`kitchen.view`), and `col` the 1-based character of the raw line where the
+identifier under (or right after) the cursor starts. While the ⌥S menu is up (a plugin chord still fires then), `menu` is
 the `{label, section, url}` of the `kitchen.views` entry under its cursor, `{}`
 on the tab's worktree row.
 Chords need cmd, alt or ctrl. `when`: `any` (default) or `viewer`;
@@ -530,7 +529,7 @@ kitchen.render.set(ev.file, {
   { line = 1, end_line = 40, markdown = "# Title\n\n- one\n- **two**" },
 }, { version = ev.version })
 kitchen.render.clear(file_or_nil)
-kitchen.render.show(ctx.tab, on)   -- on = nil toggles; tab = nil: the selected tab
+kitchen.render.show(ctx.tab)       -- toggle the tab's viewer between rendered and text
 ```
 
 A rendering replaces a file's text in the viewer while the viewer is in
@@ -593,8 +592,7 @@ on the `dashboard` event. See `plugins/dashboard`.
 
 ### Misc
 
-`kitchen.notify(msg, "info"|"warn"|"error")` (toast), `kitchen.open(path, line,
-{diff = bool})` (viewer; `diff` picks diff or plain mode, nil keeps the viewer's), `kitchen.log(...)`/`print(...)`, `kitchen.config`, `kitchen.name`,
+`kitchen.notify(msg, "info"|"warn"|"error")` (toast), `kitchen.log(...)`/`print(...)`, `kitchen.config`, `kitchen.name`,
 `kitchen.json.encode/decode` (`kitchen.json.null` encodes as `null`),
 `require()` from the plugin's `lua/` folder.
 

@@ -368,15 +368,6 @@ function M.parse_evict(stdout)
   return r
 end
 
--- (a failed scan's stdout runs to megabytes: the end says why it stopped)
-local function why(res)
-  if res.timed_out then
-    return "timed out"
-  end
-  local text = (res.stderr ~= "" and res.stderr or res.stdout or ""):gsub("%s+", " ")
-  return #text > 300 and "..." .. text:sub(-300) or text
-end
-
 local function config()
   local c = kitchen.config
   return {
@@ -397,7 +388,8 @@ local function clean_host(host, cfg)
   local res = kitchen.run_sync({ host = host, timeout = 1800, sh = M.scan_sh(cfg.root) })
   local scan = res.code == 0 and M.parse_scan(res.stdout) or nil
   if not scan then
-    error("scan failed: " .. why(res))
+    -- (a failed scan's stdout runs to megabytes: the end says why it stopped)
+    error("scan failed: " .. util.why_with_stdout(res, 300))
   end
   local p = M.plan(scan, cfg, os.time())
   local free = scan.df.size > 0 and string.format("%.0f%%", scan.df.avail / scan.df.size * 100) or "?"
@@ -448,13 +440,9 @@ local function clean_host(host, cfg)
   return stats, freed, p.over ~= nil and p.short_kib + p.freed_kib - freed > 0
 end
 
-local manual = false -- the next pass was asked for with bazel-cache.run
-
 -- A pass over every distinct host: the mac and each workspace's. Returns
 -- the stats the dashboard shows: the totals, and per workspace (its host's).
-local function pass()
-  local was_manual = manual
-  manual = false
+local function pass(was_manual)
   local cfg = config()
   local hosts, seen, by_host = { "local" }, { ["local"] = true }, {}
   for _, ws in ipairs(kitchen.workspaces()) do
@@ -500,18 +488,13 @@ local function pass()
   return totals, per_ws
 end
 
--- The kitchen runs it on schedule and never starts one while another is going.
-local timer = kitchen.every("pass", math.max(1, tonumber(kitchen.config.interval_minutes) or 30) * 60, pass, {
+util.schedule {
+  pass = pass,
+  minutes = 30,
   desc = "keep Bazel caches under max_gb",
   first_delay = 120,
-})
-
-kitchen.command("run", function()
-  manual = true
-  if not timer:run() then
-    manual = false
-    kitchen.notify("a bazel-cache pass is already running")
-  end
-end, { desc = "clean Bazel caches now" })
+  run_desc = "clean Bazel caches now",
+  busy = "a bazel-cache pass is already running",
+}
 
 return M
