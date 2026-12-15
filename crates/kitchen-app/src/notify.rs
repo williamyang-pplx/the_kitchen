@@ -41,21 +41,14 @@ fn clicked(tab_id: &str) {
     engine.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 }
 
-#[cfg(target_os = "macos")]
 fn bundled() -> bool {
     objc2_foundation::NSBundle::mainBundle().bundleIdentifier().is_some()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn bundled() -> bool {
-    false
 }
 
 fn applescript_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-#[cfg(target_os = "macos")]
 mod imp {
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
@@ -132,10 +125,4 @@ mod imp {
         });
         UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, Some(&done));
     }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod imp {
-    pub fn install() {}
-    pub fn post(_id: i64, _title: &str, _body: &str, _tab_id: &str) {}
 }
