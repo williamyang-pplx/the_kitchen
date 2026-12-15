@@ -10,7 +10,7 @@ use kitchen_proto::tmux::{TmuxCall, capture_call, send_keys_call, send_text_call
 use crate::host::Host;
 use crate::util::{shell_join, shell_quote};
 
-pub use kitchen_proto::tmux::{SESSION_PREFIX, SOCKET_NAME, TMUX, session_name};
+pub use kitchen_proto::tmux::{SOCKET_NAME, TMUX, session_name};
 
 pub struct Tmux<'a> {
     pub host: &'a Host,
@@ -31,17 +31,6 @@ const SESSION_OPTIONS: &[(&str, &str)] = &[
 impl<'a> Tmux<'a> {
     pub fn new(host: &'a Host) -> Self {
         Self { host }
-    }
-
-    fn tmux(&self, args: &[&str]) -> Result<String> {
-        let mut argv = TMUX.to_vec();
-        argv.extend_from_slice(args);
-        self.host.run_ok(&argv, None)
-    }
-
-    pub fn has_session(&self, name: &str) -> bool {
-        let target = format!("={name}");
-        self.host.run(&[TMUX[0], TMUX[1], TMUX[2], "has-session", "-t", &target], None).map(|o| o.ok()).unwrap_or(false)
     }
 
     /// Create a detached session in `cwd` with `env` (unless it exists) and
@@ -80,12 +69,11 @@ impl<'a> Tmux<'a> {
         Ok(!self.host.sh_ok(&script, None)?.contains("KT_GONE"))
     }
 
+    /// Kill session `name` (one round trip). A session that is already gone
+    /// is not an error; only failing to run tmux at all is.
     pub fn kill_session(&self, name: &str) -> Result<()> {
-        if self.has_session(name) {
-            let target = format!("={name}");
-            self.tmux(&["kill-session", "-t", &target])?;
-        }
-        Ok(())
+        let target = format!("={name}");
+        self.host.run(&[TMUX[0], TMUX[1], TMUX[2], "kill-session", "-t", &target], None).map(|_| ())
     }
 
     /// Run one shared tmux call on the host (one round trip).
@@ -198,10 +186,14 @@ mod tests {
             return; // tmux not installed
         }
         let t = Tmux::new(&Host::Local);
+        let exists = |name: &str| {
+            let target = format!("={name}");
+            Host::Local.run(&[TMUX[0], TMUX[1], TMUX[2], "has-session", "-t", &target], None).unwrap().ok()
+        };
         let name = session_name("test", &crate::util::new_id());
         let env = vec![("KITCHEN_TEST_VAR".to_string(), "hello-kitchen".to_string())];
         t.new_session_with_setup(&name, "/tmp", &env, Some("echo \"$KITCHEN_TEST_VAR\""), None).unwrap();
-        assert!(t.has_session(&name));
+        assert!(exists(&name));
         let shows = |line: &str| {
             let mut screen = String::new();
             for _ in 0..40 {
@@ -219,7 +211,8 @@ mod tests {
         assert!(t.ensure_session(&name, "/tmp", &env, Some("echo typed-$((40+2))")).unwrap());
         assert!(shows("typed-42").is_err(), "typed into a live session");
         t.kill_session(&name).unwrap();
-        assert!(!t.has_session(&name));
+        assert!(!exists(&name));
+        t.kill_session(&name).unwrap(); // already gone: not an error
         assert!(t.ensure_session(&name, "/tmp", &env, Some("echo typed-$((40+2))")).unwrap());
         shows("typed-42").unwrap();
         assert!(!t.ensure_session(&name, "/nonexistent-kitchen-dir", &env, None).unwrap(), "gone worktree");
