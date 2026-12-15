@@ -98,7 +98,6 @@ fn run(host: Arc<PluginHost>, name: &str, dir: &Path, config: serde_json::Value,
         }
     }
     host.log(name, "loaded");
-    fire(&lua, &cx, &used, "startup", Value::Table(lua.create_table().expect("table")));
 
     while let Ok(msg) = rx.recv() {
         used.set(0);
@@ -371,8 +370,8 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
     k.set(
         "on",
         lua.create_function(move |lua, (event, f): (String, Function)| {
-            if !matches!(event.as_str(), "startup" | "stop" | "file_opened" | "file_changed") && !super::EMITTED.contains(&event.as_str()) {
-                return Err(mlua::Error::runtime(format!("unknown event {event:?} (startup, stop, file_opened, file_changed, {})", super::EMITTED.join(", "))));
+            if !matches!(event.as_str(), "stop" | "file_opened" | "file_changed") && !super::EMITTED.contains(&event.as_str()) {
+                return Err(mlua::Error::runtime(format!("unknown event {event:?} (stop, file_opened, file_changed, {})", super::EMITTED.join(", "))));
             }
             if super::EMITTED.contains(&event.as_str()) {
                 c.host.register_listener(&c.name, c.generation, &event);
@@ -400,23 +399,17 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
         c.host.register_command(&c.name, c.generation, CommandEntry { plugin: c.name.clone(), name: full.clone(), desc, remote });
         Ok(full)
     })?;
-    k.set("command", command.clone())?;
+    k.set("command", command)?;
 
     let c = cx.clone();
-    let anon = Rc::new(Cell::new(0u32));
     k.set(
         "keymap",
-        lua.create_function(move |lua, (a, b, rest): (String, Value, Variadic<Value>)| {
-            // A target is a command name or a function (wrapped in a command).
-            let to_command = |target: Value, label: &str| -> mlua::Result<String> {
+        lua.create_function(move |_, (a, b, rest): (String, Value, Variadic<Value>)| {
+            // A target is a command name.
+            let to_command = |target: Value| -> mlua::Result<String> {
                 match target {
                     Value::String(s) => Ok(qualify(&c.name, &s.to_str()?)),
-                    Value::Function(f) => {
-                        anon.set(anon.get() + 1);
-                        let name = format!("{}.keymap{}", c.name, anon.get());
-                        command.call::<String>((name, f, lua.create_table_from([("desc", label.to_string())])?))
-                    }
-                    _ => Err(mlua::Error::runtime("keymap target must be a command name or a function")),
+                    _ => Err(mlua::Error::runtime("keymap target must be a command name")),
                 }
             };
             if a == "viewer" {
@@ -430,7 +423,7 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
                     return Err(mlua::Error::runtime("viewer maps are <leader> + 1–3 keys"));
                 }
                 let target = rest.into_iter().next().unwrap_or(Value::Nil);
-                let command = to_command(target, &seq)?;
+                let command = to_command(target)?;
                 c.host.register_viewer_map(&c.name, c.generation, ViewerMap { plugin: c.name.clone(), keys: keys.to_string(), command });
                 return Ok(());
             }
@@ -443,7 +436,7 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
                 _ => None,
             };
             let when = When::parse(&opts.as_ref().and_then(|o| o.get::<Option<String>>("when").ok().flatten()).unwrap_or_default()).map_err(|e| mlua::Error::runtime(e.to_string()))?;
-            let command = to_command(b, &a)?;
+            let command = to_command(b)?;
             c.host
                 .register_chord(&c.name, c.generation, ChordEntry { plugin: c.name.clone(), chord, command, when })
                 .map_err(|e| mlua::Error::runtime(e.to_string()))
@@ -479,17 +472,13 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
             })?,
         )?;
         if kind == decor::Kind::Render {
-            // kitchen.render.show(tab, on): the tab's viewer shows renderings
-            // (on = nil toggles; tab = nil: the selected tab).
+            // kitchen.render.show(tab): toggle whether the tab's viewer shows renderings.
             let c = cx.clone();
             t.set(
                 "show",
-                lua.create_function(move |_, (tab, on): (Option<String>, Option<bool>)| {
+                lua.create_function(move |_, tab_id: String| {
                     if let Some(e) = c.host.engine() {
-                        let tab_id = tab.or_else(|| e.selected_workspace().and_then(|w| w.selected().map(|t| t.row.id.clone())));
-                        if let Some(tab_id) = tab_id {
-                            e.push_ui(UiCommand::Render { tab_id, on });
-                        }
+                        e.push_ui(UiCommand::Render { tab_id });
                     }
                     Ok(())
                 })?,
@@ -645,21 +634,6 @@ fn install_api(lua: &Lua, cx: &Rc<Ctx>, dir: &Path, config: serde_json::Value) -
                 match level.as_deref() {
                     Some("error") | Some("warn") | Some("warning") => e.toast_err(format!("{}: {msg}", c.name)),
                     _ => e.toast(msg),
-                }
-            }
-            Ok(())
-        })?,
-    )?;
-    let c = cx.clone();
-    k.set(
-        "open",
-        lua.create_function(move |_, (path, line, opts): (String, Option<usize>, Option<Table>)| {
-            // opts.diff: open in diff (true) or plain (false) mode; nil keeps the viewer's.
-            let diff = opts.map(|o| o.get::<Option<bool>>("diff")).transpose()?.flatten();
-            if let Some(e) = c.host.engine() {
-                if let Some(tab_id) = e.selected_workspace().and_then(|w| w.selected().map(|t| t.row.id.clone())) {
-                    e.push_ui(UiCommand::OpenViewer { tab_id, path: Some(path), line, diff });
-                    e.ctx.request_repaint();
                 }
             }
             Ok(())

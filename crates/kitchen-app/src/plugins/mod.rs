@@ -57,7 +57,6 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
-    pub name: String,
     #[serde(default)]
     pub version: String,
     #[serde(default)]
@@ -138,7 +137,7 @@ pub struct ViewerMap {
 pub struct ProviderEntry {
     pub plugin: String,
     pub kind: String,
-    /// Extensions it answers for (empty = the manifest's filetypes, or all).
+    /// Extensions it answers for.
     pub filetypes: Vec<String>,
 }
 
@@ -478,9 +477,6 @@ impl PluginHost {
             Ok(m) if user.get("enabled").and_then(|v| v.as_bool()) == Some(false) => (Some(m), Status::Disabled),
             Ok(m) => (Some(m), Status::Running),
         };
-        if let Some(m) = manifest.as_ref().filter(|m| m.name != name) {
-            self.log(name, &format!("warning: plugin.toml says name = {:?}; the folder name {name:?} is what counts", m.name));
-        }
         let mut tx = None;
         if let (Some(m), Status::Running) = (&manifest, &status) {
             let mut config = m.config.clone();
@@ -506,19 +502,24 @@ impl PluginHost {
         files.sort_by_key(|(_, seq)| *seq);
         for (f, _) in files {
             let replay = Arc::new(FileEvent { key: f.key.clone(), filetype: f.filetype.clone(), version: f.version.clone(), text: f.text.clone(), changed: f.changed, replay: true });
-            self.send_file(name, &replay);
+            self.send_file(Some(name), &replay);
         }
     }
 
-    fn send_file(&self, name: &str, f: &Arc<FileEvent>) {
-        let slots = lock(&self.slots);
-        if let Some(s) = slots.iter().find(|s| s.name == name) {
-            if let (Some(tx), Some(m)) = (&s.tx, &s.manifest) {
-                if m.wants(&f.filetype) {
-                    let _ = tx.send(ToPlugin::File(f.clone()));
-                }
+    /// Hand `f` to the running plugins (all, or just `only`) that want its filetype.
+    fn send_file(&self, only: Option<&str>, f: &Arc<FileEvent>) {
+        for s in lock(&self.slots).iter().filter(|s| only.is_none_or(|n| s.name == n)) {
+            if let (Some(tx), Some(m)) = (&s.tx, &s.manifest)
+                && m.wants(&f.filetype)
+            {
+                let _ = tx.send(ToPlugin::File(f.clone()));
             }
         }
+    }
+
+    /// The channel of `plugin`'s running load (only if it is load `generation`, when given).
+    fn tx_of(&self, plugin: &str, generation: Option<u64>) -> Option<Sender<ToPlugin>> {
+        lock(&self.slots).iter().find(|s| s.name == plugin && generation.is_none_or(|g| s.generation == g)).and_then(|s| s.tx.clone())
     }
 
     /// The viewer loaded `key` (first time, or again after it changed).
@@ -536,14 +537,7 @@ impl PluginHost {
             }
         }
         drop(open);
-        let slots = lock(&self.slots);
-        for s in slots.iter() {
-            if let (Some(tx), Some(m)) = (&s.tx, &s.manifest) {
-                if m.wants(&ev.filetype) {
-                    let _ = tx.send(ToPlugin::File(ev.clone()));
-                }
-            }
-        }
+        self.send_file(None, &ev);
     }
 
     /// Run a plugin command. `remote`: the request came from a devbox.
@@ -553,9 +547,7 @@ impl PluginHost {
         if remote && !entry.remote {
             bail!("{command} can't be run from a devbox (the plugin didn't mark it remote = true)");
         }
-        let slots = lock(&self.slots);
-        let tx = slots.iter().find(|s| s.name == entry.plugin).and_then(|s| s.tx.clone()).ok_or_else(|| anyhow!("plugin {} is not running", entry.plugin))?;
-        drop(slots);
+        let tx = self.tx_of(&entry.plugin, None).ok_or_else(|| anyhow!("plugin {} is not running", entry.plugin))?;
         tx.send(ToPlugin::Invoke { command: command.to_string(), ctx }).map_err(|_| anyhow!("plugin {} stopped", entry.plugin))
     }
 
@@ -565,18 +557,7 @@ impl PluginHost {
     }
 
     fn provider_for(&self, kind: &str, filetype: &str) -> Option<ProviderEntry> {
-        let reg = self.registry();
-        let slots = lock(&self.slots);
-        reg.providers
-            .iter()
-            .filter(|p| p.kind == kind)
-            .find(|p| {
-                if !p.filetypes.is_empty() {
-                    return p.filetypes.iter().any(|f| f == filetype);
-                }
-                slots.iter().find(|s| s.name == p.plugin).and_then(|s| s.manifest.as_ref()).is_some_and(|m| m.wants(filetype))
-            })
-            .cloned()
+        self.registry().providers.iter().find(|p| p.kind == kind && p.filetypes.iter().any(|f| f == filetype)).cloned()
     }
 
     /// Ask the `kind` provider for `filetype`. Returns false (and never
@@ -584,8 +565,7 @@ impl PluginHost {
     /// exactly once — with `None` if the plugin fails, reloads or declines.
     pub fn provide(&self, kind: &str, filetype: &str, ctx: serde_json::Value, reply: impl FnOnce(ProviderReply) + Send + 'static) -> bool {
         let Some(p) = self.provider_for(kind, filetype) else { return false };
-        let tx = lock(&self.slots).iter().find(|s| s.name == p.plugin).and_then(|s| s.tx.clone());
-        let Some(tx) = tx else { return false };
+        let Some(tx) = self.tx_of(&p.plugin, None) else { return false };
         let id = self.next_request.fetch_add(1, Ordering::Relaxed);
         lock(&self.requests).insert(id, (p.plugin.clone(), Box::new(reply)));
         if tx.send(ToPlugin::Provide { kind: kind.to_string(), request: id, ctx }).is_err() {
@@ -605,8 +585,7 @@ impl PluginHost {
     /// Hand `pick`'s answer to its plugin. False when the load that asked is
     /// gone (reloaded, stopped): nobody gets the answer.
     pub fn picked(&self, pick: &PluginPick, choice: Option<usize>) -> bool {
-        let tx = lock(&self.slots).iter().find(|s| s.name == pick.plugin && s.generation == pick.generation).and_then(|s| s.tx.clone());
-        tx.is_some_and(|tx| tx.send(ToPlugin::Picked { callback: pick.callback, choice }).is_ok())
+        self.tx_of(&pick.plugin, Some(pick.generation)).is_some_and(|tx| tx.send(ToPlugin::Picked { callback: pick.callback, choice }).is_ok())
     }
 
     /// `plugin`'s pending answers will never come: let the askers fall back.
@@ -779,8 +758,7 @@ impl PluginHost {
 
     /// Hand a started run to its plugin; if it can't take it, the run ends now.
     fn send_fire(&self, fire: Fire) {
-        let tx = lock(&self.slots).iter().find(|s| s.name == fire.plugin && s.generation == fire.generation).and_then(|s| s.tx.clone());
-        let sent = tx.is_some_and(|tx| tx.send(ToPlugin::Timer { name: fire.name.clone(), run: fire.run }).is_ok());
+        let sent = self.tx_of(&fire.plugin, Some(fire.generation)).is_some_and(|tx| tx.send(ToPlugin::Timer { name: fire.name.clone(), run: fire.run }).is_ok());
         if !sent {
             self.log(&fire.plugin, &format!("timer {}: the plugin is not running", fire.name));
             self.timer_done(&fire.plugin, &fire.name, fire.run, Err("the plugin is not running".into()));

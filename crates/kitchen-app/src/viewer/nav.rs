@@ -728,7 +728,6 @@ mod tests {
         let mut v = h.viewer();
         h.settle(&mut v, &|v| v.current.as_deref() == Some("a.py") && v.bases.contains_key("a.py") && v.hunk_goto.is_none());
         assert!(v.on_removed_row(), "{:?}", v.doc.lines[v.vim.line].text);
-        assert_eq!(v.context()["removed"], true);
         v.nav(NavKind::Definition, "helper".into());
         h.settle(&mut v, &|v| v.picker.is_some());
         let (_, picker) = v.picker.as_ref().unwrap();

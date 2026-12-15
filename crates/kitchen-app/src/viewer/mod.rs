@@ -1379,8 +1379,8 @@ impl Viewer {
                 self.outline = !self.outline;
                 self.doc_key = None;
             }
-            PanelCmd::Render(on) => {
-                self.rendered = on.unwrap_or(!self.rendered);
+            PanelCmd::Render => {
+                self.rendered = !self.rendered;
                 self.doc_key = None;
                 if self.rendered && !self.browsing {
                     self.outline = false;
@@ -2871,7 +2871,7 @@ end)"#,
         engine.set_plugins(crate::plugins::PluginHost::start(engine, vec![plugins.clone(), plugins.join("md")]));
         let mut v = h.viewer();
         h.settle(&mut v, &|v| v.current.as_deref() == Some("README.md") && v.bases.contains_key("README.md") && engine.plugins().unwrap().list().len() == 2);
-        v.command(PanelCmd::Render(None));
+        v.command(PanelCmd::Render);
         h.settle(&mut v, &|v| v.render_shown.is_some());
         let rows: Vec<(LineKind, Option<usize>, &str, bool)> = v.doc.lines.iter().map(|l| (l.kind, l.new_no, l.text.as_str(), l.render.is_some())).collect();
         assert_eq!(rows, vec![(LineKind::Added, Some(1), "# T  line *one* line two", true), (LineKind::Removed, None, "old para", false)], "the document is one row");
@@ -2888,7 +2888,7 @@ end)"#,
         let (block, _) = v.comment_blocks().remove(0);
         assert_eq!((block.after, block.body.as_str()), (Some(0), "nice|new:4|1|# T\n\nline *one*\nline two"), "the source lines are quoted");
         // Back to text: the comment stays on its line.
-        v.command(PanelCmd::Render(None));
+        v.command(PanelCmd::Render);
         h.settle(&mut v, &|v| v.render_shown.is_none() && v.doc.lines.iter().all(|l| l.render.is_none()));
         let row = v.comment_blocks()[0].0.after.unwrap();
         assert_eq!(v.doc.lines[row].new_no, Some(4));
