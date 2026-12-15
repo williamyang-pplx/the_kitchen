@@ -28,7 +28,6 @@ CREATE TABLE IF NOT EXISTS workspaces (
 CREATE TABLE IF NOT EXISTS tabs (
     id           TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    kind         TEXT NOT NULL CHECK (kind IN ('edit', 'readonly')),
     title        TEXT NOT NULL,
     worktree     TEXT NOT NULL,
     branch       TEXT,
@@ -50,7 +49,6 @@ CREATE TABLE IF NOT EXISTS plan_comments (
     plan_path   TEXT,                      -- the plan file commented on
     state       TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'sent', 'resolved')),
     created_at  INTEGER NOT NULL,
-    sent_at     INTEGER,
     resolved_at INTEGER
 );
 
@@ -59,10 +57,7 @@ CREATE TABLE IF NOT EXISTS plan_comments (
 CREATE TABLE IF NOT EXISTS summaries (
     symbol       TEXT NOT NULL,
     content_hash TEXT NOT NULL,
-    path         TEXT NOT NULL,
     summary      TEXT NOT NULL,
-    model        TEXT NOT NULL,
-    created_at   INTEGER NOT NULL,
     PRIMARY KEY (symbol, content_hash)
 );
 
@@ -206,9 +201,14 @@ const WS_COLS: &str = "id, name, host, repo_path, github_slug, default_branch, p
 const TAB_COLS: &str = "id, workspace_id, title, worktree, branch, tmux_session, position, agent, agent_session";
 const PC_COLS: &str = "id, tab_id, line, end_line, quote, body, plan_path, state, created_at, resolved_at";
 
-/// Columns added after a table first shipped; `CREATE TABLE IF NOT EXISTS`
-/// leaves older databases without them.
+/// Columns added after a table first shipped, which `CREATE TABLE IF NOT
+/// EXISTS` leaves older databases without, and columns dropped since, which
+/// it leaves them with (`tabs.kind` is NOT NULL with no default, so inserts
+/// fail until it goes).
 fn migrate(conn: &Connection) -> Result<()> {
+    let has = |table: &str, column: &str| -> rusqlite::Result<bool> {
+        conn.query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"), [column], |r| r.get(0))
+    };
     let added = [
         ("workspaces", "pinned", "INTEGER NOT NULL DEFAULT 0"),
         ("tabs", "agent", "INTEGER NOT NULL DEFAULT 1"),
@@ -216,13 +216,14 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("plan_comments", "plan_path", "TEXT"),
     ];
     for (table, column, decl) in added {
-        let has: bool = conn.query_row(
-            &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"),
-            [column],
-            |r| r.get(0),
-        )?;
-        if !has {
+        if !has(table, column)? {
             conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+        }
+    }
+    let dropped = [("tabs", "kind"), ("plan_comments", "sent_at"), ("summaries", "path"), ("summaries", "model"), ("summaries", "created_at")];
+    for (table, column) in dropped {
+        if has(table, column)? {
+            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))?;
         }
     }
     Ok(())
@@ -296,8 +297,8 @@ impl Db {
 
     pub fn insert_tab(&self, t: &TabRow) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO tabs (id, workspace_id, kind, title, worktree, branch, tmux_session, position, agent, agent_session, created_at)
-             VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO tabs (id, workspace_id, title, worktree, branch, tmux_session, position, agent, agent_session, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 t.id,
                 t.workspace_id,
@@ -357,10 +358,13 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// `state` is `sent` or `resolved`; its time is stamped too.
+    /// `state` is `sent` or `resolved`; resolving stamps its time too.
     pub fn set_plan_comment_state(&self, id: i64, state: &str) -> Result<bool> {
-        let col = if state == "sent" { "sent_at" } else { "resolved_at" };
-        let n = self.conn.execute(&format!("UPDATE plan_comments SET state = ?2, {col} = ?3 WHERE id = ?1"), params![id, state, now()])?;
+        let resolved_at = (state == "resolved").then(now);
+        let n = self.conn.execute(
+            "UPDATE plan_comments SET state = ?2, resolved_at = COALESCE(?3, resolved_at) WHERE id = ?1",
+            params![id, state, resolved_at],
+        )?;
         Ok(n > 0)
     }
 
@@ -382,10 +386,10 @@ impl Db {
             .optional()?)
     }
 
-    pub fn put_summary(&self, symbol: &str, content_hash: &str, path: &str, summary: &str, model: &str) -> Result<()> {
+    pub fn put_summary(&self, symbol: &str, content_hash: &str, summary: &str) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO summaries (symbol, content_hash, path, summary, model, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![symbol, content_hash, path, summary, model, now()],
+            "INSERT OR REPLACE INTO summaries (symbol, content_hash, summary) VALUES (?1, ?2, ?3)",
+            params![symbol, content_hash, summary],
         )?;
         Ok(())
     }
@@ -517,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_adds_columns_to_old_databases() {
+    fn migrate_old_databases() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, repo_path TEXT NOT NULL,
@@ -526,7 +530,8 @@ mod tests {
         )
         .unwrap();
         conn.execute_batch(
-            "CREATE TABLE tabs (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+            "CREATE TABLE tabs (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('edit', 'readonly')),
+             title TEXT NOT NULL,
              worktree TEXT NOT NULL, branch TEXT, pr_number INTEGER, tmux_session TEXT NOT NULL UNIQUE, plan_file TEXT,
              position INTEGER NOT NULL, created_at INTEGER NOT NULL);
              INSERT INTO tabs VALUES ('t', 'a', 'readonly', 't', '/w', NULL, 12, 's', NULL, 1, 0);",
@@ -539,11 +544,35 @@ mod tests {
              INSERT INTO plan_comments (tab_id, line, quote, body, created_at) VALUES ('t', 1, 'q', 'b', 0);",
         )
         .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE summaries (symbol TEXT NOT NULL, content_hash TEXT NOT NULL, path TEXT NOT NULL, summary TEXT NOT NULL,
+             model TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (symbol, content_hash));
+             INSERT INTO summaries VALUES ('s', 'h', '/p', 'old summary', 'm', 0);",
+        )
+        .unwrap();
         let db = Db::init(conn).unwrap();
         assert_eq!(db.plan_comments("t").unwrap()[0].plan_path, None, "old comments name no plan");
         assert!(!db.workspaces().unwrap()[0].pinned);
         let tab = db.tabs("a").unwrap().pop().expect("old tabs still read");
         assert!(tab.agent && tab.agent_session.is_none(), "old tabs count as agent tabs");
+        assert_eq!(db.summary("s", "h").unwrap().as_deref(), Some("old summary"));
+
+        // Columns nothing reads are dropped, so inserts that leave them out work.
+        let cols = |table: &str| {
+            let mut st = db.conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')")).unwrap();
+            st.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        assert!(!cols("tabs").contains(&"kind".to_string()), "{:?}", cols("tabs"));
+        assert!(!cols("plan_comments").contains(&"sent_at".to_string()));
+        assert_eq!(cols("summaries"), ["symbol", "content_hash", "summary"]);
+        db.insert_tab(&TabRow { id: "t2".into(), tmux_session: "s2".into(), ..tab }).unwrap();
+        assert_eq!(db.tabs("a").unwrap().len(), 2);
+        let id = db.add_plan_comment("t2", "/w/p.md", 1, None, "q", "b").unwrap();
+        assert!(db.set_plan_comment_state(id, "sent").unwrap());
+        db.put_summary("s", "h", "new summary").unwrap();
+        assert_eq!(db.summary("s", "h").unwrap().as_deref(), Some("new summary"));
+        // Idempotent: a second open finds nothing to do.
+        migrate(&db.conn).unwrap();
     }
 
     #[test]

@@ -1333,7 +1333,7 @@ impl Viewer {
                     let db = engine.db();
                     for s in &missing {
                         if let Some(sum) = map.get(&s.path()) {
-                            let _ = db.put_summary(&summaries::symbol_key(&path_s, s), &summaries::symbol_hash(&text, s), &path_s, sum, &model);
+                            let _ = db.put_summary(&summaries::symbol_key(&path_s, s), &summaries::symbol_hash(&text, s), sum);
                         }
                     }
                     (map, None)
