@@ -1655,7 +1655,7 @@ impl Viewer {
                 cx.clicked = true;
                 self.list_focus = false;
             }
-            for url in out.urls {
+            for url in out.urls.drain(..) {
                 // A comment card's smiley or reaction pill; any other link opens.
                 if let Some(link) = cards::link(&url) {
                     self.card_link(link);
@@ -1663,43 +1663,16 @@ impl Viewer {
                 }
                 self.engine.open_link(&self.tab_id, Link::Url(url));
             }
-            if out.cancel_editor {
-                self.editor = None;
-                // egui drops the field's focus on that Esc, so vim saw it
-                // too: it must not also close the thread under the field.
-                out.actions.retain(|a| !matches!(a, VimAction::Escape));
-            }
-            if std::mem::take(&mut self.submit_pending) || out.submit_editor {
-                if self.editor.as_ref().is_some_and(|e| e.ask) {
-                    self.submit_ask();
-                } else {
-                    self.submit_comment();
-                }
+            match out.settle_field(&mut self.editor, &mut self.submit_pending) {
+                Some(true) => self.submit_ask(),
+                Some(false) => self.submit_comment(),
+                None => {}
             }
             self.handle_actions(out.actions);
         }
 
-        // Status line.
-        let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(footer_rect));
-        footer.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            if let Some((q, fwd)) = &self.vim.search_input {
-                ui.label(RichText::new(format!("{}{q}▏", if *fwd { '/' } else { '?' })).monospace().size(12.0));
-            } else if let Some(m) = &self.vim.message {
-                ui.label(RichText::new(m).size(11.5).color(theme::YELLOW));
-            } else if let Some((s, err)) = &self.status {
-                ui.label(RichText::new(s).size(11.5).color(if *err { theme::RED } else { theme::YELLOW }));
-            } else if self.vim.anchor.is_some() {
-                ui.label(RichText::new("-- VISUAL --").size(11.5).color(theme::PURPLE));
-            } else if let Some((text, color)) = self.cursor_diagnostic() {
-                ui.label(RichText::new(text).size(11.5).color(color));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                let pos = format!("{}  L{}:{}", self.vim.pending_display(), self.current_source_line().unwrap_or(0), self.vim.col + 1);
-                ui.label(RichText::new(pos).monospace().size(11.0).color(theme::SUBTLE));
-            });
-        });
+        let pos = format!("{}  L{}:{}", self.vim.pending_display(), self.current_source_line().unwrap_or(0), self.vim.col + 1);
+        code_view::status_line(ui, footer_rect, &self.vim, self.status.as_ref(), "", || self.cursor_diagnostic(), &pos);
         ui.advance_cursor_after_rect(body);
     }
 
