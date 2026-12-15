@@ -47,13 +47,6 @@ use highlight::Spans;
 use picker::{Picker, PickerResult};
 use vim::{Vim, VimAction, VimCmd};
 
-/// "]c / [c": the commands' first keys, or `none` when none has one.
-fn keys_or(cmds: &[(Place, Cmd)], none: &str) -> String {
-    let km = keybindings::current();
-    let keys: Vec<String> = cmds.iter().map(|(p, c)| km.hint(*p, c, 1)).filter(|k| !k.is_empty()).collect();
-    if keys.is_empty() { none.to_string() } else { keys.join(" / ") }
-}
-
 /// Most symbols summarized per model call.
 const MAX_SUMMARY_SYMBOLS: usize = 80;
 /// Tracked-file lists kept by [`tracked_files`] (agi: ~14 MB each).
@@ -355,18 +348,14 @@ impl Viewer {
         }
     }
 
-    /// A viewer of the tab's own worktree (the app goes through `at` and its cache).
+    /// A viewer of the tab's own worktree (the app goes through `listed` and its cache).
     #[cfg(test)]
     pub fn new(engine: &Arc<Engine>, ws: &crate::engine::Workspace, tab: &crate::engine::Tab) -> Self {
-        Self::at(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), tab.diff_base(ws))
+        Self::listed(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), tab.diff_base(ws), None)
     }
 
-    /// A viewer for tab `tab_id` on any worktree of its host (a PR's, `kitchen.view`).
-    pub fn at(engine: &Arc<Engine>, host: Host, tab_id: &str, worktree: String, base_ref: String) -> Self {
-        Self::listed(engine, host, tab_id, worktree, base_ref, None)
-    }
-
-    /// [`Self::at`], starting from `listed`: the worktree's listing against
+    /// A viewer for tab `tab_id` on any worktree of its host (a PR's,
+    /// `kitchen.view`), starting from `listed`: the worktree's listing against
     /// `base_ref` and its memo, when its checkout made one (one round trip
     /// fewer before the diff shows). Only the tab's own worktree lists
     /// untracked files.
@@ -997,7 +986,11 @@ impl Viewer {
 
     fn step_hunk(&mut self, fwd: bool) {
         if !self.diff {
-            self.status = Some((keybindings::with_key(&format!("{} move between changes in diff mode", keys_or(&[(Place::Vim, VimCmd::NextHunk.into()), (Place::Vim, VimCmd::PrevHunk.into())], "the hunk keys")), Place::Panel, Action::ToggleDiff), false));
+            // "]c / [c": the hunk keys' first keys.
+            let km = keybindings::current();
+            let keys: Vec<String> = [VimCmd::NextHunk, VimCmd::PrevHunk].into_iter().map(|c| km.hint(Place::Vim, &c.into(), 1)).filter(|k| !k.is_empty()).collect();
+            let keys = if keys.is_empty() { "the hunk keys".to_string() } else { keys.join(" / ") };
+            self.status = Some((keybindings::with_key(&format!("{keys} move between changes in diff mode"), Place::Panel, Action::ToggleDiff), false));
             return;
         }
         let starts = self.doc.hunk_starts();
@@ -1105,8 +1098,7 @@ impl Viewer {
                 let sel = self.select_entry.take();
                 let idx = sel.and_then(|s| self.entries.iter().position(|e| e.path == s)).unwrap_or(if self.dir.is_empty() { 0 } else { 1.min(self.entries.len().saturating_sub(1)) });
                 self.vim.set_cursor(idx, 0);
-                let rows = if self.view.rows == 0 { 30 } else { self.view.rows };
-                self.view.scroll_to(idx.saturating_sub(rows.saturating_sub(3)));
+                self.view.scroll_to(idx.saturating_sub(self.view_rows().saturating_sub(3)));
             }
             return;
         }
@@ -1285,9 +1277,13 @@ impl Viewer {
         self.scroll_to_row(idx);
     }
 
+    /// The code view's height in rows; before the first frame (0) a typical viewport's.
+    fn view_rows(&self) -> usize {
+        if self.view.rows == 0 { 30 } else { self.view.rows }
+    }
+
     fn scroll_to_row(&mut self, idx: usize) {
-        // rows is 0 before the first frame: assume a typical viewport.
-        let rows = if self.view.rows == 0 { 30 } else { self.view.rows };
+        let rows = self.view_rows();
         if idx < self.view.top || idx >= self.view.top + rows {
             self.view.scroll_to(idx.saturating_sub(rows / 3));
         }
@@ -2277,8 +2273,8 @@ fn row(ui: &mut Ui, cursor: bool, open: bool, text: impl Into<egui::WidgetText>)
     r
 }
 
-/// A full-width, flat, left-aligned row (file list, picker).
-pub(crate) fn list_row(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+/// A full-width, flat, left-aligned file-list row.
+fn list_row(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> egui::Response {
     let pad = egui::vec2(10.0, 3.0);
     let width = ui.available_width();
     let galley = text.into().into_galley(ui, Some(egui::TextWrapMode::Truncate), width - 2.0 * pad.x, egui::TextStyle::Button);
