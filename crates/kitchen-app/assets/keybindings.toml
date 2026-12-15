@@ -146,8 +146,6 @@ parent = ["h", "-", "<Left>", "<BS>"]
 switch = ["a"]
 leave = ["<Esc>"]
 
-[plan]                 # the plan reviewer (plugin chords with when = "plan")
-
 [picker]               # ⌘P and ⌘⇧P: a text field has focus
 up = ["<Up>", "<C-k>", "<C-p>"]
 down = ["<Down>", "<C-j>", "<C-n>"]

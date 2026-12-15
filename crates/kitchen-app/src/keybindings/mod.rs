@@ -442,7 +442,7 @@ impl Keymap {
     /// Plugin commands that have keys, with their labels, for ⌘/ and ⌘⇧P.
     pub fn plugin_keys(&self) -> BTreeMap<String, Vec<String>> {
         let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for p in [Place::Global, Place::Terminal, Place::Viewer, Place::Plan] {
+        for p in [Place::Global, Place::Terminal, Place::Viewer] {
             for e in self.places.get(&p).into_iter().flatten() {
                 if let Cmd::Plugin(c) = &e.cmd {
                     let keys = out.entry(c.clone()).or_default();

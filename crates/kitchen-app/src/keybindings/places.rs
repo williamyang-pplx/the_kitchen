@@ -17,7 +17,6 @@ pub enum Place {
     Viewer,
     Vim,
     FileList,
-    Plan,
     Picker,
     Menu,
     Dialog,
@@ -27,14 +26,13 @@ pub enum Place {
 
 impl Place {
     /// Also the ⌘/ group order.
-    pub const ALL: [Place; 12] = [
+    pub const ALL: [Place; 11] = [
         Place::Global,
         Place::Terminal,
         Place::Panel,
         Place::Viewer,
         Place::Vim,
         Place::FileList,
-        Place::Plan,
         Place::Picker,
         Place::Menu,
         Place::Dialog,
@@ -50,7 +48,6 @@ impl Place {
             Place::Viewer => "viewer",
             Place::Vim => "vim",
             Place::FileList => "file_list",
-            Place::Plan => "plan",
             Place::Picker => "picker",
             Place::Menu => "menu",
             Place::Dialog => "dialog",
@@ -68,7 +65,6 @@ impl Place {
             Place::Viewer => "Viewer",
             Place::Vim => "Vim motions",
             Place::FileList => "File list",
-            Place::Plan => "Plan",
             Place::Picker => "Pickers",
             Place::Menu => "PR menu",
             Place::Dialog => "Dialogs",
@@ -126,8 +122,8 @@ impl KeyFocus {
             KeyFocus::Viewer => &[Viewer, Vim, Panel, Global],
             KeyFocus::FileList => &[FileList, Viewer, Panel, Global],
             KeyFocus::ViewerInput => &[Input, Viewer, Panel, Global],
-            KeyFocus::Plan => &[Plan, Vim, Panel, Global],
-            KeyFocus::PlanInput => &[Input, Plan, Panel, Global],
+            KeyFocus::Plan => &[Vim, Panel, Global],
+            KeyFocus::PlanInput => &[Input, Panel, Global],
             KeyFocus::Palette => &[Picker, Global],
             KeyFocus::ViewerPicker => &[Picker, Viewer, Panel, Global],
             KeyFocus::ViewerMenu => &[Menu, Picker, Viewer, Panel, Global],
@@ -438,7 +434,6 @@ pub fn actions(place: Place) -> &'static [ActionDef] {
         Place::Viewer => &VIEWER,
         Place::Vim => &VIM,
         Place::FileList => &FILE_LIST,
-        Place::Plan => &[],
         Place::Picker => &PICKER,
         Place::Menu => &MENU,
         Place::Dialog => &DIALOG,
