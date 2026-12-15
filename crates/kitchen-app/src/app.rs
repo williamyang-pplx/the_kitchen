@@ -39,8 +39,9 @@ pub enum SideKind {
 }
 
 enum TermSlot {
-    /// Waiting for the tmux session to be (re)created on the host.
-    Preparing,
+    /// Waiting for the tmux session to be (re)created on the host;
+    /// `attempts` failed in a row before (drives the retry backoff).
+    Preparing { attempts: u32 },
     Live(TermSession),
     Failed { msg: String, retry_at: Instant, attempts: u32 },
     /// Worktree is gone; nothing to attach to.
@@ -50,8 +51,6 @@ enum TermSlot {
 pub struct KitchenApp {
     engine: Arc<Engine>,
     slots: HashMap<String, TermSlot>,
-    /// Consecutive failed attach attempts per tab (drives the retry backoff).
-    attempts: HashMap<String, u32>,
     attach_tx: Sender<(String, anyhow::Result<bool>)>,
     attach_rx: Receiver<(String, anyhow::Result<bool>)>,
     /// Tabs showing their side panel instead of the terminal (⌘.); each tab
@@ -129,7 +128,6 @@ impl KitchenApp {
         Self {
             engine,
             slots: HashMap::new(),
-            attempts: HashMap::new(),
             attach_tx,
             attach_rx,
             side_shown: HashSet::new(),
@@ -165,15 +163,16 @@ impl KitchenApp {
             None => true,
             Some(TermSlot::Live(s)) => s.exited(),
             Some(TermSlot::Failed { retry_at, .. }) => Instant::now() >= *retry_at,
-            Some(TermSlot::Preparing) | Some(TermSlot::Gone(_)) => false,
+            Some(TermSlot::Preparing { .. }) | Some(TermSlot::Gone(_)) => false,
         };
         if !needs_prepare {
             return;
         }
-        if let Some(TermSlot::Failed { attempts, .. }) = self.slots.get(&id) {
-            self.attempts.insert(id.clone(), *attempts);
-        }
-        self.slots.insert(id.clone(), TermSlot::Preparing);
+        let attempts = match self.slots.get(&id) {
+            Some(TermSlot::Failed { attempts, .. }) => *attempts,
+            _ => 0,
+        };
+        self.slots.insert(id.clone(), TermSlot::Preparing { attempts });
         let engine = self.engine.clone();
         let tx = self.attach_tx.clone();
         let ctx2 = ctx.clone();
@@ -190,7 +189,10 @@ impl KitchenApp {
                 self.slots.remove(&tab_id);
                 continue;
             };
-            let prev_attempts = self.attempts.get(&tab_id).copied().unwrap_or(0);
+            let prev_attempts = match self.slots.get(&tab_id) {
+                Some(TermSlot::Preparing { attempts }) => *attempts,
+                _ => 0,
+            };
             let slot = match result {
                 Ok(true) => {
                     let argv = ws.host().tmux_attach_argv(&tab.row.tmux_session);
@@ -198,7 +200,6 @@ impl KitchenApp {
                     env.insert("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into()));
                     match TermSession::spawn(ctx, &argv, Some(&home()), env) {
                         Ok(mut s) => {
-                            self.attempts.remove(&tab_id);
                             self.engine.watch_input(&tab_id, s.input_clock());
                             s.set_predictive_echo(!ws.host().is_local());
                             if !ws.host().is_local() {
@@ -1303,7 +1304,7 @@ impl KitchenApp {
                     self.engine.open_link(&tab.row.id, link);
                 }
             }
-            Some(TermSlot::Preparing) | None => centered_note(ui, &format!("attaching to {} on {}…", tab.row.tmux_session, ws.row.host), theme::SUBTLE),
+            Some(TermSlot::Preparing { .. }) | None => centered_note(ui, &format!("attaching to {} on {}…", tab.row.tmux_session, ws.row.host), theme::SUBTLE),
             Some(TermSlot::Failed { msg, attempts, .. }) => {
                 let msg = format!("cannot attach (attempt {attempts}): {msg}\nretrying…");
                 centered_note(ui, &msg, theme::RED);

@@ -892,8 +892,10 @@ impl Engine {
         self.db().delete_workspace(id)?;
         let mut st = self.state();
         st.workspaces.retain(|w| w.row.id != id);
-        let State { workspaces, views, .. } = &mut *st;
-        views.retain(|tab, _| workspaces.iter().any(|w| w.tabs.iter().any(|t| &t.row.id == tab)));
+        let State { workspaces, views, shown, .. } = &mut *st;
+        let open = |tab: &String| workspaces.iter().any(|w| w.tabs.iter().any(|t| &t.row.id == tab));
+        views.retain(|tab, _| open(tab));
+        shown.retain(|tab, _| open(tab));
         if st.selected.as_deref() == Some(id) {
             st.selected = st.workspaces.first().map(|w| w.row.id.clone());
         }
@@ -1432,6 +1434,7 @@ impl Engine {
             }
         }
         st.views.remove(tab_id);
+        st.shown.remove(tab_id);
         drop(st);
         self.tabs_changed();
         self.repaint();
