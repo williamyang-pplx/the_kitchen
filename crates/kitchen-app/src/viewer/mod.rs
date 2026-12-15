@@ -1892,6 +1892,28 @@ impl Viewer {
         }
     }
 
+    /// The top of the file list: the PR on screen's [`review_section`], then
+    /// its two [`pr_page_row`]s when it has a description, `cursor` on page
+    /// row `cursor` and scrolled to page row `scroll_to`. The page row clicked.
+    fn pr_section(&self, ui: &mut Ui, cursor: Option<usize>, scroll_to: Option<usize>) -> Option<usize> {
+        ui.add_space(theme::SPACE_S);
+        let (reviewers, gates, labels) = self.shown_review();
+        review_section(ui, &reviewers, &gates, &labels);
+        let (menu, i) = self.described_entry()?;
+        let comments = self.conversation().map(|c| c.entries.len());
+        let mut clicked = None;
+        for page in 0..2 {
+            let r = pr_page_row(ui, page, &menu[i].0.label, comments, cursor == Some(page), self.describing && self.pr_page == page);
+            if scroll_to == Some(page) {
+                r.scroll_to_me(None);
+            }
+            if r.clicked_by(egui::PointerButton::Primary) {
+                clicked = Some(page);
+            }
+        }
+        clicked
+    }
+
     /// The changed files as a tree (see [`changes_tree`]); the open file is the cursor.
     fn changes_list(&mut self, ui: &mut Ui, keys: bool) {
         if keys {
@@ -1903,26 +1925,11 @@ impl Viewer {
         let mut clicked: Option<usize> = None;
         let mut describe = None;
         let mut all = false;
-        let (reviewers, gates, labels) = self.shown_review();
-        let described = self.described_entry();
-        let comments = self.conversation().map(|c| c.entries.len());
         let bubbles = self.shown_comments();
         let gutter = if bubbles.is_empty() { 0.0 } else { BUBBLE_GUTTER };
         egui::ScrollArea::vertical().id_salt(("changes", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(theme::SPACE_S);
-            review_section(ui, &reviewers, &gates, &labels);
-            if let Some((menu, i)) = &described {
-                for page in 0..2 {
-                    let open = self.describing && self.pr_page == page;
-                    let resp = pr_page_row(ui, page, &menu[*i].0.label, comments, open && self.list_focus, open);
-                    if scroll && open {
-                        resp.scroll_to_me(None);
-                    }
-                    if resp.clicked_by(egui::PointerButton::Primary) {
-                        describe = Some(page);
-                    }
-                }
-            }
+            let open_page = Some(self.pr_page).filter(|_| self.describing);
+            describe = self.pr_section(ui, open_page.filter(|_| self.list_focus), open_page.filter(|_| scroll));
             ui.horizontal(|ui| {
                 ui.add_space(theme::SPACE_M);
                 changed_header(ui, &self.changed);
@@ -1940,12 +1947,8 @@ impl Viewer {
                     list_row(ui, false, job);
                     continue;
                 };
-                let c = &self.changed[i];
                 let open = cur == Some(i);
-                let resp = row(ui, open && self.list_focus, open, changed_row(c, &r.label, indent + gutter, open)).on_hover_text(&c.path);
-                if let Some(b) = bubbles.iter().find(|b| b.path == c.path) {
-                    comment_badge(ui, resp.rect, b.count);
-                }
+                let resp = changed_file_row(ui, &self.changed[i], &r.label, indent + gutter, open && self.list_focus, open, &bubbles);
                 if scroll && open {
                     resp.scroll_to_me(None);
                 }
@@ -1983,7 +1986,6 @@ impl Viewer {
         }
         // The keys may have changed folders.
         let entries = self.list_entries();
-        let described = self.described_entry();
         let d = self.described();
         let pr = d + self.changed.len();
         self.list_cursor = self.list_cursor.min((pr + entries.len()).saturating_sub(1));
@@ -1991,24 +1993,11 @@ impl Viewer {
         let scroll = std::mem::take(&mut self.list_scroll);
         let mut clicked: Option<usize> = None;
         let mut browse: Option<String> = None;
-        let (reviewers, gates, labels) = self.shown_review();
         let bubbles = self.shown_comments();
         let gutter = if bubbles.is_empty() { 0.0 } else { BUBBLE_GUTTER };
         egui::ScrollArea::vertical().id_salt(("files", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(theme::SPACE_S);
-            review_section(ui, &reviewers, &gates, &labels);
-            if let Some((menu, i)) = &described {
-                let comments = self.conversation().map(|c| c.entries.len());
-                for page in 0..2 {
-                    let r = pr_page_row(ui, page, &menu[*i].0.label, comments, cursor == Some(page), self.describing && self.pr_page == page);
-                    if scroll && cursor == Some(page) {
-                        r.scroll_to_me(None);
-                    }
-                    if r.clicked_by(egui::PointerButton::Primary) {
-                        clicked = Some(page);
-                    }
-                }
-            }
+            // The page rows are the list's first two.
+            clicked = self.pr_section(ui, cursor, cursor.filter(|_| scroll));
             if !self.changed.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(theme::SPACE_M);
@@ -2019,10 +2008,7 @@ impl Viewer {
             for (i, c) in self.changed.iter().enumerate() {
                 let open = self.current.as_deref() == Some(c.path.as_str()) && !self.browsing;
                 let name = c.path.rsplit('/').next().unwrap_or(&c.path);
-                let r = row(ui, cursor == Some(d + i), open, changed_row(c, name, gutter, open)).on_hover_text(&c.path);
-                if let Some(b) = bubbles.iter().find(|b| b.path == c.path) {
-                    comment_badge(ui, r.rect, b.count);
-                }
+                let r = changed_file_row(ui, c, name, gutter, cursor == Some(d + i), open, &bubbles);
                 if scroll && cursor == Some(d + i) {
                     r.scroll_to_me(None);
                 }
@@ -2195,13 +2181,14 @@ fn pr_page_row(ui: &mut Ui, page: usize, label: &str, comments: Option<usize>, c
         ui.label(job);
     });
     ui.add_space(2.0);
-    let (text, hover) = match (page, comments) {
-        (0, _) => (label.to_string(), "The PR's description, as on GitHub"),
-        (_, Some(0)) => ("No comments yet".to_string(), "The PR's thread (⌘M there comments on the PR)"),
-        (_, Some(1)) => ("1 comment".to_string(), "The PR's thread (⌘M there comments on the PR)"),
-        (_, Some(n)) => (format!("{n} comments"), "The PR's thread (⌘M there comments on the PR)"),
-        (_, None) => ("The PR's thread".to_string(), "The PR's thread (⌘M there comments on the PR)"),
+    let text = match (page, comments) {
+        (0, _) => label.to_string(),
+        (_, Some(0)) => "No comments yet".to_string(),
+        (_, Some(1)) => "1 comment".to_string(),
+        (_, Some(n)) => format!("{n} comments"),
+        (_, None) => "The PR's thread".to_string(),
     };
+    let hover = if page == 0 { "The PR's description, as on GitHub" } else { "The PR's thread (⌘M there comments on the PR)" };
     let text = RichText::new(text).font(theme::ui_font(theme::TEXT_BODY)).color(if open { theme::TEXT } else { theme::MUTED });
     let r = row(ui, cursor, open, text).on_hover_text(hover);
     ui.add_space(theme::SPACE_S);
@@ -2233,6 +2220,16 @@ fn changed_row(c: &ChangedFile, name: &str, indent: f32, open: bool) -> egui::te
     job.append(&format!("+{}", c.added), 8.0, f(theme::GREEN.gamma_multiply(0.75), theme::TEXT_SMALL));
     job.append(&format!("−{}", c.removed), 4.0, f(theme::RED.gamma_multiply(0.75), theme::TEXT_SMALL));
     job
+}
+
+/// A changed file's [`row`] (see [`changed_row`]), its path on hover and
+/// its comment bubble from `bubbles`, if it has one.
+fn changed_file_row(ui: &mut Ui, c: &ChangedFile, name: &str, indent: f32, cursor: bool, open: bool, bubbles: &[crate::engine::FileComments]) -> egui::Response {
+    let r = row(ui, cursor, open, changed_row(c, name, indent, open)).on_hover_text(&c.path);
+    if let Some(b) = bubbles.iter().find(|b| b.path == c.path) {
+        comment_badge(ui, r.rect, b.count);
+    }
+    r
 }
 
 /// The room at a changed file's row's left for its comment bubble and
