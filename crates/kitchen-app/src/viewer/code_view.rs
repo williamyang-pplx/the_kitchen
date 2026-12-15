@@ -191,11 +191,9 @@ pub struct Editor {
     pub ask: bool,
     /// A ⌘⇧A follow-up: drawn under the line's cards (the thread), not above them.
     pub follow_up: bool,
-    /// The PR's Comments page box: [`CodeView::suggestions`] drop down under it.
+    /// The PR's Comments page box: drawn above the first row (over the newest
+    /// entry) instead of under row `end`; [`CodeView::suggestions`] drop down under it.
     pub suggest: Option<Suggest>,
-    /// Drawn above the first row (the Comments page's box, over the newest
-    /// entry) instead of under row `end`.
-    pub top: bool,
 }
 
 #[derive(Debug, Default)]
@@ -416,7 +414,7 @@ impl CodeView<'_> {
             doc,
             blocks,
             card_keys: &card_keys,
-            editor: editor.as_deref().map(|ed| (ed.end, editor_h, ed.top)),
+            editor: editor.as_deref().map(|ed| (ed.end, editor_h, ed.suggest.is_some())),
             font: font.clone(),
             font_size,
             cw,
@@ -526,7 +524,7 @@ impl CodeView<'_> {
                     vim.set_cursor(line, vim.col);
                 }
                 state.repick(boxes, vim.line);
-            } else if just_opened.is_some_and(|ed| ed.top) {
+            } else if just_opened.is_some_and(|ed| ed.suggest.is_some()) {
                 // A field above the first row: the view goes to the very top, to show it.
                 (state.top, state.offset) = (0, 0.0);
             } else if cursor_moved || !rows.iter().any(|r| r.0 == cur) {
@@ -598,7 +596,7 @@ impl CodeView<'_> {
 
         if state.top == 0 {
             // A field above the first row comes first.
-            if editor.as_deref().is_some_and(|ed| ed.top) {
+            if editor.as_deref().is_some_and(|ed| ed.suggest.is_some()) {
                 editor_rect = Some(Rect::from_min_size(Pos2::new(rect.left() + gutter + 10.0, y + BLOCK_TOP), Vec2::new(block_width, editor_h)));
                 y += editor_h + EDITOR_GAP;
             }
@@ -728,7 +726,7 @@ impl CodeView<'_> {
             // The comment field goes right under its line, above the line's
             // blocks (a long thread would push it out of view); a follow-up
             // field under them, like the next message of the thread.
-            let field = editor.as_deref().filter(|ed| ed.end == idx && !ed.top).map(|ed| ed.follow_up);
+            let field = editor.as_deref().filter(|ed| ed.end == idx && ed.suggest.is_none()).map(|ed| ed.follow_up);
             let mut place_field = |y: &mut f32| {
                 editor_rect = Some(Rect::from_min_size(Pos2::new(rect.left() + gutter + 10.0, *y + BLOCK_TOP), Vec2::new(block_width, editor_h)));
                 *y += editor_h + EDITOR_GAP;

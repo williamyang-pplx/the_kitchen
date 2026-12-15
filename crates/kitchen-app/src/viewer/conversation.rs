@@ -164,7 +164,7 @@ impl Viewer {
         let stamp = cards::stamp(now);
         let same = self.doc_key.as_ref() == Some(&key) && self.description_shown == md && super::opt_ptr_eq(&conv, &self.conversation_shown) && self.cards_stamp == stamp;
         // A box under a row waits (its row would move); the page's own box sits atop it.
-        if same || (self.conv_doc && self.editor.as_ref().is_some_and(|e| !e.top)) {
+        if same || (self.conv_doc && self.editor.as_ref().is_some_and(|e| e.suggest.is_none())) {
             return;
         }
         self.cards_stamp = stamp;
@@ -301,7 +301,7 @@ impl Viewer {
         self.list_focus = false;
         let pr = self.shown_entry_label().map(|l| l.split(" · ").next().unwrap_or(&l).to_string()).unwrap_or_else(|| "the PR".into());
         let label = super::plugin_glue::comment_label(&format!("Comment on {pr}"), &who.join(", "));
-        self.editor = Some(Editor { start: 0, end: 0, text, label, needs_focus: true, ask: false, follow_up: false, suggest: Some(Suggest::default()), top: true });
+        self.editor = Some(Editor { start: 0, end: 0, text, label, needs_focus: true, ask: false, follow_up: false, suggest: Some(Suggest::default()) });
     }
 }
 
@@ -422,7 +422,7 @@ end)"#,
         // ⌘M: the box under the newest entry; ⌘Enter posts to the thread.
         v.command(PanelCmd::Comment);
         let ed = v.editor.as_ref().unwrap();
-        assert_eq!((ed.end, ed.suggest.is_some(), ed.top), (0, true, true), "atop the page, above the newest entry");
+        assert_eq!((ed.end, ed.suggest.is_some()), (0, true), "atop the page, above the newest entry");
         assert_eq!(v.vim.line, 0);
         h.frame(&mut v);
         // Entries that arrive while the box is open show under it.
@@ -550,7 +550,7 @@ end)"#
         h.frame(&mut v);
         assert!(shut(&v, 0) && shut(&v, 1));
         assert!(!v.toggle_threads_at(v.doc.lines.len() + 1, None), "no collapsed thread on that row");
-        v.editor = Some(Editor { start: 0, end: 0, text: String::new(), label: String::new(), needs_focus: false, ask: false, follow_up: false, suggest: None, top: false });
+        v.editor = Some(Editor { start: 0, end: 0, text: String::new(), label: String::new(), needs_focus: false, ask: false, follow_up: false, suggest: None });
         assert!(!v.toggle_threads_at(0, None), "not while the comment field is open");
         let _ = std::fs::remove_dir_all(&plugins);
     }
@@ -588,7 +588,7 @@ end)"#
             h.frame(&mut v);
         }
         assert_eq!(v.doc.lines.len(), 2, "the entries arrived");
-        assert!(v.editor.as_ref().is_some_and(|e| e.top), "and the box is still open atop them");
+        assert!(v.editor.as_ref().is_some_and(|e| e.suggest.is_some()), "and the box is still open atop them");
         assert_eq!((v.view.top, v.view.offset), (0, 0.0), "and in view, above the newest");
 
         // A compose again over a tall newest entry: the view goes to the top, so the box shows.
