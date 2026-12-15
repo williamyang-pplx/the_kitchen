@@ -87,6 +87,12 @@ struct Target {
     tab: Option<String>,
 }
 
+impl Target {
+    fn resolve_tab(&self, engine: &Engine, caller: &Caller) -> Result<String> {
+        engine.resolve_tab(self.tab.as_deref(), self.workspace.as_deref(), caller)
+    }
+}
+
 /// `plugin.*` and `decor.*`. Socket pushes always land in `ext.<ns>` so they
 /// can't overwrite a plugin's own sets; devbox callers may not reload
 /// plugins and may only run commands marked `remote = true`.
@@ -316,51 +322,51 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
         }
         "tab.select" => {
             let t: Target = p(params)?;
-            let id = engine.resolve_tab(t.tab.as_deref(), t.workspace.as_deref(), caller)?;
+            let id = t.resolve_tab(engine, caller)?;
             engine.select_tab(&id);
             Ok(json!({"id": id}))
         }
         "tab.rename" => {
             #[derive(Deserialize)]
             struct P {
-                workspace: Option<String>,
-                tab: Option<String>,
+                #[serde(flatten)]
+                at: Target,
                 title: String,
             }
             let a: P = p(params)?;
-            let id = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller)?;
+            let id = a.at.resolve_tab(engine, caller)?;
             engine.rename_tab(&id, &a.title)?;
             Ok(json!({"id": id}))
         }
         "tab.close" => {
             let t: Target = p(params)?;
-            let id = engine.resolve_tab(t.tab.as_deref(), t.workspace.as_deref(), caller)?;
+            let id = t.resolve_tab(engine, caller)?;
             engine.close_tab(&id)?;
             Ok(json!({"closed": id}))
         }
         "tab.send" => {
             #[derive(Deserialize)]
             struct P {
-                workspace: Option<String>,
-                tab: Option<String>,
+                #[serde(flatten)]
+                at: Target,
                 text: String,
                 #[serde(default)]
                 enter: bool,
             }
             let a: P = p(params)?;
-            let id = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller)?;
+            let id = a.at.resolve_tab(engine, caller)?;
             engine.send_text(&id, &a.text, a.enter)?;
             Ok(json!({"id": id}))
         }
         "tab.send_key" => {
             #[derive(Deserialize)]
             struct P {
-                workspace: Option<String>,
-                tab: Option<String>,
+                #[serde(flatten)]
+                at: Target,
                 keys: Vec<String>,
             }
             let a: P = p(params)?;
-            let id = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller)?;
+            let id = a.at.resolve_tab(engine, caller)?;
             let keys: Vec<&str> = a.keys.iter().map(|s| s.as_str()).collect();
             engine.send_keys(&id, &keys)?;
             Ok(json!({"id": id}))
@@ -368,12 +374,12 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
         "tab.read_screen" => {
             #[derive(Deserialize)]
             struct P {
-                workspace: Option<String>,
-                tab: Option<String>,
+                #[serde(flatten)]
+                at: Target,
                 scrollback: Option<u32>,
             }
             let a: P = p(params)?;
-            let id = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller)?;
+            let id = a.at.resolve_tab(engine, caller)?;
             Ok(json!({"id": id, "text": engine.read_screen(&id, a.scrollback)?}))
         }
 
@@ -381,14 +387,14 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
         "viewer.open" => {
             #[derive(Deserialize)]
             struct P {
-                workspace: Option<String>,
-                tab: Option<String>,
+                #[serde(flatten)]
+                at: Target,
                 path: Option<String>,
                 line: Option<usize>,
                 diff: Option<bool>,
             }
             let a: P = p(params)?;
-            let id = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller)?;
+            let id = a.at.resolve_tab(engine, caller)?;
             engine.select_tab(&id);
             engine.push_ui(UiCommand::OpenViewer { tab_id: id.clone(), path: a.path, line: a.line, diff: a.diff });
             Ok(json!({"id": id}))
@@ -397,32 +403,32 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
         "viewer.open_pr" => {
             #[derive(Deserialize)]
             struct P {
-                workspace: Option<String>,
-                tab: Option<String>,
+                #[serde(flatten)]
+                at: Target,
                 link: String,
             }
             let a: P = p(params)?;
-            let id = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller)?;
+            let id = a.at.resolve_tab(engine, caller)?;
             engine.select_tab(&id);
             crate::plugins::open_link(engine, &id, &a.link)?;
             Ok(json!({"id": id, "link": a.link.trim()}))
         }
         "plan.path" => {
             let t: Target = p(params)?;
-            let id = engine.resolve_tab(t.tab.as_deref(), t.workspace.as_deref(), caller)?;
+            let id = t.resolve_tab(engine, caller)?;
             let (_, tab) = engine.find_tab(&id).context("no such tab")?;
             Ok(json!({"tab": id, "plan_file": tab.row.plan_file()}))
         }
         "plan.open" => {
             let t: Target = p(params)?;
-            let id = engine.resolve_tab(t.tab.as_deref(), t.workspace.as_deref(), caller)?;
+            let id = t.resolve_tab(engine, caller)?;
             engine.select_tab(&id);
             engine.push_ui(UiCommand::OpenPlan { tab_id: id.clone() });
             Ok(json!({"tab": id}))
         }
         "plan.ready" => {
             let t: Target = p(params)?;
-            let id = engine.resolve_tab(t.tab.as_deref(), t.workspace.as_deref(), caller)?;
+            let id = t.resolve_tab(engine, caller)?;
             let (ws, tab) = engine.find_tab(&id).context("no such tab")?;
             engine.push_ui(UiCommand::ReloadPlan { tab_id: id.clone() });
             engine.notify(Some(&ws.row.id), Some(&id), "plan ready", &match crate::keybindings::hint(crate::keybindings::Place::Global, crate::keybindings::app::Action::OpenPlan) {
@@ -434,13 +440,13 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
         "plan.comments" => {
             #[derive(Deserialize)]
             struct P {
-                workspace: Option<String>,
-                tab: Option<String>,
+                #[serde(flatten)]
+                at: Target,
                 #[serde(default)]
                 all: bool,
             }
             let a: P = p(params)?;
-            let id = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller)?;
+            let id = a.at.resolve_tab(engine, caller)?;
             // Only the plan the tab shows now: not another plan's, nor ones it moved past.
             let comments: Vec<_> = engine.current_plan_comments(&id)?.into_iter().filter(|c| a.all || c.state != "resolved").collect();
             Ok(serde_json::to_value(comments)?)
@@ -462,11 +468,11 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
                 title: String,
                 #[serde(default)]
                 body: String,
-                workspace: Option<String>,
-                tab: Option<String>,
+                #[serde(flatten)]
+                at: Target,
             }
             let a: P = p(params)?;
-            let tab = engine.resolve_tab(a.tab.as_deref(), a.workspace.as_deref(), caller).ok();
+            let tab = a.at.resolve_tab(engine, caller).ok();
             let ws = tab.as_deref().and_then(|t| engine.find_tab(t)).map(|(w, _)| w.row.id);
             let id = engine.notify(ws.as_deref(), tab.as_deref(), &a.title, &a.body)?;
             Ok(json!({"id": id}))
