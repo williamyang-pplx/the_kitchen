@@ -1943,15 +1943,13 @@ fn agent_settings_json(worktree: &str, tab_id: &str) -> String {
             .collect();
         serde_json::json!([{ "matcher": matcher, "hooks": hooks }])
     };
-    let args = |title: &str| format!("--title '{title}' --body \"$(basename \"$PWD\")\"");
     // Set while the tab isn't shown working (after a stop or an ask): the next
     // tool call reports Working. Every other tool call costs one sh and a stat.
     let dir = format!("{}/{}", worktree.trim_end_matches('/'), plan::tab_dir(tab_id));
     let marker = shell_quote(&format!("{dir}/report-working"));
     let mark = format!("mkdir -p {} && touch {marker}", shell_quote(&dir));
     let prompt = hook("", &[format!("rm -f {marker}; kitchenctl agent state working")]);
-    // An older kitchenctl exits 2 and an older app 1; plain notify then.
-    let ask = |matcher: &str| hook(matcher, &[format!("{mark}; kitchenctl agent state needs-you || kitchenctl notify {}", args("agent needs you"))]);
+    let ask = |matcher: &str| hook(matcher, &[format!("{mark}; kitchenctl agent state needs-you")]);
     // Only prompts that block the agent; idle_prompt repeats Stop a minute later.
     let blocked = ask("permission_prompt|elicitation_dialog|elicitation_url_dialog");
     let asks = ask("AskUserQuestion|ExitPlanMode");
@@ -1961,7 +1959,7 @@ fn agent_settings_json(worktree: &str, tab_id: &str) -> String {
         "",
         &[
             // Marked even with subagents pending: the next tool call re-reports Working.
-            format!("{mark}; kitchenctl __agent-stopped {a} || kitchenctl notify {a}", a = args("agent finished")),
+            format!("{mark}; kitchenctl __agent-stopped"),
             "kitchenctl __agent-session".to_string(),
         ],
     );
@@ -2284,10 +2282,10 @@ mod tests {
             command("PostToolUse", 0)
         );
         assert_eq!(hooks["PreToolUse"][0]["matcher"], "AskUserQuestion|ExitPlanMode");
-        assert!(command("PreToolUse", 0).contains("touch /r-a/.kitchen/tabs/a/report-working; kitchenctl agent state needs-you || kitchenctl notify"));
+        assert!(command("PreToolUse", 0).contains("touch /r-a/.kitchen/tabs/a/report-working; kitchenctl agent state needs-you;"));
         // Both read the hook's stdin: an entry each.
         assert_eq!(hooks["Stop"][0]["hooks"].as_array().unwrap().len(), 2);
-        assert!(command("Stop", 0).contains("kitchenctl __agent-stopped --title 'agent finished'") && command("Stop", 0).contains("|| kitchenctl notify"));
+        assert!(command("Stop", 0).contains("touch /r-a/.kitchen/tabs/a/report-working; kitchenctl __agent-stopped;"));
         assert!(command("Stop", 1).contains("kitchenctl __agent-session"));
         let quoted: serde_json::Value = serde_json::from_str(&agent_settings_json("/r/it's here", "a")).unwrap();
         let post = quoted["hooks"]["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_string();

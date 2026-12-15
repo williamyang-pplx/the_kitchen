@@ -102,16 +102,9 @@ pub enum Command {
     #[command(name = "__relay", hide = true)]
     Relay,
     /// Claude Code Stop hook (hook JSON on stdin): report the agent idle,
-    /// unless background subagents are still running. `--title` and `--body`
-    /// are accepted and ignored: the kitchen words the banner itself, and the
-    /// hook passes them on to its `|| kitchenctl notify` fallback.
+    /// unless background subagents are still running.
     #[command(name = "__agent-stopped", hide = true)]
-    AgentStopped {
-        #[arg(long)]
-        title: String,
-        #[arg(long, default_value = "")]
-        body: String,
-    },
+    AgentStopped,
     /// Claude Code Stop hook (hook JSON on stdin): tell the app the tab's
     /// agent session, which a revived tab resumes.
     #[command(name = "__agent-session", hide = true)]
@@ -586,7 +579,7 @@ impl Cli {
             },
             Command::Notify { title, body, target } => api("notify", merge(tab(target), json!({"title": title, "body": body}))),
             Command::Agent(AgentCmd::State { state }) => api("tab.agent_state", json!({"state": state})),
-            Command::AgentStopped { .. } => {
+            Command::AgentStopped => {
                 if crate::hook::should_notify_on_stop(&stdin()?) {
                     api("tab.agent_state", json!({"state": "idle"}))
                 } else {
@@ -672,7 +665,7 @@ mod tests {
             let parsed: kitchen_proto::AgentState = serde_json::from_value(json!(state)).unwrap();
             assert_eq!(serde_json::to_value(parsed).unwrap(), json!(state));
         }
-        let stopped = Cli::try_parse_from(["kitchenctl", "__agent-stopped", "--title", "agent finished", "--body", "x"]).unwrap();
+        let stopped = Cli::try_parse_from(["kitchenctl", "__agent-stopped"]).unwrap();
         match stopped.to_call_with(&mut || Ok(String::new())).unwrap() {
             Call::Api { method, params } => assert_eq!((method.as_str(), params), ("tab.agent_state", json!({"state": "idle"}))),
             other => panic!("expected api call, got {other:?}"),
