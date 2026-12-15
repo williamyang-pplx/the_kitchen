@@ -3,6 +3,8 @@
 -- (no file means "default"), profiles/<name>.json holds its tokens (RFC 3339
 -- times, files 600). Access tokens last 24 h. Refreshing is a Connect RPC
 -- that rotates the refresh token.
+local py = require("sources.py")
+
 local S = {
   name = "serval",
   title = "Serval",
@@ -25,33 +27,13 @@ function S.mac_input(config, window)
   return { path = config.serval_dir, window = minutes and minutes * 60 or window }
 end
 
--- Python, run on the mac with { path, window } on stdin (tests add api for a
--- fake server). Prints { missing = true } when the active profile has no file
--- or no access token, else { servers = [ row ] } with one row: key (the
--- profile name), expires_at (unix s), entry = { access_token, expires_at
--- (unix s), org_id, org_name, instance_url } while the token has a readable
--- expiry, refreshed (bool), error, login_active = false (Serval refused the
--- refresh token: a new `serval login` is needed).
--- With `window` seconds or less left, the token is refreshed as serval does
--- it, and the new tokens are written into the profile before anything else
--- can fail: the old refresh token is spent once the RPC answers. Only an
--- empty instance_url (api.us1.serval.com) is refreshed. If serval rotated the
--- refresh token meanwhile, serval's tokens win. Messages never carry a token:
--- only the HTTP status and Connect's code and message.
-S.MAC_PY = [==[
-import calendar, json, os, re, sys, tempfile, time, urllib.error, urllib.request
+-- Python both scripts start with (after py): profile names and serval's
+-- RFC 3339 times.
+local TIMES_PY = [==[
+import calendar, re, time
 
-RPC = "/v1/svauth/svauth.user.SvUserAuthService/RefreshToken"
-ENTRY = ("access_token", "expires_at", "org_id", "org_name", "instance_url")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # fullmatch: a safe file name
 TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)[Tt](\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:([Zz])|([+-])(\d\d):(\d\d))")
-
-req = json.load(sys.stdin)
-d = os.path.expanduser(req["path"])
-api = req.get("api", "https://api.us1.serval.com")
-
-class Refused(RuntimeError):
-    pass
 
 def parse_time(s):
     """RFC 3339 → unix s; 0 if absent or unreadable. Python 3.9's fromisoformat
@@ -70,6 +52,29 @@ def fmt_time(unix):
     """unix s → "2026-12-02T01:58:42Z", the form serval writes on a box."""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(unix))
 
+]==]
+
+-- Python, run on the mac with { path, window } on stdin (tests add api for a
+-- fake server). Prints { missing = true } when the active profile has no file
+-- or no access token, else { servers = [ row ] } with one row: key (the
+-- profile name), expires_at (unix s), entry = { access_token, expires_at
+-- (unix s), org_id, org_name, instance_url } while the token has a readable
+-- expiry, refreshed (bool), error, login_active = false (Serval refused the
+-- refresh token: a new `serval login` is needed).
+-- With `window` seconds or less left, the token is refreshed as serval does
+-- it, and the new tokens are written into the profile before anything else
+-- can fail: the old refresh token is spent once the RPC answers. Only an
+-- empty instance_url (api.us1.serval.com) is refreshed. If serval rotated the
+-- refresh token meanwhile, serval's tokens win. Messages never carry a token:
+-- only the HTTP status and Connect's code and message.
+S.MAC_PY = py .. TIMES_PY .. [==[
+RPC = "/v1/svauth/svauth.user.SvUserAuthService/RefreshToken"
+ENTRY = ("access_token", "expires_at", "org_id", "org_name", "instance_url")
+
+req = json.load(sys.stdin)
+d = os.path.expanduser(req["path"])
+api = req.get("api", "https://api.us1.serval.com")
+
 def load(path):
     """The profile at path. Raises ValueError for invalid JSON or a top level
     that is not an object."""
@@ -78,19 +83,6 @@ def load(path):
     if not isinstance(p, dict):
         raise ValueError("the profile is not an object")
     return p
-
-def write(path, profile):
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(profile, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
 
 def active():
     """The active profile name: config.json's active_profile, else "default"."""
@@ -181,7 +173,7 @@ elif exp - now <= req["window"]:
                 p = dict(latest, **fields)
                 row["refreshed"] = True
                 try:
-                    write(path, p)
+                    write_json(path, p)
                 except OSError as e:
                     row["error"] = ("refreshed but not stored: %s" % e.strerror)[:200]
             else:
@@ -218,41 +210,10 @@ print(json.dumps({"servers": [row]}))
 -- only when it is missing and a profile was written; an existing one is never
 -- touched. Prints "updated <key>" for each profile it changed. Nothing
 -- changed: no file is touched.
-S.MERGE_PY = [==[
-import calendar, json, os, re, sys, tempfile, time
-
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
-TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)[Tt](\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:([Zz])|([+-])(\d\d):(\d\d))")
-
+S.MERGE_PY = py .. TIMES_PY .. [==[
 want = json.load(sys.stdin)["servers"]
 d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "serval")
 profiles = os.path.join(d, "profiles")
-
-def parse_time(s):
-    m = TIME.fullmatch(s) if isinstance(s, str) else None
-    if not m:
-        return 0
-    t = calendar.timegm(tuple(int(m.group(i)) for i in range(1, 7)) + (0, 0, 0))
-    if m.group(8):
-        off = int(m.group(9)) * 3600 + int(m.group(10)) * 60
-        t -= off if m.group(8) == "+" else -off
-    return t
-
-def fmt_time(unix):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(unix))
-
-def write(path, obj):
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(obj, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
 
 now = int(time.time())
 changed = []
@@ -290,13 +251,13 @@ for s in want:
     # makedirs gives the mode to the leaf only.
     os.makedirs(d, 0o700, exist_ok=True)
     os.makedirs(profiles, 0o700, exist_ok=True)
-    write(path, new)
+    write_json(path, new)
     changed.append(key)
     print("updated", key)
 
 config = os.path.join(d, "config.json")
 if changed and not os.path.exists(config):
-    write(config, {"active_profile": changed[0]})
+    write_json(config, {"active_profile": changed[0]})
 ]==]
 
 return S

@@ -3,6 +3,8 @@
 -- refresh token lasts 90 days from the browser login, and refreshing does not
 -- extend that. bin/shipyard refreshes only in a token's last minute, so the
 -- mac refreshes here first.
+local py = require("sources.py")
+
 local S = {
   name = "shipyard",
   title = "Shipyard",
@@ -34,8 +36,8 @@ end
 -- After a refresh (or when `introspect` is set) Okta's introspection endpoint
 -- says when the login ends, without spending the refresh token. Messages
 -- never carry a token: only Okta's error code and description.
-S.MAC_PY = [==[
-import json, os, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+S.MAC_PY = py .. [==[
+import time
 
 SCOPE = "openid email profile groups offline_access"  # bin/shipyard's oidcLoginScope
 ENTRY = ("access_token", "expires_at", "issuer", "client_id")
@@ -44,40 +46,10 @@ req = json.load(sys.stdin)
 path = os.path.expanduser(req["path"])
 discovered = {}
 
-def fetch(url, form=None):
-    data = urllib.parse.urlencode(form).encode() if form is not None else None
-    headers = {"Accept": "application/json"}
-    if data is not None:
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=20) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        try:
-            body = json.load(e)
-        except ValueError:
-            body = {}
-        detail = " ".join(str(body.get(k, "")) for k in ("error", "error_description")).strip()
-        raise RuntimeError(("HTTP %d %s" % (e.code, detail)).strip())
-
 def endpoint(issuer, name):
     if issuer not in discovered:
-        discovered[issuer] = fetch(issuer.rstrip("/") + "/.well-known/openid-configuration")
+        discovered[issuer] = http_json(issuer.rstrip("/") + "/.well-known/openid-configuration")
     return discovered[issuer][name]
-
-def write(store):
-    d = os.path.dirname(path)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix="tokens.json.")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(store, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
 
 def load():
     with open(path) as f:
@@ -103,7 +75,7 @@ for key in sorted(servers):
     if exp > 0 and exp - time.time() <= req["window"]:
         if t.get("refresh_token") and t.get("issuer") and t.get("client_id"):
             try:
-                tok = fetch(endpoint(t["issuer"], "token_endpoint"), {
+                tok = http_json(endpoint(t["issuer"], "token_endpoint"), {
                     "grant_type": "refresh_token",
                     "refresh_token": t["refresh_token"],
                     "client_id": t["client_id"],
@@ -139,7 +111,7 @@ if refreshed:
             servers[key] = latest_servers.get(key) or {}
             next(r for r in rows if r["key"] == key).pop("refreshed")
     if applied:
-        write(latest)
+        write_json(path, latest)
 
 for row in rows:
     t = servers[row["key"]]
@@ -147,7 +119,7 @@ for row in rows:
     row["entry"] = {k: t[k] for k in ENTRY if k in t}
     if (req.get("introspect") or row.get("refreshed")) and t.get("refresh_token") and t.get("issuer"):
         try:
-            r = fetch(endpoint(t["issuer"], "introspection_endpoint"), {
+            r = http_json(endpoint(t["issuer"], "introspection_endpoint"), {
                 "token": t["refresh_token"],
                 "token_type_hint": "refresh_token",
                 "client_id": t.get("client_id", ""),
@@ -176,9 +148,7 @@ print(json.dumps({"servers": rows}))
 --   * when anything changed: a temp file (mode 600), fsync, os.replace over
 --     the file; the temp file goes if any step fails. Nothing changed: the
 --     file (and its mtime) is left alone.
-S.MERGE_PY = [==[
-import json, os, sys, tempfile
-
+S.MERGE_PY = py .. [==[
 want = json.load(sys.stdin)["servers"]
 d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "shipyard")
 path = os.path.join(d, "tokens.json")
@@ -211,17 +181,7 @@ for s in want:
 
 if changed:
     os.makedirs(d, 0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix="tokens.json.")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(store, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    write_json(path, store)
 ]==]
 
 return S
