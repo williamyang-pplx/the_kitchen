@@ -614,13 +614,12 @@ fn py_nearest<'t>(bindings: &[(Node<'t>, &'static str)], node: Node) -> Option<(
 
 /// `git` pathspec globs for files of `path`'s language; empty means every file.
 pub fn globs_for(path: &str) -> &'static [&'static str] {
-    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "py" | "pyi" => &["*.py", "*.pyi"],
-        "rs" => &["*.rs"],
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => &["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"],
-        "go" => &["*.go"],
-        _ => &[],
+    match lang_for(path) {
+        Some(Lang::Python) => &["*.py", "*.pyi"],
+        Some(Lang::Rust) => &["*.rs"],
+        Some(Lang::TypeScript | Lang::Tsx | Lang::JavaScript) => &["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"],
+        Some(Lang::Go) => &["*.go"],
+        None => &[],
     }
 }
 

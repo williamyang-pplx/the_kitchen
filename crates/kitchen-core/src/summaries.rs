@@ -26,14 +26,7 @@ pub fn symbol_hash(source: &str, sym: &Symbol) -> String {
 }
 
 pub fn build_prompt(path: &str, source: &str, symbols: &[&Symbol]) -> String {
-    let mut src = source;
-    if src.len() > MAX_PROMPT_SOURCE {
-        let mut cut = MAX_PROMPT_SOURCE;
-        while !src.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        src = &src[..cut];
-    }
+    let src = &source[..source.floor_char_boundary(MAX_PROMPT_SOURCE)];
     let list: Vec<String> = symbols.iter().map(|s| format!("- {} ({}, line {})", s.path(), s.kind, s.line)).collect();
     format!(
         "Summarize each listed definition from the file `{path}` in one short sentence (max 15 words): \
