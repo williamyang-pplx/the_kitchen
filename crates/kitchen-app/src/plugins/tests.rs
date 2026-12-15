@@ -21,6 +21,25 @@ fn preload_util(lua: &mlua::Lua) {
     lua.globals().get::<mlua::Table>("package").unwrap().get::<mlua::Table>("preload").unwrap().set("kitchen.util", load).unwrap();
 }
 
+/// What bundled plugin `name`'s init.lua returns, run in `lua` with a stub
+/// `kitchen` table (no-op `on`, `command`, `keymap`, `every`, `reactions`;
+/// empty `config` and `json`) that `extra` (table fields in Lua, e.g.
+/// `notify = function() end`) adds to or overrides; `require` finds
+/// kitchen.util and the plugin's lua/ folder.
+fn plugin_module(lua: &mlua::Lua, name: &str, extra: &str) -> mlua::Table {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(name);
+    lua.load(format!(
+        "kitchen = {{ on = function() end, command = function() end, keymap = function() end, every = function() return {{}} end, reactions = function() end, config = {{}}, json = {{}} }}\n\
+         for k, v in pairs({{ {extra} }}) do kitchen[k] = v end\n\
+         package.path = {:?} .. ';' .. package.path",
+        format!("{}/lua/?.lua", dir.display())
+    ))
+    .exec()
+    .unwrap();
+    preload_util(lua);
+    lua.load(std::fs::read_to_string(dir.join("init.lua")).unwrap()).eval().unwrap()
+}
+
 /// kitchen.util: shell quoting, sizes, paths, job errors, devbox hosts and dark wakes.
 #[test]
 fn util_lua_helpers() {
@@ -86,10 +105,7 @@ fn markdown_plugin_rows() {
 fn github_plugin_views() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }").exec().unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    let m = plugin_module(&lua, "github", "");
     let parse: mlua::Function = m.get("parse").unwrap();
     for (text, want) in [
         ("https://github.com/ppl-ai/air/pull/14211", Some(("ppl-ai/air", 14211))),
@@ -177,10 +193,7 @@ fn github_plugin_views() {
 fn github_plugin_menu() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }").exec().unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    let m = plugin_module(&lua, "github", "");
     let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
     let val = |j: serde_json::Value| lua.to_value(&j).unwrap();
 
@@ -273,10 +286,7 @@ fn github_plugin_menu() {
 fn github_plugin_labels() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    lua.load("kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }").exec().unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    let m = plugin_module(&lua, "github", "");
     let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
     let val = |j: serde_json::Value| lua.to_value(&j).unwrap();
 
@@ -443,16 +453,8 @@ end)
 fn github_plugin_rate_limit() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    lua.load(
-        r#"notes = {}
-            kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, json = {}, config = {},
-                        notify = function(msg) table.insert(notes, msg) end }"#,
-    )
-    .exec()
-    .unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    lua.load("notes = {}").exec().unwrap();
+    let m = plugin_module(&lua, "github", "notify = function(msg) table.insert(notes, msg) end");
     let res = |code: i64, stdout: &str, stderr: &str| lua.to_value(&serde_json::json!({ "code": code, "stdout": stdout, "stderr": stderr })).unwrap();
     let limited = || res(1, r#"{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}"#, "gh: API rate limit already exceeded for user ID 1.");
     let rate_limited = |r: mlua::Value| -> bool { m.get::<mlua::Function>("rate_limited").unwrap().call(r).unwrap() };
@@ -507,19 +509,15 @@ fn github_plugin_shown_details() {
     let lua = mlua::Lua::new();
     let decode = lua.create_function(|lua, s: String| lua.to_value(&serde_json::from_str::<serde_json::Value>(&s).map_err(mlua::Error::external)?)).unwrap();
     lua.globals().set("decode", decode).unwrap();
-    lua.load(
-        r#"on, runs, answers, menus, last_sh = {}, 0, {}, {}, ""
-            kitchen = { on = function(name, fn) on[name] = fn end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end,
-                        config = {}, json = { decode = decode }, notify = function() end,
-                        workspaces = function() return { { id = "w1", host = "local", repo_path = "/x/repo", github_slug = "o/r", default_branch = "main" } } end,
-                        run = function(spec, cb) runs = runs + 1; last_sh = spec.sh; cb(table.remove(answers, 1)) end,
-                        views = function(v) table.insert(menus, v.entries) end }"#,
-    )
-    .exec()
-    .unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let _: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    lua.load(r#"on, runs, answers, menus, last_sh = {}, 0, {}, {}, """#).exec().unwrap();
+    plugin_module(
+        &lua,
+        "github",
+        r#"on = function(name, fn) on[name] = fn end, json = { decode = decode }, notify = function() end,
+           workspaces = function() return { { id = "w1", host = "local", repo_path = "/x/repo", github_slug = "o/r", default_branch = "main" } } end,
+           run = function(spec, cb) runs = runs + 1; last_sh = spec.sh; cb(table.remove(answers, 1)) end,
+           views = function(v) table.insert(menus, v.entries) end"#,
+    );
     let row = |n: u64| serde_json::json!({ "number": n, "title": format!("t{n}"), "url": "u", "state": "OPEN", "baseRefName": "main", "headRefName": format!("h{n}") });
     let details = |n: u64, reviewer: Option<&str>| {
         let mut d = row(n);
@@ -563,19 +561,15 @@ fn github_plugin_menu_rate_limited() {
     let lua = mlua::Lua::new();
     let decode = lua.create_function(|lua, s: String| lua.to_value(&serde_json::from_str::<serde_json::Value>(&s).map_err(mlua::Error::external)?)).unwrap();
     lua.globals().set("decode", decode).unwrap();
-    lua.load(
-        r#"on, runs, answers, menus = {}, 0, {}, {}
-            kitchen = { on = function(name, fn) on[name] = fn end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end,
-                        config = {}, json = { decode = decode }, notify = function() end,
-                        workspaces = function() return { { id = "w1", github_slug = "o/r", default_branch = "main" } } end,
-                        run = function(spec, cb) runs = runs + 1; cb(table.remove(answers, 1)) end,
-                        views = function(v) table.insert(menus, v.entries) end }"#,
-    )
-    .exec()
-    .unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let _: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    lua.load("on, runs, answers, menus = {}, 0, {}, {}").exec().unwrap();
+    plugin_module(
+        &lua,
+        "github",
+        r#"on = function(name, fn) on[name] = fn end, json = { decode = decode }, notify = function() end,
+           workspaces = function() return { { id = "w1", github_slug = "o/r", default_branch = "main" } } end,
+           run = function(spec, cb) runs = runs + 1; cb(table.remove(answers, 1)) end,
+           views = function(v) table.insert(menus, v.entries) end"#,
+    );
     let answer = |code: i64, stdout: serde_json::Value| {
         let answers: mlua::Table = lua.globals().get("answers").unwrap();
         answers.push(lua.to_value(&serde_json::json!({ "code": code, "stdout": stdout.to_string(), "stderr": "" })).unwrap()).unwrap();
@@ -606,15 +600,7 @@ fn github_plugin_menu_rate_limited() {
 fn github_plugin_review() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    lua.load(
-        r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, json = {},
-                config = { owners_status = "[Blocking] Ownership Requirements" } }"#,
-    )
-    .exec()
-    .unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    let m = plugin_module(&lua, "github", r#"config = { owners_status = "[Blocking] Ownership Requirements" }"#);
     let q: String = m.get::<mlua::Function>("query").unwrap().call(("o/r", lua.to_value(&serde_json::json!([12])).unwrap(), 12)).unwrap();
     assert!(
         q.contains(r#"commits(last: 1) { nodes { commit { status { owners: context(name: "[Blocking] Ownership Requirements") { state } } statusCheckRollup {"#),
@@ -786,14 +772,7 @@ fn github_plugin_review() {
 fn github_plugin_description() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    lua.load(
-        r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }"#,
-    )
-    .exec()
-    .unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    let m = plugin_module(&lua, "github", "");
     let description: mlua::Function = m.get("description").unwrap();
     let mut info = serde_json::json!({ "number": 12, "title": "Add retries", "author": { "login": "al" }, "state": "OPEN", "isDraft": true,
         "baseRefName": "main", "headRefName": "al/retry", "additions": 40, "deletions": 3, "url": "https://github.com/o/r/pull/12", "body": "" });
@@ -814,10 +793,7 @@ fn github_plugin_description() {
 fn github_plugin_conversation() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    lua.load(r#"kitchen = { on = function() end, command = function() end, keymap = function() end, every = function() return {} end, reactions = function() end, config = {}, json = {} }"#).exec().unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/github/init.lua");
-    let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    let m = plugin_module(&lua, "github", "");
     let call = |f: &str, args: serde_json::Value| -> serde_json::Value {
         let f: mlua::Function = m.get(f).unwrap();
         let args: Vec<mlua::Value> = args.as_array().unwrap().iter().map(|a| lua.to_value(a).unwrap()).collect();
@@ -910,20 +886,13 @@ fn github_plugin_conversation() {
     assert_eq!(status(&["no changes"]), serde_json::json!({ "text": "no changes" }));
 }
 
-fn prune_module(lua: &mlua::Lua) -> mlua::Table {
-    lua.load("kitchen = { on = function() end, command = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
-    preload_util(lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/prune-worktrees/init.lua");
-    lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap()
-}
-
 /// prune-worktrees: which worktrees are candidates, how a probe reads,
 /// what the verdict is, and the guarded branch delete.
 #[test]
 fn prune_plugin_decides_what_to_remove() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    let m = prune_module(&lua);
+    let m = plugin_module(&lua, "prune-worktrees", "");
     let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
     let val = |j: serde_json::Value| lua.to_value(&j).unwrap();
 
@@ -994,7 +963,7 @@ fn prune_plugin_decides_what_to_remove() {
 #[test]
 fn prune_probe_reads_a_real_worktree() {
     let lua = mlua::Lua::new();
-    let m = prune_module(&lua);
+    let m = plugin_module(&lua, "prune-worktrees", "");
     let script: String = m.get::<mlua::Function>("probe_sh").unwrap().call((4320, "refs/remotes/origin/main")).unwrap();
     let repo = crate::test_util::TestRepo::with_files(&[("a.txt", "a")]);
     let wt = format!("{}-wt", repo.path());
@@ -1053,7 +1022,7 @@ fn prune_probe_reads_a_real_worktree() {
 #[test]
 fn prune_plugin_forgets_only_missing_worktrees() {
     let lua = mlua::Lua::new();
-    let m = prune_module(&lua);
+    let m = plugin_module(&lua, "prune-worktrees", "");
     let repo = crate::test_util::TestRepo::with_files(&[("a.txt", "a")]);
     let wt = |name: &str| format!("{}-{name}", repo.path());
     let add = |name: &str, setup: &str| {
@@ -1104,10 +1073,7 @@ fn prune_plugin_forgets_only_missing_worktrees() {
 fn dashboard_plugin_measures_and_lays_out() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    lua.load("kitchen = { on = function() end, command = function() end, every = function() return {} end, config = {}, json = {}, dashboard = {} }").exec().unwrap();
-    preload_util(&lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dashboard/init.lua");
-    let m: mlua::Table = lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap();
+    let m = plugin_module(&lua, "dashboard", "dashboard = {}");
     let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
     let parse: mlua::Function = m.get("parse").unwrap();
     let text = "mem 33554432 16777216\nproc 1048576 claude\nproc 2097152 Comet Helper (Renderer)\ndf 1000000000 400000000 /System/Volumes/Data\ndu 52428800 /home/dev/agi\ndu 1048576 /home/dev/air-worktrees\n";
@@ -1145,19 +1111,12 @@ fn dashboard_plugin_measures_and_lays_out() {
     assert!(rows.rows.is_empty(), "an empty Lua table is an empty row list");
 }
 
-fn bazel_cache_module(lua: &mlua::Lua) -> mlua::Table {
-    lua.load("kitchen = { on = function() end, command = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
-    preload_util(lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/bazel-cache/init.lua");
-    lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap()
-}
-
 /// bazel-cache: reading a scan, and what a pass decides to stop and evict.
 #[test]
 fn bazel_cache_plugin_plans_evictions() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    let m = bazel_cache_module(&lua);
+    let m = plugin_module(&lua, "bazel-cache", "");
     let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
     let val = |j: serde_json::Value| lua.to_value(&j).unwrap();
     const G: u64 = 1024 * 1024;
@@ -1266,7 +1225,7 @@ fn bazel_cache_plugin_plans_evictions() {
 fn bazel_cache_scripts_on_a_fake_tree() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    let m = bazel_cache_module(&lua);
+    let m = plugin_module(&lua, "bazel-cache", "");
     let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
     let root = std::env::temp_dir().join(format!("kt-bazel-{}", kitchen_core::util::new_id()));
     let r = root.display().to_string();
@@ -1359,20 +1318,13 @@ fn bazel_cache_scripts_on_a_fake_tree() {
     let _ = std::fs::remove_file(format!("{r}-alias"));
 }
 
-fn mcp_token_sync_module(lua: &mlua::Lua) -> mlua::Table {
-    lua.load("kitchen = { on = function() end, command = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
-    preload_util(lua);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/mcp-token-sync/init.lua");
-    lua.load(std::fs::read_to_string(path).unwrap()).eval().unwrap()
-}
-
 /// mcp-token-sync: finding the mac's entries by serverName without their
 /// refresh tokens, hosts, payload, and reading the box's answers.
 #[test]
 fn mcp_token_sync_picks_entries_and_reads_answers() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    let m = mcp_token_sync_module(&lua);
+    let m = plugin_module(&lua, "mcp-token-sync", "");
     let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
     let val = |j: serde_json::Value| lua.to_value(&j).unwrap();
     let f = |name: &str| m.get::<mlua::Function>(name).unwrap();
@@ -1449,7 +1401,7 @@ fn mcp_token_sync_merge_script_on_a_temp_home() {
     use std::io::Write;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let lua = mlua::Lua::new();
-    let script: String = mcp_token_sync_module(&lua).get("MERGE_PY").unwrap();
+    let script: String = plugin_module(&lua, "mcp-token-sync", "").get("MERGE_PY").unwrap();
     let home = std::env::temp_dir().join(format!("kt-mcp-{}", kitchen_core::util::new_id()));
     std::fs::create_dir_all(&home).unwrap();
     let (dir, file) = (home.join(".claude"), home.join(".claude/.credentials.json"));
@@ -1533,17 +1485,9 @@ fn mcp_token_sync_merge_script_on_a_temp_home() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-fn cli_token_sync_module(lua: &mlua::Lua) -> mlua::Table {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/cli-token-sync");
-    lua.load("kitchen = { on = function() end, command = function() end, every = function() return {} end, config = {}, json = {} }").exec().unwrap();
-    lua.load(format!("package.path = {:?} .. ';' .. package.path", format!("{}/lua/?.lua", dir.display()))).exec().unwrap();
-    preload_util(lua);
-    lua.load(std::fs::read_to_string(dir.join("init.lua")).unwrap()).eval().unwrap()
-}
-
 /// The `name` source (lua/sources/<name>.lua) of cli-token-sync.
 fn cli_token_source(lua: &mlua::Lua, name: &str) -> mlua::Table {
-    cli_token_sync_module(lua).get::<mlua::Table>("sources").unwrap().get(name).unwrap()
+    plugin_module(lua, "cli-token-sync", "").get::<mlua::Table>("sources").unwrap().get(name).unwrap()
 }
 
 /// Runs `python3 -c script` with `stdin` and the given environment
@@ -1574,7 +1518,7 @@ fn unix_now() -> i64 {
 fn cli_token_sync_payload_and_problems() {
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
-    let m = cli_token_sync_module(&lua);
+    let m = plugin_module(&lua, "cli-token-sync", "");
     let sources: mlua::Table = m.get("sources").unwrap();
     let (shipyard, buildkite): (mlua::Table, mlua::Table) = (sources.get("shipyard").unwrap(), sources.get("buildkite").unwrap());
     let to_json = |v: mlua::Value| -> serde_json::Value { lua.from_value(v).unwrap() };
@@ -1837,7 +1781,7 @@ s.serve_forever()
     assert_eq!(report["servers"][0]["error"], "HTTP 400 invalid_grant The refresh token is invalid or expired.");
     assert_eq!(report["servers"][0]["login_active"], false);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), dead);
-    let m = cli_token_sync_module(&lua);
+    let m = plugin_module(&lua, "cli-token-sync", "");
     let src: mlua::Table = m.get::<mlua::Table>("sources").unwrap().get("shipyard").unwrap();
     let problem: Option<String> = m.get::<mlua::Function>("problem").unwrap().call((src, lua.to_value(&report["servers"][0]).unwrap(), mlua::Nil, now, 7)).unwrap();
     assert_eq!(problem.as_deref(), Some("a: the mac's Shipyard login has ended; run bin/shipyard auth login on the mac"));
@@ -2327,7 +2271,7 @@ s.serve_forever()
     let row = &report["servers"][0];
     assert_eq!((&row["error"], &row["login_active"]), (&"HTTP 403 permission_denied invalid_grant".into(), &false.into()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), dead, "the file is left alone");
-    let m = cli_token_sync_module(&lua);
+    let m = plugin_module(&lua, "cli-token-sync", "");
     let src: mlua::Table = m.get::<mlua::Table>("sources").unwrap().get("serval").unwrap();
     let problem = |row: &serde_json::Value| -> Option<String> { m.get::<mlua::Function>("problem").unwrap().call((src.clone(), lua.to_value(row).unwrap(), mlua::Nil, unix_now(), 7)).unwrap() };
     assert_eq!(problem(row).as_deref(), Some("serval profile work: the mac's Serval login has ended; run serval login on the mac"));
