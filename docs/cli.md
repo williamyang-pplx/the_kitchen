@@ -73,9 +73,15 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `tab read-screen [--scrollback N] [-t T]` | `tab.read_screen` | |
 | `worktree list [--status] [-w W]` | `worktree.list` | role (main/edit/spare), branch, owning tab, whether a viewer uses it (an open PR in a tab's ⌥S menu, or on screen), dirty with `--status` |
 | `worktree remove PATH [--force] [-w W]` | `worktree.remove` | refuses the main checkout, worktrees an open tab uses, and dirty ones without `--force` |
+| `plugin list` / `ls` | `plugin.list` | plugins, their status and commands |
+| `plugin reload [NAME]` | `plugin.reload` | one plugin, or all; plugins also reload when their files change |
+| `plugin run COMMAND [-t T]` | `plugin.run` | a plugin command, e.g. `ruff.explain` |
+| `plugin logs NAME [-n N]` | — | the last N lines (default 40) of `~/.kitchen/logs/plugins/NAME.log`; no app needed |
 | `plugin timers` | `plugin.timers` | plugin timers (`kitchen.every`): interval, runs, last fired, next due, last error and stats |
 | `viewer open [PATH] [--line N] [--diff] [-t T]` | `viewer.open` | |
 | `viewer open-pr LINK [-t T]` | `viewer.open_pr` | loads a PR (URL or `owner/repo#N`) into the tab's viewer, as pasting it into ⌘⇧P does; the PR must be in the tab's repo |
+| `decor set PATH --ns NS --items JSON\|- [--kind K] [--version V] [--host H] [--worktree W]` | `decor.set` | replace namespace `ext.NS`'s diagnostics (or `--kind highlights`) for a file; `--version` hides them once the file changes |
+| `decor clear [PATH] --ns NS [--kind K] [--host H] [--worktree W]` | `decor.clear` | for one file, or everywhere |
 | `plan path` / `open` / `ready` | `plan.path` / `.open` / `.ready` | `ready` reloads the reviewer and notifies William |
 | `plan comments [--all]` | `plan.comments` | open (and sent) comments; `--all` includes resolved |
 | `plan resolve ID` | `plan.resolve` | |
@@ -85,7 +91,10 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `debug screenshot PATH` | `debug.screenshot` | PNG of the window (works for a hidden kitchen too, see [testing.md](testing.md)) |
 | `debug keys KEYS` | `debug.keys` | type into the focused pane: `gd`, `<cmd-p>main<cr>` |
 
-Hidden helper: `__relay` (devbox tunnel, above).
+Hidden helpers: `__relay` (devbox tunnel, above), and the Claude Code Stop
+hooks `__agent-stopped` (reports the agent idle unless background subagents
+are still running) and `__agent-session` (records the session a revived tab
+resumes). Both read the hook's JSON on stdin.
 
 ## Agent state from a harness
 

@@ -328,7 +328,7 @@ new worktree takes over a spare); the tab's viewer then shows that worktree,
 with `ctx.viewer.worktree` set to it. With `have` (the commits GitHub
 reports for the PR's head and base), the fetch is skipped when they are
 already there, so going back to a PR that hasn't moved costs no round trip
-to GitHub. Kitchens that don't know `have` ignore it and always fetch. See
+to GitHub. See
 `plugins/github/init.lua`.
 
 ```lua
