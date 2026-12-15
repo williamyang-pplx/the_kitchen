@@ -769,15 +769,21 @@ impl Viewer {
         })
     }
 
+    /// Push where the viewer is on the jump list (unless it's the last
+    /// entry already) and drop the forward list.
+    fn remember_here(&mut self) {
+        if let Some(here) = self.here() {
+            if self.back.last() != Some(&here) {
+                self.back.push(here);
+            }
+            self.fwd.clear();
+        }
+    }
+
     fn open(&mut self, path: &str, line: Option<usize>, record: bool) {
         self.outline = false;
         if record {
-            if let Some(here) = self.here() {
-                if self.back.last() != Some(&here) {
-                    self.back.push(here);
-                }
-                self.fwd.clear();
-            }
+            self.remember_here();
         }
         self.leave_conversation();
         self.browsing = false;
@@ -948,12 +954,7 @@ impl Viewer {
         self.leave_conversation();
         self.pr_page = page;
         if record {
-            if let Some(here) = self.here() {
-                if self.back.last() != Some(&here) {
-                    self.back.push(here);
-                }
-                self.fwd.clear();
-            }
+            self.remember_here();
         }
         self.abandon_nav();
         self.describing = true;
