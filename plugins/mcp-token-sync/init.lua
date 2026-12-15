@@ -219,19 +219,8 @@ local function refresh_on_mac(name)
   end
 end
 
-local warned = {} -- key → true while that warning stands
-
--- Toast `msg` once per `key`; warn(key, nil) clears it. 5-minute ticks would
--- repeat it otherwise.
-local function warn(key, msg)
-  if msg == nil then
-    warned[key] = nil
-  elseif not warned[key] then
-    warned[key] = true
-    kitchen.log(msg)
-    kitchen.notify("mcp-token-sync: " .. msg, "warn")
-  end
-end
+-- Each warning is toasted once while it stands: 5-minute ticks would repeat it otherwise.
+local warn, warned = util.warner(false)
 
 -- `claude mcp get <name>` on `host`; warn when the server is not installed
 -- there or does not say Connected, clear that warning when it does.
@@ -286,8 +275,7 @@ local function pass(was_manual)
     local left = M.seconds_left(e, now)
     if left and left <= REFRESH_WINDOW then
       if asleep == nil then
-        local res = kitchen.run_sync({ host = "local", timeout = 10, cmd = { "pmset", "-g", "systemstate" } })
-        asleep = util.dark_wake(res.code, res.stdout)
+        asleep = util.in_dark_wake()
       end
       if asleep then
         kitchen.log("dark wake: left the refresh of", e.name, "to a pass with the mac awake")
@@ -326,21 +314,9 @@ local function pass(was_manual)
   end
   if #payload.servers > 0 then
     local stdin = kitchen.json.encode(payload)
-    for _, host in ipairs(hosts) do
-      local ok, err = pcall(push, host, stdin, names)
-      local row
-      if ok then
-        stats.pushed = stats.pushed + 1
-        row = { pushed = 1 }
-      else
-        stats.failed = stats.failed + 1
-        kitchen.log("[" .. host .. "]", err)
-        row = { failed = tostring(err):sub(1, 120) }
-      end
-      for _, id in ipairs(ws_of[host]) do
-        per_ws[id] = row
-      end
-    end
+    util.push_hosts(hosts, ws_of, function(host)
+      push(host, stdin, names)
+    end, stats, per_ws)
   end
   if was_manual then
     kitchen.notify("mcp-token-sync: pushed to " .. stats.pushed .. " host(s), " .. stats.failed .. " failed")

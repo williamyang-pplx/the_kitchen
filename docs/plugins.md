@@ -94,7 +94,9 @@ A manifest's `api = N` is the level it needs: a kitchen with a lower level
 refuses the plugin (logged).
 Besides `kitchen.lint` and `kitchen.lsp` (below), `require("kitchen.util")`
 has the helpers the bundled plugins share (`q` shell quoting, `shell_path`,
-`human`, `basename`, `sh`, `why`, `hosts`); see
+`human`, `basename`, `sh`, `why`, `why_with_stdout`, `hosts`, `warner` for
+warnings that stand across timer runs, `in_dark_wake`, `push_hosts`, and
+`schedule` / `sync_schedule` for a `pass` timer with a `run` command); see
 `crates/kitchen-app/src/plugins/util.lua`.
 
 ### Events

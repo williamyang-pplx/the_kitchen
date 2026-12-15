@@ -26,7 +26,7 @@ local M = {}
 local SOCKET = "kitchen" -- the kitchen's tmux socket (kitchen-core tmux::SOCKET_NAME)
 
 local util = require("kitchen.util")
-local q, basename, sh = util.q, util.basename, util.sh
+local q, basename, sh, why = util.q, util.basename, util.sh, util.why_with_stdout
 
 -- True when `path` is `dir` or inside it. Both drop a leading /private
 -- first: a pane's cwd is getcwd()'s spelling (/private/tmp), git's may not be.
@@ -171,14 +171,6 @@ function M.forget_missing_sh(minutes)
   }, "\n")
 end
 
-local function why(res)
-  if res.timed_out then
-    return "timed out"
-  end
-  local text = (res.stderr ~= "" and res.stderr or res.stdout or ""):gsub("%s+", " ")
-  return text
-end
-
 -- cwd of every tmux pane on `host`, on the kitchen's socket and the default
 -- one. A server that isn't running answers nothing; that's fine.
 local function panes_on(host)
@@ -259,13 +251,9 @@ local function prune_workspace(ws, tabs, minutes)
   return removed, kept
 end
 
-local manual = false -- the next pass was asked for with prune-worktrees.run
-
 -- A pass over every workspace. Returns the stats the dashboard shows: the
 -- totals, and per workspace.
-local function pass()
-  local was_manual = manual
-  manual = false
+local function pass(was_manual)
   local minutes = math.max(60, (tonumber(kitchen.config.idle_hours) or 6) * 60)
   local removed, totals, per_ws = {}, { removed = 0, kept = 0, failed_workspaces = 0 }, {}
   local workspaces = kitchen.workspaces()
@@ -303,18 +291,13 @@ local function pass()
   return totals, per_ws
 end
 
--- The kitchen runs it on schedule and never starts one while another is going.
-local timer = kitchen.every("pass", math.max(1, tonumber(kitchen.config.interval_minutes) or 60) * 60, pass, {
+util.schedule {
+  pass = pass,
+  minutes = 60,
   desc = "remove worktrees idle for idle_hours (kept: no tab or pane, but used recently or not safe to remove)",
   first_delay = 60,
-})
-
-kitchen.command("run", function()
-  manual = true
-  if not timer:run() then
-    manual = false
-    kitchen.notify("a prune pass is already running")
-  end
-end, { desc = "remove idle worktrees now" })
+  run_desc = "remove idle worktrees now",
+  busy = "a prune pass is already running",
+}
 
 return M

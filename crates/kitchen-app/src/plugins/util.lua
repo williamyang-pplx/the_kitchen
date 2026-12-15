@@ -50,6 +50,38 @@ function M.why(res)
   return text:sub(1, 200)
 end
 
+-- A failed job's reason where stdout holds no secrets: stderr, else stdout,
+-- on one line; with `max`, only its last `max` characters (a long output
+-- ends with why it stopped).
+function M.why_with_stdout(res, max)
+  if res.timed_out then
+    return "timed out"
+  end
+  local text = (res.stderr ~= "" and res.stderr or res.stdout or ""):gsub("%s+", " ")
+  if max and #text > max then
+    return "..." .. text:sub(-max)
+  end
+  return text
+end
+
+-- warn, warned for problems that stand across timer runs: warn(key, msg)
+-- logs msg and toasts "<plugin>: msg" once while it stands (again when the
+-- message changes, with `again_on_change`); warn(key, nil) clears it.
+-- warned: key → the standing message.
+function M.warner(again_on_change)
+  local warned = {}
+  local function warn(key, msg)
+    if msg == nil then
+      warned[key] = nil
+    elseif warned[key] == nil or (again_on_change and warned[key] ~= msg) then
+      warned[key] = msg
+      kitchen.log(msg)
+      kitchen.notify(kitchen.name .. ": " .. msg, "warn")
+    end
+  end
+  return warn, warned
+end
+
 -- The distinct devbox hosts of `workspaces` (kitchen.workspaces()), in
 -- first-seen order, and host → list of workspace ids (for per-workspace
 -- dashboard stats). "local" workspaces are skipped.
@@ -78,26 +110,82 @@ function M.dark_wake(code, stdout)
   return caps ~= nil and not caps:find("Graphics", 1, true)
 end
 
--- The token syncs' schedule: a `pass` timer every config.interval_minutes
--- (default 5) that calls pass(manual) and returns its stats, a `run` command
--- for a pass now (manual = true), and a `new-hosts` poll that starts a pass
--- within 10 s of a devbox workspace opening, not at the next pass: a tab
--- opened there before the tokens would come up logged out. Each host counts
--- once per load (so a box that can't be reached doesn't start a pass every
--- tick), and a reload counts every host as new.
--- opts = { pass, desc, run_desc, first_delay }
-function M.sync_schedule(opts)
+-- Whether the mac is in a dark wake now (M.dark_wake of `pmset -g systemstate`).
+function M.in_dark_wake()
+  local res = kitchen.run_sync({ host = "local", timeout = 10, cmd = { "pmset", "-g", "systemstate" } })
+  return M.dark_wake(res.code, res.stdout)
+end
+
+-- Run push(host), which raises on failure, on each of `hosts`, counting
+-- stats.pushed and stats.failed and logging failures. per_ws (workspace id →
+-- dashboard row; ws_of from M.hosts) gets { pushed = n } for each host's
+-- workspaces, or { failed = "<last error>" } once a push there failed. Call
+-- it once per payload with the same stats and per_ws to add them up.
+function M.push_hosts(hosts, ws_of, push, stats, per_ws)
+  for _, host in ipairs(hosts) do
+    local ok, err = pcall(push, host)
+    local row = per_ws[ws_of[host][1]] or {}
+    if ok then
+      stats.pushed = stats.pushed + 1
+      if not row.failed then
+        row.pushed = (row.pushed or 0) + 1
+      end
+    else
+      stats.failed = stats.failed + 1
+      kitchen.log("[" .. host .. "]", err)
+      row = { failed = tostring(err):sub(1, 120) }
+    end
+    for _, id in ipairs(ws_of[host]) do
+      per_ws[id] = row
+    end
+  end
+end
+
+-- A `pass` timer every config.interval_minutes (default opts.minutes) that
+-- returns pass(manual)'s stats, and a `run` command for a pass now (manual =
+-- true; while a pass runs it toasts opts.busy, by default "<plugin>: a pass
+-- is already running"). Returns the timer.
+-- opts = { pass, minutes, desc, first_delay, run_desc, busy }
+function M.schedule(opts)
   local manual = false -- the next pass was asked for with <plugin>.run
-  local tried = {} -- host → true once a pass of this load has started with it
   -- The kitchen runs it on schedule and never starts one while another runs.
-  local timer = kitchen.every("pass", math.max(1, tonumber(kitchen.config.interval_minutes) or 5) * 60, function()
+  local timer = kitchen.every("pass", math.max(1, tonumber(kitchen.config.interval_minutes) or opts.minutes) * 60, function()
     local was_manual = manual
     manual = false
-    for _, host in ipairs((M.hosts(kitchen.workspaces()))) do
-      tried[host] = true
-    end
     return opts.pass(was_manual)
   end, { desc = opts.desc, first_delay = opts.first_delay })
+
+  kitchen.command("run", function()
+    manual = true
+    if not timer:run() then
+      manual = false
+      kitchen.notify(opts.busy or (kitchen.name .. ": a pass is already running"))
+    end
+  end, { desc = opts.run_desc })
+  return timer
+end
+
+-- The token syncs' schedule: M.schedule every 5 minutes by default, and a
+-- `new-hosts` poll that starts a pass within 10 s of a devbox workspace
+-- opening, not at the next pass: a tab opened there before the tokens would
+-- come up logged out. Each host counts once per load (so a box that can't be
+-- reached doesn't start a pass every tick), and a reload counts every host as
+-- new.
+-- opts = { pass, desc, run_desc, first_delay }
+function M.sync_schedule(opts)
+  local tried = {} -- host → true once a pass of this load has started with it
+  local timer = M.schedule {
+    minutes = 5,
+    desc = opts.desc,
+    first_delay = opts.first_delay,
+    run_desc = opts.run_desc,
+    pass = function(was_manual)
+      for _, host in ipairs((M.hosts(kitchen.workspaces()))) do
+        tried[host] = true
+      end
+      return opts.pass(was_manual)
+    end,
+  }
 
   kitchen.every("new-hosts", 10, function()
     for _, host in ipairs((M.hosts(kitchen.workspaces()))) do
@@ -108,14 +196,6 @@ function M.sync_schedule(opts)
     end
     return {}
   end, { desc = "start a pass when a devbox workspace opens", first_delay = opts.first_delay + 15 }) -- after the first pass
-
-  kitchen.command("run", function()
-    manual = true
-    if not timer:run() then
-      manual = false
-      kitchen.notify(kitchen.name .. ": a pass is already running")
-    end
-  end, { desc = opts.run_desc })
 end
 
 return M

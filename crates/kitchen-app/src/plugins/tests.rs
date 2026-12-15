@@ -62,6 +62,10 @@ fn util_lua_helpers() {
     assert_eq!(why(serde_json::json!({ "timed_out": true })), "timed out");
     assert_eq!(why(serde_json::json!({ "code": 2, "stderr": " no\n  such\tfile \n", "stdout": "secret" })), "no such file");
     assert_eq!(why(serde_json::json!({ "code": 3, "stdout": "secret" })), "exit 3", "never stdout");
+    let why_with_stdout = |j: serde_json::Value, max: Option<usize>| -> String { f("why_with_stdout").call((lua.to_value(&j).unwrap(), max)).unwrap() };
+    assert_eq!(why_with_stdout(serde_json::json!({ "code": 3, "stderr": "", "stdout": "no\n  space" }), None), "no space");
+    assert_eq!(why_with_stdout(serde_json::json!({ "code": 3, "stderr": "bad", "stdout": "x" }), None), "bad");
+    assert_eq!(why_with_stdout(serde_json::json!({ "code": 3, "stderr": "a long tail" }), Some(4)), "...tail", "the end says why");
     let workspaces = lua
         .to_value(&serde_json::json!([
             { "id": "w1", "host": "local" },
@@ -78,6 +82,23 @@ fn util_lua_helpers() {
     assert!(!dark(0, "Current System Capabilities are: CPU Graphics Audio Network \nCurrent Power State: 4\n"), "awake");
     assert!(!dark(1, "Current System Capabilities are: CPU Network \n"), "pmset failed");
     assert!(!dark(0, "something else\n"), "unreadable output");
+    // push_hosts: a host's row counts its pushes until one fails, then shows the last error.
+    lua.load(
+        r#"
+kitchen = { log = function() end }
+local util = require("kitchen.util")
+local stats, per_ws = { pushed = 0, failed = 0 }, {}
+local ws_of = { a = { "w1", "w2" }, b = { "w3" } }
+for _, bad in ipairs({ {}, { b = "down" }, { b = "still down" } }) do
+  util.push_hosts({ "a", "b" }, ws_of, function(host) if bad[host] then error(bad[host], 0) end end, stats, per_ws)
+end
+assert(stats.pushed == 4 and stats.failed == 2, stats.pushed .. " " .. stats.failed)
+assert(per_ws.w1.pushed == 3 and per_ws.w2 == per_ws.w1)
+assert(per_ws.w3.failed == "still down" and per_ws.w3.pushed == nil)
+"#,
+    )
+    .exec()
+    .unwrap();
 }
 
 /// markdown: the document is one Markdown row, front matter as a yaml block.
@@ -3138,6 +3159,7 @@ end
     .exec()
     .unwrap();
     lua.load(result).exec().unwrap();
+    preload_util(&lua);
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/python/init.lua");
     lua.load(std::fs::read_to_string(path).unwrap()).exec().unwrap();
     lua
