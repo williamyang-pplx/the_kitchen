@@ -93,8 +93,6 @@ pub struct KitchenApp {
     paste: bool,
     /// ⌘Q pressed; closes the window at the end of the frame.
     quit_requested: bool,
-    /// Test hook: take a screenshot after a delay, then exit.
-    auto_shot: Option<(Instant, String)>,
     /// ⌘⇧P command palette, or a plugin's picker in its place.
     palette: Option<(Palette, crate::viewer::picker::Picker)>,
     /// The ⌘/ shortcut list is showing.
@@ -128,10 +126,6 @@ enum Palette {
 impl KitchenApp {
     pub fn new(engine: Arc<Engine>) -> Self {
         let (attach_tx, attach_rx) = channel();
-        let auto_shot = std::env::var("KITCHEN_SCREENSHOT").ok().map(|p| {
-            let secs = std::env::var("KITCHEN_SCREENSHOT_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
-            (Instant::now() + Duration::from_secs(secs), p)
-        });
         Self {
             engine,
             slots: HashMap::new(),
@@ -155,7 +149,6 @@ impl KitchenApp {
             injected: Vec::new(),
             paste: false,
             quit_requested: false,
-            auto_shot,
             palette: None,
             dashboard: HashSet::new(),
             dashboard_shown: None,
@@ -1376,18 +1369,6 @@ impl KitchenApp {
             if let Some((path, reply)) = (!self.screenshots.is_empty()).then(|| self.screenshots.remove(0)) {
                 let r = result.and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
                 let _ = reply.send(r);
-            } else if let Some((_, path)) = self.auto_shot.take() {
-                if let Ok(bytes) = result {
-                    let _ = std::fs::write(&path, bytes);
-                }
-                std::process::exit(0);
-            }
-        }
-        if let Some((at, _)) = &self.auto_shot {
-            if Instant::now() >= *at {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
     }
@@ -1430,7 +1411,6 @@ impl eframe::App for KitchenApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        let frame_start = Instant::now();
         let ctx = ui.ctx().clone();
         // Rendered Markdown asked for last frame is laid out off screen (and drawn once ready).
         if crate::hidden::active() {
@@ -1519,11 +1499,6 @@ impl eframe::App for KitchenApp {
         self.palette_ui(&ctx);
         self.shortcuts_ui(&ctx);
         self.save_screenshots(&ctx);
-        if profiling() {
-            let ms = frame_start.elapsed().as_secs_f64() * 1000.0;
-            let events = ctx.input(|i| i.events.len());
-            log::info!("frame {ms:.2}ms events={events}");
-        }
         if self.quit_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1680,11 +1655,6 @@ fn shortcut_groups(km: &keybindings::Keymap, reg: &crate::plugins::Registry) -> 
         out.push(("Plugins".into(), plugin));
     }
     out
-}
-
-fn profiling() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("KITCHEN_PROFILE").is_some())
 }
 
 fn home() -> String {
