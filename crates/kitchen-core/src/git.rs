@@ -84,9 +84,7 @@ impl<'a> Repo<'a> {
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let mut argv = vec!["git", "-C", self.path];
-        argv.extend_from_slice(args);
-        self.host.run_ok(&argv, None)
+        self.git_in(self.path, args)
     }
 
     fn git_in(&self, dir: &str, args: &[&str]) -> Result<String> {
@@ -119,10 +117,6 @@ impl<'a> Repo<'a> {
     /// `owner/name` for a GitHub origin, if origin is on GitHub.
     pub fn github_slug(&self) -> Option<String> {
         parse_github_slug(&self.git(&["remote", "get-url", "origin"]).ok()?)
-    }
-
-    pub fn fetch(&self) -> Result<()> {
-        self.git(&["fetch", "--prune", "--quiet", "origin"]).map(|_| ())
     }
 
     /// `main`/`master`/…: origin's HEAD, falling back to probing.
@@ -167,22 +161,17 @@ impl<'a> Repo<'a> {
     /// overwrite local changes. Also says whether HEAD moved (a new worktree
     /// counts as moved).
     pub fn checkout_worktree(&self, path: &str, to: Checkout, fetch: &[String]) -> Result<(Worktree, bool)> {
-        self.checkout_worktree_unless(path, to, fetch, &[])
+        let out = self.host.sh_ok(&self.checkout_script(path, to, fetch, &[]), None)?;
+        Ok((parse_report(&out)?, out.lines().any(|l| l == "KT_MOVED=1")))
     }
 
     /// [`Self::checkout_worktree`], skipping the fetch when every `(rev,
     /// commit)` in `have` already holds: `rev` names `commit` here (e.g. a
-    /// PR's ref and base branch at the commits GitHub reports). A fetch from
-    /// GitHub is seconds; most switches back to a PR find nothing new.
-    pub fn checkout_worktree_unless(&self, path: &str, to: Checkout, fetch: &[String], have: &[(String, String)]) -> Result<(Worktree, bool)> {
-        let out = self.host.sh_ok(&self.checkout_script(path, to, fetch, have), None)?;
-        Ok((parse_report(&out)?, out.lines().any(|l| l == "KT_MOVED=1")))
-    }
-
-    /// [`Self::checkout_worktree_unless`], then [`Self::listing`] of the
-    /// worktree against `base_ref` in the same round trip, so a viewer of it
-    /// starts with its changes. The listing's memo comes back for the
-    /// viewer's next listings.
+    /// PR's ref and base branch at the commits GitHub reports; a fetch from
+    /// GitHub is seconds, and most switches back to a PR find nothing new);
+    /// then [`Self::listing`] of the worktree against `base_ref` in the same
+    /// round trip, so a viewer of it starts with its changes. The listing's
+    /// memo comes back for the viewer's next listings.
     pub fn checkout_and_list(&self, path: &str, to: Checkout, fetch: &[String], have: &[(String, String)], base_ref: &str, mut memo: ListingMemo) -> Result<(Worktree, bool, Listing, ListingMemo)> {
         let started = Instant::now();
         let script = format!("{}\nprintf '\\035'\n{}", self.checkout_script(path, to, fetch, have), listing_script(path, base_ref, &memo));
@@ -916,11 +905,11 @@ mod tests {
         let host = Host::Local;
         let repo_path = root.join("repo").display().to_string();
         let repo = Repo::new(&host, &repo_path);
-        repo.fetch().unwrap();
+        sh(root, "git -C repo fetch -q --prune origin");
         assert_eq!(repo.default_branch().unwrap(), "main");
 
         sh(root, "cd origin && echo three > c.txt && git add . && git commit -qm more");
-        repo.fetch().unwrap();
+        sh(root, "git -C repo fetch -q --prune origin");
 
         // Spares: two, detached at origin/main. New tabs take them in turn
         // (slug collisions get -2, .kitchen/ excluded), then check out fresh.
@@ -946,7 +935,7 @@ mod tests {
         // a spare someone put on a branch is left alone.
         repo.ensure_spare_worktree("main", false).unwrap();
         sh(root, "cd origin && echo five > f.txt && git add . && git commit -qm five");
-        repo.fetch().unwrap();
+        sh(root, "git -C repo fetch -q --prune origin");
         sh(std::path::Path::new(&spares[1]), "git switch -qc mine");
         repo.ensure_spare_worktree("main", false).unwrap();
         assert!(exists(&format!("{}/f.txt", spares[0])), "stale spare fast-forwarded");
@@ -992,7 +981,7 @@ mod tests {
         assert!(spares.iter().all(|s| exists(&format!("{s}/s.txt"))), "fetched and fast-forwarded");
         // A failed fetch still brings the spares to the local origin/main.
         sh(root, "cd origin && echo seven > v.txt && git add . && git commit -qm seven");
-        repo.fetch().unwrap();
+        sh(root, "git -C repo fetch -q --prune origin");
         sh(root, "git -C repo remote set-url origin file:///nonexistent && cd origin && echo eight > e.txt && git add . && git commit -qm eight");
         repo.ensure_spare_worktree("main", true).unwrap();
         assert!(spares.iter().all(|s| exists(&format!("{s}/v.txt")) && !exists(&format!("{s}/e.txt"))), "fetch failure tolerated");
@@ -1004,7 +993,7 @@ mod tests {
         // hands the spare back, and the next refresh throws the leftovers
         // away.
         sh(root, "cd origin && echo nine > n.txt && echo two > a.txt && git add . && git commit -qm nine");
-        repo.fetch().unwrap();
+        sh(root, "git -C repo fetch -q --prune origin");
         std::fs::write(format!("{}/a.txt", spares[0]), "left over\n").unwrap();
         std::fs::write(format!("{}/n.txt", spares[1]), "left over\n").unwrap();
         let i = repo.create_edit_worktree("main", "william/", "dirty").unwrap();
@@ -1082,22 +1071,25 @@ mod tests {
         let specs = ["+refs/pull/7/head:refs/kitchen/pr/7".to_string()];
         // Not here yet: fetched.
         let have = vec![("refs/kitchen/pr/7".to_string(), origin("refs/pull/7/head"))];
-        let (wt, moved) = repo.checkout_worktree_unless(&det, Checkout::Detached("refs/kitchen/pr/7"), &specs, &have).unwrap();
+        let list = |fetch: &[String], have: &[(String, String)]| {
+            repo.checkout_and_list(&det, Checkout::Detached("refs/kitchen/pr/7"), fetch, have, "origin/main", ListingMemo::tracked_only())
+        };
+        let (wt, moved, ..) = list(&specs, &have).unwrap();
         assert!(moved && wt.head == origin("refs/pull/7/head"));
         // Here: no fetch, so a refspec that can't be fetched doesn't matter.
         let broken = ["+refs/pull/nope/head:refs/kitchen/pr/7".to_string()];
-        let (_, moved) = repo.checkout_worktree_unless(&det, Checkout::Detached("refs/kitchen/pr/7"), &broken, &have).unwrap();
+        let (_, moved, ..) = list(&broken, &have).unwrap();
         assert!(!moved);
         // GitHub reports a newer head: fetched (and here the fetch fails).
         let stale = vec![("refs/kitchen/pr/7".to_string(), origin("main"))];
-        let e = repo.checkout_worktree_unless(&det, Checkout::Detached("refs/kitchen/pr/7"), &broken, &stale).unwrap_err();
+        let e = list(&broken, &stale).unwrap_err();
         assert!(e.to_string().contains("exit 11"), "{e:#}");
         assert_eq!(rev("refs/kitchen/pr/7"), origin("refs/pull/7/head"));
 
         // Checked out and listed in one trip, as a separate listing lists it;
         // a tracked-only listing leaves an untracked file out.
         std::fs::write(format!("{det}/stray.txt"), "x").unwrap();
-        let (_, moved, listing, mut memo) = repo.checkout_and_list(&det, Checkout::Detached("refs/kitchen/pr/7"), &broken, &have, "origin/main", ListingMemo::tracked_only()).unwrap();
+        let (_, moved, listing, mut memo) = list(&broken, &have).unwrap();
         assert!(!moved);
         let paths: Vec<&str> = listing.changed.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(paths, ["p.txt"]);
