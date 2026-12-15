@@ -23,7 +23,7 @@ use crate::links::Link;
 use crate::panels::{PanelCmd, PanelCtx};
 use crate::theme;
 use crate::ui::widgets;
-use crate::viewer::code_view::{Block, BoxSpan, CodeView, Editor, ViewState};
+use crate::viewer::code_view::{self, Block, BoxSpan, CodeView, Editor, ViewState};
 use crate::viewer::doc::Doc;
 use crate::viewer::highlight;
 use crate::viewer::vim::{Vim, VimAction};
@@ -224,7 +224,7 @@ impl PlanView {
         let what = if end > start { format!("lines {}–{}", start + 1, end + 1) } else { format!("line {}", start + 1) };
         let who = self.engine.find_tab(&self.tab_id).map_or_else(|| self.engine.settings().ask_model.clone(), |_| "the planning agent".into());
         let label = ask_thread::ask_label(&format!("Ask {who} about {what}"));
-        self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false, suggest: None, top: false });
+        self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false, suggest: None });
     }
 
     /// Send the question field, with the plan, to a fork of the planning
@@ -343,7 +343,6 @@ impl PlanView {
                     follow_up: false,
                     ask: false,
                     suggest: None,
-                    top: false,
                 });
             }
             PanelCmd::Ask => self.start_ask(),
@@ -452,21 +451,13 @@ impl PlanView {
             if out.clicked {
                 cx.clicked = true;
             }
-            for url in out.urls {
+            for url in out.urls.drain(..) {
                 self.engine.open_link(&self.tab_id, Link::Url(url));
             }
-            if out.cancel_editor {
-                self.editor = None;
-                // egui drops the field's focus on that Esc, so vim saw it
-                // too: it must not also close the thread under the field.
-                out.actions.retain(|a| !matches!(a, VimAction::Escape));
-            }
-            if std::mem::take(&mut self.submit_pending) || out.submit_editor {
-                if self.editor.as_ref().is_some_and(|e| e.ask) {
-                    self.submit_ask();
-                } else {
-                    self.submit_comment();
-                }
+            match out.settle_field(&mut self.editor, &mut self.submit_pending) {
+                Some(true) => self.submit_ask(),
+                Some(false) => self.submit_comment(),
+                None => {}
             }
             // x closes the picked ask; u and yy have nothing to act on here.
             if out.actions.iter().any(|a| matches!(a, VimAction::CloseBox)) {
@@ -482,24 +473,8 @@ impl PlanView {
             }
         }
 
-        let mut f = ui.new_child(egui::UiBuilder::new().max_rect(footer));
-        f.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            if let Some((q, fwd)) = &self.vim.search_input {
-                ui.label(RichText::new(format!("{}{q}▏", if *fwd { '/' } else { '?' })).monospace().size(12.0));
-            } else if let Some(m) = &self.vim.message {
-                ui.label(RichText::new(m).size(11.5).color(theme::YELLOW));
-            } else if let Some((s, err)) = &self.status {
-                ui.label(RichText::new(s).size(11.5).color(if *err { theme::RED } else { theme::YELLOW }));
-            } else if self.vim.anchor.is_some() {
-                let keys = keybindings::hint_line(&[(Place::Panel, Action::Comment.into(), "comment on selection"), (Place::Panel, Action::Ask.into(), "ask about it")]);
-                ui.label(RichText::new(format!("-- VISUAL --  {keys}")).size(11.5).color(theme::PURPLE));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new(format!("L{}", self.vim.line + 1)).monospace().size(11.0).color(theme::SUBTLE));
-            });
-        });
+        let keys = keybindings::hint_line(&[(Place::Panel, Action::Comment.into(), "comment on selection"), (Place::Panel, Action::Ask.into(), "ask about it")]);
+        code_view::status_line(ui, footer, &self.vim, self.status.as_ref(), &keys, || None, &format!("L{}", self.vim.line + 1));
         ui.advance_cursor_after_rect(full);
     }
 }

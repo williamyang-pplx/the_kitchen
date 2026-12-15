@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn menu_refresh_is_fast_only_for_a_pr_on_screen() {
         let h = Harness::new(TestRepo::new("echo 1 > a"));
-        let at = |base: &str| Viewer::at(&h.engine, Host::Local, "t", h.repo.path(), base.into());
+        let at = |base: &str| Viewer::listed(&h.engine, Host::Local, "t", h.repo.path(), base.into(), None);
         set(
             &h,
             serde_json::json!([
@@ -315,7 +315,7 @@ mod tests {
     fn a_viewer_back_on_screen_asks_for_its_menu() {
         let h = Harness::new(TestRepo::new("echo 1 > a"));
         let mut a = h.viewer();
-        let mut b = Viewer::at(&h.engine, Host::Local, "t", h.repo.path(), "origin/x".into());
+        let mut b = Viewer::listed(&h.engine, Host::Local, "t", h.repo.path(), "origin/x".into(), None);
         let asked = |v: &Viewer| v.menu_asked.as_ref().map(|(at, _)| *at).expect("asked");
         h.frame(&mut a);
         let first = asked(&a);
@@ -382,7 +382,7 @@ mod tests {
                 { "section": "main ← c", "label": "#9 c", "view": { "base": "origin/c" }, "reviewers": {}, "gates": {}, "labels": {}, "comments": {} },
             ]),
         );
-        let at = |base: &str| Viewer::at(&h.engine, Host::Local, "t", h.repo.path(), base.into());
+        let at = |base: &str| Viewer::listed(&h.engine, Host::Local, "t", h.repo.path(), base.into(), None);
         assert_eq!(at("origin/a").shown_entry_label().as_deref(), Some("#8 · 2/2"));
         assert_eq!(at("origin/c").shown_entry_label().as_deref(), Some("#9"), "a stack of one");
         assert_eq!(at("origin/main").shown_entry_label(), None, "not a row of the menu");
@@ -498,7 +498,7 @@ mod tests {
             serde_json::json!([{ "section": "main ← a", "label": "#8 b", "view": { "base": "origin/a" },
               "reviewers": [{ "state": "waiting", "name": "team-x", "team": true, "status": "requested", "members": ["Zed Member", "@bo"] }] }]),
         );
-        let mut v = Viewer::at(&h.engine, Host::Local, "t", h.repo.path(), "origin/a".into());
+        let mut v = Viewer::listed(&h.engine, Host::Local, "t", h.repo.path(), "origin/a".into(), None);
         // A frame `dt` seconds after the last, with `events`; whether any
         // painted text has `needle`.
         let mut now = 0.0;

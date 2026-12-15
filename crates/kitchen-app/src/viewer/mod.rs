@@ -47,13 +47,6 @@ use highlight::Spans;
 use picker::{Picker, PickerResult};
 use vim::{Vim, VimAction, VimCmd};
 
-/// "]c / [c": the commands' first keys, or `none` when none has one.
-fn keys_or(cmds: &[(Place, Cmd)], none: &str) -> String {
-    let km = keybindings::current();
-    let keys: Vec<String> = cmds.iter().map(|(p, c)| km.hint(*p, c, 1)).filter(|k| !k.is_empty()).collect();
-    if keys.is_empty() { none.to_string() } else { keys.join(" / ") }
-}
-
 /// Most symbols summarized per model call.
 const MAX_SUMMARY_SYMBOLS: usize = 80;
 /// Tracked-file lists kept by [`tracked_files`] (agi: ~14 MB each).
@@ -355,18 +348,14 @@ impl Viewer {
         }
     }
 
-    /// A viewer of the tab's own worktree (the app goes through `at` and its cache).
+    /// A viewer of the tab's own worktree (the app goes through `listed` and its cache).
     #[cfg(test)]
     pub fn new(engine: &Arc<Engine>, ws: &crate::engine::Workspace, tab: &crate::engine::Tab) -> Self {
-        Self::at(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), ws.diff_base())
+        Self::listed(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), ws.diff_base(), None)
     }
 
-    /// A viewer for tab `tab_id` on any worktree of its host (a PR's, `kitchen.view`).
-    pub fn at(engine: &Arc<Engine>, host: Host, tab_id: &str, worktree: String, base_ref: String) -> Self {
-        Self::listed(engine, host, tab_id, worktree, base_ref, None)
-    }
-
-    /// [`Self::at`], starting from `listed`: the worktree's listing against
+    /// A viewer for tab `tab_id` on any worktree of its host (a PR's,
+    /// `kitchen.view`), starting from `listed`: the worktree's listing against
     /// `base_ref` and its memo, when its checkout made one (one round trip
     /// fewer before the diff shows). Only the tab's own worktree lists
     /// untracked files.
@@ -780,15 +769,21 @@ impl Viewer {
         })
     }
 
+    /// Push where the viewer is on the jump list (unless it's the last
+    /// entry already) and drop the forward list.
+    fn remember_here(&mut self) {
+        if let Some(here) = self.here() {
+            if self.back.last() != Some(&here) {
+                self.back.push(here);
+            }
+            self.fwd.clear();
+        }
+    }
+
     fn open(&mut self, path: &str, line: Option<usize>, record: bool) {
         self.outline = false;
         if record {
-            if let Some(here) = self.here() {
-                if self.back.last() != Some(&here) {
-                    self.back.push(here);
-                }
-                self.fwd.clear();
-            }
+            self.remember_here();
         }
         self.leave_conversation();
         self.browsing = false;
@@ -959,12 +954,7 @@ impl Viewer {
         self.leave_conversation();
         self.pr_page = page;
         if record {
-            if let Some(here) = self.here() {
-                if self.back.last() != Some(&here) {
-                    self.back.push(here);
-                }
-                self.fwd.clear();
-            }
+            self.remember_here();
         }
         self.abandon_nav();
         self.describing = true;
@@ -997,7 +987,11 @@ impl Viewer {
 
     fn step_hunk(&mut self, fwd: bool) {
         if !self.diff {
-            self.status = Some((keybindings::with_key(&format!("{} move between changes in diff mode", keys_or(&[(Place::Vim, VimCmd::NextHunk.into()), (Place::Vim, VimCmd::PrevHunk.into())], "the hunk keys")), Place::Panel, Action::ToggleDiff), false));
+            // "]c / [c": the hunk keys' first keys.
+            let km = keybindings::current();
+            let keys: Vec<String> = [VimCmd::NextHunk, VimCmd::PrevHunk].into_iter().map(|c| km.hint(Place::Vim, &c.into(), 1)).filter(|k| !k.is_empty()).collect();
+            let keys = if keys.is_empty() { "the hunk keys".to_string() } else { keys.join(" / ") };
+            self.status = Some((keybindings::with_key(&format!("{keys} move between changes in diff mode"), Place::Panel, Action::ToggleDiff), false));
             return;
         }
         let starts = self.doc.hunk_starts();
@@ -1105,8 +1099,7 @@ impl Viewer {
                 let sel = self.select_entry.take();
                 let idx = sel.and_then(|s| self.entries.iter().position(|e| e.path == s)).unwrap_or(if self.dir.is_empty() { 0 } else { 1.min(self.entries.len().saturating_sub(1)) });
                 self.vim.set_cursor(idx, 0);
-                let rows = if self.view.rows == 0 { 30 } else { self.view.rows };
-                self.view.scroll_to(idx.saturating_sub(rows.saturating_sub(3)));
+                self.view.scroll_to(idx.saturating_sub(self.view_rows().saturating_sub(3)));
             }
             return;
         }
@@ -1285,9 +1278,13 @@ impl Viewer {
         self.scroll_to_row(idx);
     }
 
+    /// The code view's height in rows; before the first frame (0) a typical viewport's.
+    fn view_rows(&self) -> usize {
+        if self.view.rows == 0 { 30 } else { self.view.rows }
+    }
+
     fn scroll_to_row(&mut self, idx: usize) {
-        // rows is 0 before the first frame: assume a typical viewport.
-        let rows = if self.view.rows == 0 { 30 } else { self.view.rows };
+        let rows = self.view_rows();
         if idx < self.view.top || idx >= self.view.top + rows {
             self.view.scroll_to(idx.saturating_sub(rows / 3));
         }
@@ -1658,7 +1655,7 @@ impl Viewer {
                 cx.clicked = true;
                 self.list_focus = false;
             }
-            for url in out.urls {
+            for url in out.urls.drain(..) {
                 // A comment card's smiley or reaction pill; any other link opens.
                 if let Some(link) = cards::link(&url) {
                     self.card_link(link);
@@ -1666,43 +1663,16 @@ impl Viewer {
                 }
                 self.engine.open_link(&self.tab_id, Link::Url(url));
             }
-            if out.cancel_editor {
-                self.editor = None;
-                // egui drops the field's focus on that Esc, so vim saw it
-                // too: it must not also close the thread under the field.
-                out.actions.retain(|a| !matches!(a, VimAction::Escape));
-            }
-            if std::mem::take(&mut self.submit_pending) || out.submit_editor {
-                if self.editor.as_ref().is_some_and(|e| e.ask) {
-                    self.submit_ask();
-                } else {
-                    self.submit_comment();
-                }
+            match out.settle_field(&mut self.editor, &mut self.submit_pending) {
+                Some(true) => self.submit_ask(),
+                Some(false) => self.submit_comment(),
+                None => {}
             }
             self.handle_actions(out.actions);
         }
 
-        // Status line.
-        let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(footer_rect));
-        footer.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            if let Some((q, fwd)) = &self.vim.search_input {
-                ui.label(RichText::new(format!("{}{q}▏", if *fwd { '/' } else { '?' })).monospace().size(12.0));
-            } else if let Some(m) = &self.vim.message {
-                ui.label(RichText::new(m).size(11.5).color(theme::YELLOW));
-            } else if let Some((s, err)) = &self.status {
-                ui.label(RichText::new(s).size(11.5).color(if *err { theme::RED } else { theme::YELLOW }));
-            } else if self.vim.anchor.is_some() {
-                ui.label(RichText::new("-- VISUAL --").size(11.5).color(theme::PURPLE));
-            } else if let Some((text, color)) = self.cursor_diagnostic() {
-                ui.label(RichText::new(text).size(11.5).color(color));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                let pos = format!("{}  L{}:{}", self.vim.pending_display(), self.current_source_line().unwrap_or(0), self.vim.col + 1);
-                ui.label(RichText::new(pos).monospace().size(11.0).color(theme::SUBTLE));
-            });
-        });
+        let pos = format!("{}  L{}:{}", self.vim.pending_display(), self.current_source_line().unwrap_or(0), self.vim.col + 1);
+        code_view::status_line(ui, footer_rect, &self.vim, self.status.as_ref(), "", || self.cursor_diagnostic(), &pos);
         ui.advance_cursor_after_rect(body);
     }
 
@@ -1895,6 +1865,28 @@ impl Viewer {
         }
     }
 
+    /// The top of the file list: the PR on screen's [`review_section`], then
+    /// its two [`pr_page_row`]s when it has a description, `cursor` on page
+    /// row `cursor` and scrolled to page row `scroll_to`. The page row clicked.
+    fn pr_section(&self, ui: &mut Ui, cursor: Option<usize>, scroll_to: Option<usize>) -> Option<usize> {
+        ui.add_space(theme::SPACE_S);
+        let (reviewers, gates, labels) = self.shown_review();
+        review_section(ui, &reviewers, &gates, &labels);
+        let (menu, i) = self.described_entry()?;
+        let comments = self.conversation().map(|c| c.entries.len());
+        let mut clicked = None;
+        for page in 0..2 {
+            let r = pr_page_row(ui, page, &menu[i].0.label, comments, cursor == Some(page), self.describing && self.pr_page == page);
+            if scroll_to == Some(page) {
+                r.scroll_to_me(None);
+            }
+            if r.clicked_by(egui::PointerButton::Primary) {
+                clicked = Some(page);
+            }
+        }
+        clicked
+    }
+
     /// The changed files as a tree (see [`changes_tree`]); the open file is the cursor.
     fn changes_list(&mut self, ui: &mut Ui, keys: bool) {
         if keys {
@@ -1906,26 +1898,11 @@ impl Viewer {
         let mut clicked: Option<usize> = None;
         let mut describe = None;
         let mut all = false;
-        let (reviewers, gates, labels) = self.shown_review();
-        let described = self.described_entry();
-        let comments = self.conversation().map(|c| c.entries.len());
         let bubbles = self.shown_comments();
         let gutter = if bubbles.is_empty() { 0.0 } else { BUBBLE_GUTTER };
         egui::ScrollArea::vertical().id_salt(("changes", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(theme::SPACE_S);
-            review_section(ui, &reviewers, &gates, &labels);
-            if let Some((menu, i)) = &described {
-                for page in 0..2 {
-                    let open = self.describing && self.pr_page == page;
-                    let resp = pr_page_row(ui, page, &menu[*i].0.label, comments, open && self.list_focus, open);
-                    if scroll && open {
-                        resp.scroll_to_me(None);
-                    }
-                    if resp.clicked_by(egui::PointerButton::Primary) {
-                        describe = Some(page);
-                    }
-                }
-            }
+            let open_page = Some(self.pr_page).filter(|_| self.describing);
+            describe = self.pr_section(ui, open_page.filter(|_| self.list_focus), open_page.filter(|_| scroll));
             ui.horizontal(|ui| {
                 ui.add_space(theme::SPACE_M);
                 changed_header(ui, &self.changed);
@@ -1943,12 +1920,8 @@ impl Viewer {
                     list_row(ui, false, job);
                     continue;
                 };
-                let c = &self.changed[i];
                 let open = cur == Some(i);
-                let resp = row(ui, open && self.list_focus, open, changed_row(c, &r.label, indent + gutter, open)).on_hover_text(&c.path);
-                if let Some(b) = bubbles.iter().find(|b| b.path == c.path) {
-                    comment_badge(ui, resp.rect, b.count);
-                }
+                let resp = changed_file_row(ui, &self.changed[i], &r.label, indent + gutter, open && self.list_focus, open, &bubbles);
                 if scroll && open {
                     resp.scroll_to_me(None);
                 }
@@ -1986,7 +1959,6 @@ impl Viewer {
         }
         // The keys may have changed folders.
         let entries = self.list_entries();
-        let described = self.described_entry();
         let d = self.described();
         let pr = d + self.changed.len();
         self.list_cursor = self.list_cursor.min((pr + entries.len()).saturating_sub(1));
@@ -1994,24 +1966,11 @@ impl Viewer {
         let scroll = std::mem::take(&mut self.list_scroll);
         let mut clicked: Option<usize> = None;
         let mut browse: Option<String> = None;
-        let (reviewers, gates, labels) = self.shown_review();
         let bubbles = self.shown_comments();
         let gutter = if bubbles.is_empty() { 0.0 } else { BUBBLE_GUTTER };
         egui::ScrollArea::vertical().id_salt(("files", &self.tab_id)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(theme::SPACE_S);
-            review_section(ui, &reviewers, &gates, &labels);
-            if let Some((menu, i)) = &described {
-                let comments = self.conversation().map(|c| c.entries.len());
-                for page in 0..2 {
-                    let r = pr_page_row(ui, page, &menu[*i].0.label, comments, cursor == Some(page), self.describing && self.pr_page == page);
-                    if scroll && cursor == Some(page) {
-                        r.scroll_to_me(None);
-                    }
-                    if r.clicked_by(egui::PointerButton::Primary) {
-                        clicked = Some(page);
-                    }
-                }
-            }
+            // The page rows are the list's first two.
+            clicked = self.pr_section(ui, cursor, cursor.filter(|_| scroll));
             if !self.changed.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(theme::SPACE_M);
@@ -2022,10 +1981,7 @@ impl Viewer {
             for (i, c) in self.changed.iter().enumerate() {
                 let open = self.current.as_deref() == Some(c.path.as_str()) && !self.browsing;
                 let name = c.path.rsplit('/').next().unwrap_or(&c.path);
-                let r = row(ui, cursor == Some(d + i), open, changed_row(c, name, gutter, open)).on_hover_text(&c.path);
-                if let Some(b) = bubbles.iter().find(|b| b.path == c.path) {
-                    comment_badge(ui, r.rect, b.count);
-                }
+                let r = changed_file_row(ui, c, name, gutter, cursor == Some(d + i), open, &bubbles);
                 if scroll && cursor == Some(d + i) {
                     r.scroll_to_me(None);
                 }
@@ -2198,13 +2154,14 @@ fn pr_page_row(ui: &mut Ui, page: usize, label: &str, comments: Option<usize>, c
         ui.label(job);
     });
     ui.add_space(2.0);
-    let (text, hover) = match (page, comments) {
-        (0, _) => (label.to_string(), "The PR's description, as on GitHub"),
-        (_, Some(0)) => ("No comments yet".to_string(), "The PR's thread (⌘M there comments on the PR)"),
-        (_, Some(1)) => ("1 comment".to_string(), "The PR's thread (⌘M there comments on the PR)"),
-        (_, Some(n)) => (format!("{n} comments"), "The PR's thread (⌘M there comments on the PR)"),
-        (_, None) => ("The PR's thread".to_string(), "The PR's thread (⌘M there comments on the PR)"),
+    let text = match (page, comments) {
+        (0, _) => label.to_string(),
+        (_, Some(0)) => "No comments yet".to_string(),
+        (_, Some(1)) => "1 comment".to_string(),
+        (_, Some(n)) => format!("{n} comments"),
+        (_, None) => "The PR's thread".to_string(),
     };
+    let hover = if page == 0 { "The PR's description, as on GitHub" } else { "The PR's thread (⌘M there comments on the PR)" };
     let text = RichText::new(text).font(theme::ui_font(theme::TEXT_BODY)).color(if open { theme::TEXT } else { theme::MUTED });
     let r = row(ui, cursor, open, text).on_hover_text(hover);
     ui.add_space(theme::SPACE_S);
@@ -2236,6 +2193,16 @@ fn changed_row(c: &ChangedFile, name: &str, indent: f32, open: bool) -> egui::te
     job.append(&format!("+{}", c.added), 8.0, f(theme::GREEN.gamma_multiply(0.75), theme::TEXT_SMALL));
     job.append(&format!("−{}", c.removed), 4.0, f(theme::RED.gamma_multiply(0.75), theme::TEXT_SMALL));
     job
+}
+
+/// A changed file's [`row`] (see [`changed_row`]), its path on hover and
+/// its comment bubble from `bubbles`, if it has one.
+fn changed_file_row(ui: &mut Ui, c: &ChangedFile, name: &str, indent: f32, cursor: bool, open: bool, bubbles: &[crate::engine::FileComments]) -> egui::Response {
+    let r = row(ui, cursor, open, changed_row(c, name, indent, open)).on_hover_text(&c.path);
+    if let Some(b) = bubbles.iter().find(|b| b.path == c.path) {
+        comment_badge(ui, r.rect, b.count);
+    }
+    r
 }
 
 /// The room at a changed file's row's left for its comment bubble and
@@ -2277,8 +2244,8 @@ fn row(ui: &mut Ui, cursor: bool, open: bool, text: impl Into<egui::WidgetText>)
     r
 }
 
-/// A full-width, flat, left-aligned row (file list, picker).
-pub(crate) fn list_row(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+/// A full-width, flat, left-aligned file-list row.
+fn list_row(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> egui::Response {
     let pad = egui::vec2(10.0, 3.0);
     let width = ui.available_width();
     let galley = text.into().into_galley(ui, Some(egui::TextWrapMode::Truncate), width - 2.0 * pad.x, egui::TextStyle::Button);

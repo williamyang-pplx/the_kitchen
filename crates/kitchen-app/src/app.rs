@@ -618,7 +618,7 @@ impl KitchenApp {
         for key in keys {
             let Some(old) = self.viewers.get(&key) else { continue };
             let (path, line, diff) = old.location();
-            let mut v = Viewer::at(&self.engine, ws.host(), tab_id, key.1.0.clone(), key.1.1.clone());
+            let mut v = Viewer::listed(&self.engine, ws.host(), tab_id, key.1.0.clone(), key.1.1.clone(), None);
             if path.is_some() {
                 v.command(PanelCmd::Open { path, line, diff: Some(diff) });
             }
@@ -1684,7 +1684,7 @@ const WARM_RETRY: Duration = Duration::from_secs(120);
 /// `&self.engine` borrowed for a `PanelCtx`.
 fn tab_viewer<'a>(viewers: &'a mut HashMap<(String, Shown), Viewer>, shown: &HashMap<String, Shown>, engine: &Arc<Engine>, ws: &Workspace, tab: &Tab) -> &'a mut Viewer {
     let key = shown.get(&tab.row.id).cloned().unwrap_or_else(|| tab.own_view(ws));
-    viewers.entry((tab.row.id.clone(), key.clone())).or_insert_with(|| Viewer::at(engine, ws.host(), &tab.row.id, key.0, key.1))
+    viewers.entry((tab.row.id.clone(), key.clone())).or_insert_with(|| Viewer::listed(engine, ws.host(), &tab.row.id, key.0, key.1, None))
 }
 
 #[cfg(test)]

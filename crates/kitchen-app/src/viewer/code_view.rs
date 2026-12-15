@@ -191,11 +191,9 @@ pub struct Editor {
     pub ask: bool,
     /// A ⌘⇧A follow-up: drawn under the line's cards (the thread), not above them.
     pub follow_up: bool,
-    /// The PR's Comments page box: [`CodeView::suggestions`] drop down under it.
+    /// The PR's Comments page box: drawn above the first row (over the newest
+    /// entry) instead of under row `end`; [`CodeView::suggestions`] drop down under it.
     pub suggest: Option<Suggest>,
-    /// Drawn above the first row (the Comments page's box, over the newest
-    /// entry) instead of under row `end`.
-    pub top: bool,
 }
 
 #[derive(Debug, Default)]
@@ -210,6 +208,45 @@ pub struct Output {
     pub urls: Vec<String>,
     /// Plugin leader maps that fired.
     pub plugin_commands: Vec<String>,
+}
+
+impl Output {
+    /// After the frame, Esc in the field closes it (`editor`). egui drops
+    /// the field's focus on that Esc, so vim saw it too: it must not also
+    /// close the thread under the field. Then, on Enter in the field or a
+    /// `submit_pending` (taken), whether the field is a question to send.
+    pub fn settle_field(&mut self, editor: &mut Option<Editor>, submit_pending: &mut bool) -> Option<bool> {
+        if self.cancel_editor {
+            *editor = None;
+            self.actions.retain(|a| !matches!(a, VimAction::Escape));
+        }
+        (std::mem::take(submit_pending) || self.submit_editor).then(|| editor.as_ref().is_some_and(|e| e.ask))
+    }
+}
+
+/// A code view's status line in `rect`: the search prompt, else vim's
+/// message, else `status`, else "-- VISUAL --" and `visual` while
+/// selecting, else `fallback`'s; `pos` on the right.
+pub fn status_line(ui: &mut Ui, rect: Rect, vim: &Vim, status: Option<&(String, bool)>, visual: &str, fallback: impl FnOnce() -> Option<(String, Color32)>, pos: &str) {
+    use egui::RichText;
+    ui.new_child(egui::UiBuilder::new().max_rect(rect)).horizontal_centered(|ui| {
+        ui.add_space(8.0);
+        if let Some((q, fwd)) = &vim.search_input {
+            ui.label(RichText::new(format!("{}{q}▏", if *fwd { '/' } else { '?' })).monospace().size(12.0));
+        } else if let Some(m) = &vim.message {
+            ui.label(RichText::new(m).size(11.5).color(theme::YELLOW));
+        } else if let Some((s, err)) = status {
+            ui.label(RichText::new(s).size(11.5).color(if *err { theme::RED } else { theme::YELLOW }));
+        } else if vim.anchor.is_some() {
+            ui.label(RichText::new(format!("-- VISUAL --  {visual}")).size(11.5).color(theme::PURPLE));
+        } else if let Some((text, color)) = fallback() {
+            ui.label(RichText::new(text).size(11.5).color(color));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(pos).monospace().size(11.0).color(theme::SUBTLE));
+        });
+    });
 }
 
 pub struct CodeView<'a> {
@@ -416,7 +453,7 @@ impl CodeView<'_> {
             doc,
             blocks,
             card_keys: &card_keys,
-            editor: editor.as_deref().map(|ed| (ed.end, editor_h, ed.top)),
+            editor: editor.as_deref().map(|ed| (ed.end, editor_h, ed.suggest.is_some())),
             font: font.clone(),
             font_size,
             cw,
@@ -526,7 +563,7 @@ impl CodeView<'_> {
                     vim.set_cursor(line, vim.col);
                 }
                 state.repick(boxes, vim.line);
-            } else if just_opened.is_some_and(|ed| ed.top) {
+            } else if just_opened.is_some_and(|ed| ed.suggest.is_some()) {
                 // A field above the first row: the view goes to the very top, to show it.
                 (state.top, state.offset) = (0, 0.0);
             } else if cursor_moved || !rows.iter().any(|r| r.0 == cur) {
@@ -598,7 +635,7 @@ impl CodeView<'_> {
 
         if state.top == 0 {
             // A field above the first row comes first.
-            if editor.as_deref().is_some_and(|ed| ed.top) {
+            if editor.as_deref().is_some_and(|ed| ed.suggest.is_some()) {
                 editor_rect = Some(Rect::from_min_size(Pos2::new(rect.left() + gutter + 10.0, y + BLOCK_TOP), Vec2::new(block_width, editor_h)));
                 y += editor_h + EDITOR_GAP;
             }
@@ -728,7 +765,7 @@ impl CodeView<'_> {
             // The comment field goes right under its line, above the line's
             // blocks (a long thread would push it out of view); a follow-up
             // field under them, like the next message of the thread.
-            let field = editor.as_deref().filter(|ed| ed.end == idx && !ed.top).map(|ed| ed.follow_up);
+            let field = editor.as_deref().filter(|ed| ed.end == idx && ed.suggest.is_none()).map(|ed| ed.follow_up);
             let mut place_field = |y: &mut f32| {
                 editor_rect = Some(Rect::from_min_size(Pos2::new(rect.left() + gutter + 10.0, *y + BLOCK_TOP), Vec2::new(block_width, editor_h)));
                 *y += editor_h + EDITOR_GAP;
