@@ -52,7 +52,6 @@ request (the message says why; `--json` prints nothing on stdout then).
 | command | API method | notes |
 |---|---|---|
 | `ping` | `system.ping` | |
-| `version` | — | no app needed |
 | `identify` | `system.identify` | caller workspace/tab, worktree, branch, plan file; focused ids |
 | `guide` | — | agent guide markdown; `--json` → `{topic, format, content}` |
 | `rpc <method> [json]` | any | raw call |

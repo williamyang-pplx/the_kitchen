@@ -55,14 +55,6 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Call::Version => {
-            if cli.json {
-                println!("{}", json!({"version": env!("CARGO_PKG_VERSION"), "protocol": kitchen_proto::PROTOCOL_VERSION}));
-            } else {
-                println!("kitchenctl {} (protocol {})", env!("CARGO_PKG_VERSION"), kitchen_proto::PROTOCOL_VERSION);
-            }
-            ExitCode::SUCCESS
-        }
         Call::Relay => {
             let socket = cli.socket.clone().unwrap_or_else(kitchen_proto::default_socket_path);
             let stdin = BufReader::new(std::io::stdin());

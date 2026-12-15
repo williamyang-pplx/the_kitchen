@@ -178,7 +178,7 @@ fn plugin_dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &C
 pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Caller) -> Result<Value> {
     match method {
         // ------------------------------------------------------------ system
-        "system.ping" => Ok(json!({"pong": true, "version": env!("CARGO_PKG_VERSION"), "protocol": kitchen_proto::PROTOCOL_VERSION})),
+        "system.ping" => Ok(json!({"pong": true, "version": env!("CARGO_PKG_VERSION")})),
         "system.identify" => {
             let ws = caller.workspace_id.as_deref().and_then(|id| engine.workspace(id));
             let tab = caller.tab_id.as_deref().and_then(|id| engine.find_tab(id)).map(|(_, t)| t);

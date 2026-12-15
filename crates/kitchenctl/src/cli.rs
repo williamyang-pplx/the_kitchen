@@ -1,8 +1,8 @@
 //! Command-line grammar and its mapping to socket API calls.
 //!
 //! Every subcommand maps to exactly one API method (see [`Cli::to_call`]),
-//! except the few that run without the app: `guide`, `version`, and the
-//! hidden `__relay` / `__agent-stopped` (reports the agent idle) /
+//! except the few that run without the app: `guide` and the hidden
+//! `__relay` / `__agent-stopped` (reports the agent idle) /
 //! `__agent-session` helpers.
 
 use std::path::PathBuf;
@@ -39,8 +39,6 @@ pub struct Cli {
 pub enum Command {
     /// Check that the kitchen app is reachable.
     Ping,
-    /// Print the kitchenctl version (no app needed).
-    Version,
     /// Show the calling workspace/tab and what the app has focused.
     #[command(after_help = "Example:\n  kitchenctl --json identify")]
     Identify,
@@ -447,7 +445,6 @@ pub enum Call {
     Api { method: String, params: Value },
     PluginLogs { name: String, lines: usize },
     Guide,
-    Version,
     Relay,
     /// Nothing to do (exit 0).
     Skip,
@@ -498,7 +495,6 @@ impl Cli {
     pub fn to_call_with(&self, stdin: &mut dyn FnMut() -> Result<String>) -> Result<Call> {
         Ok(match &self.command {
             Command::Ping => api("system.ping", json!({})),
-            Command::Version => Call::Version,
             Command::Identify => api("system.identify", json!({})),
             Command::Guide => Call::Guide,
             Command::Rpc { method, params } => {

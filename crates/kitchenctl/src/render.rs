@@ -34,7 +34,7 @@ fn tabs(out: &mut String, tabs: &Value, indent: &str) {
 pub fn render(method: &str, v: &Value) -> String {
     let mut out = String::new();
     match method {
-        "system.ping" => out.push_str(&format!("pong (kitchen {}, protocol {})\n", s(&v["version"]), s(&v["protocol"]))),
+        "system.ping" => out.push_str(&format!("pong (kitchen {})\n", s(&v["version"]))),
         "system.identify" => {
             let ws = &v["caller"]["workspace"];
             let tab = &v["caller"]["tab"];

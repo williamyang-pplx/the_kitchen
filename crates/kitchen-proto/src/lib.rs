@@ -14,8 +14,6 @@ use serde_json::Value;
 pub mod resolve;
 pub mod tmux;
 
-pub const PROTOCOL_VERSION: u32 = 1;
-
 /// Environment variables injected into every kitchen terminal.
 pub const ENV_SOCKET: &str = "KITCHEN_SOCKET_PATH";
 pub const ENV_WORKSPACE: &str = "KITCHEN_WORKSPACE_ID";

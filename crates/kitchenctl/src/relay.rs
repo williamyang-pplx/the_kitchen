@@ -69,7 +69,7 @@ where
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
     let next = Arc::new(AtomicU64::new(1));
 
-    let hello = serde_json::json!({ "relay": env!("CARGO_PKG_VERSION"), "protocol": kitchen_proto::PROTOCOL_VERSION });
+    let hello = serde_json::json!({ "relay": env!("CARGO_PKG_VERSION") });
     write_frame(&out, &RelayFrame { rid: HELLO_RID, line: hello.to_string() })?;
 
     {
