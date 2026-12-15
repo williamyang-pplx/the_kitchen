@@ -1,9 +1,6 @@
-//! User-tunable settings, persisted as one JSON blob in the settings table.
+//! User-tunable settings (the defaults below).
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Debug)]
 pub struct Settings {
     /// Prefix for branches created by new tabs.
     pub branch_prefix: String,
@@ -23,8 +20,6 @@ pub struct Settings {
     pub viewer_default_dirs: Vec<String>,
     /// Viewer / plan gutters count lines from the cursor (vim `relativenumber`).
     pub relative_line_numbers: bool,
-    /// Plugin folders besides `~/.kitchen/plugins` (`~` is expanded).
-    pub plugin_dirs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -41,7 +36,6 @@ impl Default for Settings {
             font_size: 13.0,
             viewer_default_dirs: vec!["aster".into()],
             relative_line_numbers: true,
-            plugin_dirs: Vec::new(),
         }
     }
 }

@@ -74,10 +74,7 @@ fn main() -> eframe::Result {
             if let Err(e) = api::serve(engine.clone()) {
                 engine.toast_err(format!("API socket: {e:#}"));
             }
-            let mut dirs = vec![kitchen_proto::state_dir().join("plugins")];
-            let home = std::env::var("HOME").unwrap_or_default();
-            dirs.extend(engine.settings().plugin_dirs.iter().map(|d| std::path::PathBuf::from(d.replacen('~', &home, 1))));
-            engine.set_plugins(plugins::PluginHost::start(&engine, dirs));
+            engine.set_plugins(plugins::PluginHost::start(&engine, vec![kitchen_proto::state_dir().join("plugins")]));
             viewer::highlight::warm(); // after the plugins added their grammars
             startup(&engine);
             Ok(Box::new(app::KitchenApp::new(engine)))

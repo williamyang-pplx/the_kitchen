@@ -86,8 +86,6 @@ select = "B,UP"
 enabled = false
 ```
 
-Extra plugin folders: settings `plugin_dirs` (e.g. `~/Documents/dotfiles/kitchen-plugins`).
-
 ## API (level 21)
 
 A manifest's `api = N` is the level it needs: a kitchen with a lower level

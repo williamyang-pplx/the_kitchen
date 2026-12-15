@@ -452,10 +452,6 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(ctx: egui::Context, db: Db) -> Result<Arc<Engine>> {
-        let settings = db
-            .setting("settings")?
-            .and_then(|s| serde_json::from_str::<Settings>(&s).ok())
-            .unwrap_or_default();
         let mut state = State::default();
         for row in db.workspaces()? {
             let tabs = db.tabs(&row.id)?.into_iter().map(|row| Tab { row, unread: false, agent_state: None }).collect();
@@ -471,7 +467,7 @@ impl Engine {
             db: Mutex::new(db),
             state: Mutex::new(state),
             ui_cmds: Mutex::new(Vec::new()),
-            settings,
+            settings: Settings::default(),
             fresh_sessions: Mutex::new(Default::default()),
             opening: Mutex::new(Default::default()),
             closed: Mutex::new(Vec::new()),
@@ -500,8 +496,8 @@ impl Engine {
         self.state.lock().unwrap()
     }
 
-    pub fn settings(&self) -> Settings {
-        self.settings.clone()
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     fn repaint(&self) {
@@ -1452,7 +1448,7 @@ impl Engine {
         if !host.is_dir(&row.worktree) {
             bail!("the worktree of {} is gone ({})", row.title, row.worktree);
         }
-        let command = resume_command(&row, &self.settings());
+        let command = resume_command(&row, self.settings());
         let env = tab_env(&ws.row, &row, &host);
         self.set_pending(ws_id, PendingTab { id: row.id.clone(), title: row.title.clone(), focus: true });
         let started = Tmux::new(&host).new_session_with_setup(&row.tmux_session, &row.worktree, &env, command.as_deref(), None);
@@ -1629,7 +1625,7 @@ impl Engine {
         let (ws, tab) = self.find_tab(tab_id).context("no such tab")?;
         let host = ws.host();
         let env = tab_env(&ws.row, &tab.row, &host);
-        let command = resume_command(&tab.row, &self.settings());
+        let command = resume_command(&tab.row, self.settings());
         Tmux::new(&host).ensure_session(&tab.row.tmux_session, &tab.row.worktree, &env, command.as_deref())
     }
 
