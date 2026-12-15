@@ -116,6 +116,11 @@ impl Workspace {
     pub fn selected(&self) -> Option<&Tab> {
         self.selected_tab.as_deref().and_then(|id| self.tab(id)).or(self.tabs.first())
     }
+
+    /// Rev its tabs' changes are shown against.
+    pub fn diff_base(&self) -> String {
+        diff_base_of(&self.row)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -129,9 +134,9 @@ pub struct Tab {
 }
 
 impl Tab {
-    /// Rev the tab's changes are shown against.
-    pub fn diff_base(&self, ws: &Workspace) -> String {
-        diff_base_of(&ws.row)
+    /// What the tab's viewer shows until one is picked: its worktree vs the diff base.
+    pub fn own_view(&self, ws: &Workspace) -> Shown {
+        (self.row.worktree.clone(), ws.diff_base())
     }
 
     /// The tab runs in the workspace's main checkout (⌘I), not a worktree of
@@ -452,10 +457,6 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(ctx: egui::Context, db: Db) -> Result<Arc<Engine>> {
-        let settings = db
-            .setting("settings")?
-            .and_then(|s| serde_json::from_str::<Settings>(&s).ok())
-            .unwrap_or_default();
         let mut state = State::default();
         for row in db.workspaces()? {
             let tabs = db.tabs(&row.id)?.into_iter().map(|row| Tab { row, unread: false, agent_state: None }).collect();
@@ -471,7 +472,7 @@ impl Engine {
             db: Mutex::new(db),
             state: Mutex::new(state),
             ui_cmds: Mutex::new(Vec::new()),
-            settings,
+            settings: Settings::default(),
             fresh_sessions: Mutex::new(Default::default()),
             opening: Mutex::new(Default::default()),
             closed: Mutex::new(Vec::new()),
@@ -500,8 +501,8 @@ impl Engine {
         self.state.lock().unwrap()
     }
 
-    pub fn settings(&self) -> Settings {
-        self.settings.clone()
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     fn repaint(&self) {
@@ -896,8 +897,10 @@ impl Engine {
         self.db().delete_workspace(id)?;
         let mut st = self.state();
         st.workspaces.retain(|w| w.row.id != id);
-        let State { workspaces, views, .. } = &mut *st;
-        views.retain(|tab, _| workspaces.iter().any(|w| w.tabs.iter().any(|t| &t.row.id == tab)));
+        let State { workspaces, views, shown, .. } = &mut *st;
+        let open = |tab: &String| workspaces.iter().any(|w| w.tabs.iter().any(|t| &t.row.id == tab));
+        views.retain(|tab, _| open(tab));
+        shown.retain(|tab, _| open(tab));
         if st.selected.as_deref() == Some(id) {
             st.selected = st.workspaces.first().map(|w| w.row.id.clone());
         }
@@ -1129,7 +1132,7 @@ impl Engine {
             }
             None => tab.row.worktree.clone(),
         };
-        Some((worktree, v.at.base.clone().unwrap_or_else(|| tab.diff_base(&ws))))
+        Some((worktree, v.at.base.clone().unwrap_or_else(|| ws.diff_base())))
     }
 
     /// A spare refill is running (tests wait for it before cleaning up).
@@ -1436,6 +1439,7 @@ impl Engine {
             }
         }
         st.views.remove(tab_id);
+        st.shown.remove(tab_id);
         drop(st);
         self.tabs_changed();
         self.repaint();
@@ -1452,7 +1456,7 @@ impl Engine {
         if !host.is_dir(&row.worktree) {
             bail!("the worktree of {} is gone ({})", row.title, row.worktree);
         }
-        let command = resume_command(&row, &self.settings());
+        let command = resume_command(&row, self.settings());
         let env = tab_env(&ws.row, &row, &host);
         self.set_pending(ws_id, PendingTab { id: row.id.clone(), title: row.title.clone(), focus: true });
         let started = Tmux::new(&host).new_session_with_setup(&row.tmux_session, &row.worktree, &env, command.as_deref(), None);
@@ -1629,7 +1633,7 @@ impl Engine {
         let (ws, tab) = self.find_tab(tab_id).context("no such tab")?;
         let host = ws.host();
         let env = tab_env(&ws.row, &tab.row, &host);
-        let command = resume_command(&tab.row, &self.settings());
+        let command = resume_command(&tab.row, self.settings());
         Tmux::new(&host).ensure_session(&tab.row.tmux_session, &tab.row.worktree, &env, command.as_deref())
     }
 
@@ -2011,9 +2015,6 @@ fn unique_path(host: &Host, path: &str) -> String {
     (2..100).map(|n| format!("{path}-{n}")).find(|p| !host.exists(p)).unwrap_or_else(|| format!("{path}-{}", new_id()))
 }
 
-/// Local tabs point kitchenctl at this app's socket explicitly (it differs
-/// from the default when the app runs with `KITCHEN_STATE_DIR`). Devbox tabs
-/// use the relay's default socket there.
 /// Write `bytes` as `host`'s tab mirror in one round trip: `umask 077`,
 /// `mkdir -p`, then `cat` to a temporary file and `mv` it over `tabs.json`, so
 /// a reader never sees half a file. The mac's goes beside this app's socket
@@ -2028,6 +2029,9 @@ fn write_tabs_mirror(host: &Host, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Local tabs point kitchenctl at this app's socket explicitly (it differs
+/// from the default when the app runs with `KITCHEN_STATE_DIR`). Devbox tabs
+/// use the relay's default socket there.
 fn local_socket_env(host: &Host) -> Option<(String, String)> {
     host.is_local()
         .then(|| (kitchen_proto::ENV_SOCKET.to_string(), kitchen_proto::default_socket_path().display().to_string()))

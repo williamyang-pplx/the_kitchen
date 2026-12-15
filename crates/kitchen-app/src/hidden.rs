@@ -12,7 +12,6 @@ pub fn active() -> bool {
 
 /// Hide the window. AppKit pulls a window back on screen when it is first
 /// shown, so this runs on every frame and moves it again if it came back.
-#[cfg(target_os = "macos")]
 pub fn hide(window: &impl wry::raw_window_handle::HasWindowHandle) {
     use objc2_app_kit::{NSView, NSWindowCollectionBehavior};
     use objc2_foundation::NSPoint;
@@ -37,7 +36,6 @@ pub fn hide(window: &impl wry::raw_window_handle::HasWindowHandle) {
 /// Keep macOS from napping the app (App Nap). A window nobody can see gets
 /// no input, and after a few seconds of that macOS stops scheduling its
 /// frames: injected keys and screenshots then wait, and timings stretch.
-#[cfg(target_os = "macos")]
 fn stay_awake() {
     use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
     static ACTIVITY: OnceLock<()> = OnceLock::new();
@@ -48,6 +46,3 @@ fn stay_awake() {
         std::mem::forget(token);
     });
 }
-
-#[cfg(not(target_os = "macos"))]
-pub fn hide(_window: &impl wry::raw_window_handle::HasWindowHandle) {}

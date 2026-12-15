@@ -55,8 +55,8 @@ pub struct Rename {
     first_frame: bool,
 }
 
-/// ⌘T: a name, for the tab title and the worktree/branch slug, or a link
-/// (a PR) for the plugins to open. ⌘I: a name for a tab in the main checkout.
+/// ⌘T: a name, for the tab title and the worktree/branch slug. ⌘I: a name
+/// for a tab in the main checkout.
 pub struct NewTabDialog {
     text: String,
     main_checkout: bool,

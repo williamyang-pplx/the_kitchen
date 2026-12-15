@@ -39,8 +39,9 @@ pub enum SideKind {
 }
 
 enum TermSlot {
-    /// Waiting for the tmux session to be (re)created on the host.
-    Preparing,
+    /// Waiting for the tmux session to be (re)created on the host;
+    /// `attempts` failed in a row before (drives the retry backoff).
+    Preparing { attempts: u32 },
     Live(TermSession),
     Failed { msg: String, retry_at: Instant, attempts: u32 },
     /// Worktree is gone; nothing to attach to.
@@ -50,8 +51,6 @@ enum TermSlot {
 pub struct KitchenApp {
     engine: Arc<Engine>,
     slots: HashMap<String, TermSlot>,
-    /// Consecutive failed attach attempts per tab (drives the retry backoff).
-    attempts: HashMap<String, u32>,
     attach_tx: Sender<(String, anyhow::Result<bool>)>,
     attach_rx: Receiver<(String, anyhow::Result<bool>)>,
     /// Tabs showing their side panel instead of the terminal (⌘.); each tab
@@ -93,8 +92,6 @@ pub struct KitchenApp {
     paste: bool,
     /// ⌘Q pressed; closes the window at the end of the frame.
     quit_requested: bool,
-    /// Test hook: take a screenshot after a delay, then exit.
-    auto_shot: Option<(Instant, String)>,
     /// ⌘⇧P command palette, or a plugin's picker in its place.
     palette: Option<(Palette, crate::viewer::picker::Picker)>,
     /// The ⌘/ shortcut list is showing.
@@ -128,14 +125,9 @@ enum Palette {
 impl KitchenApp {
     pub fn new(engine: Arc<Engine>) -> Self {
         let (attach_tx, attach_rx) = channel();
-        let auto_shot = std::env::var("KITCHEN_SCREENSHOT").ok().map(|p| {
-            let secs = std::env::var("KITCHEN_SCREENSHOT_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
-            (Instant::now() + Duration::from_secs(secs), p)
-        });
         Self {
             engine,
             slots: HashMap::new(),
-            attempts: HashMap::new(),
             attach_tx,
             attach_rx,
             side_shown: HashSet::new(),
@@ -155,7 +147,6 @@ impl KitchenApp {
             injected: Vec::new(),
             paste: false,
             quit_requested: false,
-            auto_shot,
             palette: None,
             dashboard: HashSet::new(),
             dashboard_shown: None,
@@ -172,15 +163,16 @@ impl KitchenApp {
             None => true,
             Some(TermSlot::Live(s)) => s.exited(),
             Some(TermSlot::Failed { retry_at, .. }) => Instant::now() >= *retry_at,
-            Some(TermSlot::Preparing) | Some(TermSlot::Gone(_)) => false,
+            Some(TermSlot::Preparing { .. }) | Some(TermSlot::Gone(_)) => false,
         };
         if !needs_prepare {
             return;
         }
-        if let Some(TermSlot::Failed { attempts, .. }) = self.slots.get(&id) {
-            self.attempts.insert(id.clone(), *attempts);
-        }
-        self.slots.insert(id.clone(), TermSlot::Preparing);
+        let attempts = match self.slots.get(&id) {
+            Some(TermSlot::Failed { attempts, .. }) => *attempts,
+            _ => 0,
+        };
+        self.slots.insert(id.clone(), TermSlot::Preparing { attempts });
         let engine = self.engine.clone();
         let tx = self.attach_tx.clone();
         let ctx2 = ctx.clone();
@@ -197,7 +189,10 @@ impl KitchenApp {
                 self.slots.remove(&tab_id);
                 continue;
             };
-            let prev_attempts = self.attempts.get(&tab_id).copied().unwrap_or(0);
+            let prev_attempts = match self.slots.get(&tab_id) {
+                Some(TermSlot::Preparing { attempts }) => *attempts,
+                _ => 0,
+            };
             let slot = match result {
                 Ok(true) => {
                     let argv = ws.host().tmux_attach_argv(&tab.row.tmux_session);
@@ -205,7 +200,6 @@ impl KitchenApp {
                     env.insert("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into()));
                     match TermSession::spawn(ctx, &argv, Some(&home()), env) {
                         Ok(mut s) => {
-                            self.attempts.remove(&tab_id);
                             self.engine.watch_input(&tab_id, s.input_clock());
                             s.set_predictive_echo(!ws.host().is_local());
                             if !ws.host().is_local() {
@@ -551,7 +545,7 @@ impl KitchenApp {
     fn viewer_key(&self, tab_id: &str) -> Option<(String, Shown)> {
         let shown = match self.shown.get(tab_id) {
             Some(s) => s.clone(),
-            None => self.engine.find_tab(tab_id).map(|(ws, tab)| own_view(&ws, &tab))?,
+            None => self.engine.find_tab(tab_id).map(|(ws, tab)| tab.own_view(&ws))?,
         };
         Some((tab_id.to_string(), shown))
     }
@@ -1310,7 +1304,7 @@ impl KitchenApp {
                     self.engine.open_link(&tab.row.id, link);
                 }
             }
-            Some(TermSlot::Preparing) | None => centered_note(ui, &format!("attaching to {} on {}…", tab.row.tmux_session, ws.row.host), theme::SUBTLE),
+            Some(TermSlot::Preparing { .. }) | None => centered_note(ui, &format!("attaching to {} on {}…", tab.row.tmux_session, ws.row.host), theme::SUBTLE),
             Some(TermSlot::Failed { msg, attempts, .. }) => {
                 let msg = format!("cannot attach (attempt {attempts}): {msg}\nretrying…");
                 centered_note(ui, &msg, theme::RED);
@@ -1376,18 +1370,6 @@ impl KitchenApp {
             if let Some((path, reply)) = (!self.screenshots.is_empty()).then(|| self.screenshots.remove(0)) {
                 let r = result.and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
                 let _ = reply.send(r);
-            } else if let Some((_, path)) = self.auto_shot.take() {
-                if let Ok(bytes) = result {
-                    let _ = std::fs::write(&path, bytes);
-                }
-                std::process::exit(0);
-            }
-        }
-        if let Some((at, _)) = &self.auto_shot {
-            if Instant::now() >= *at {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
     }
@@ -1430,7 +1412,6 @@ impl eframe::App for KitchenApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        let frame_start = Instant::now();
         let ctx = ui.ctx().clone();
         // Rendered Markdown asked for last frame is laid out off screen (and drawn once ready).
         if crate::hidden::active() {
@@ -1519,11 +1500,6 @@ impl eframe::App for KitchenApp {
         self.palette_ui(&ctx);
         self.shortcuts_ui(&ctx);
         self.save_screenshots(&ctx);
-        if profiling() {
-            let ms = frame_start.elapsed().as_secs_f64() * 1000.0;
-            let events = ctx.input(|i| i.events.len());
-            log::info!("frame {ms:.2}ms events={events}");
-        }
         if self.quit_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1682,11 +1658,6 @@ fn shortcut_groups(km: &keybindings::Keymap, reg: &crate::plugins::Registry) -> 
     out
 }
 
-fn profiling() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("KITCHEN_PROFILE").is_some())
-}
-
 fn home() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".into())
 }
@@ -1712,13 +1683,8 @@ const WARM_RETRY: Duration = Duration::from_secs(120);
 /// free function over just the fields it needs, so a caller can keep
 /// `&self.engine` borrowed for a `PanelCtx`.
 fn tab_viewer<'a>(viewers: &'a mut HashMap<(String, Shown), Viewer>, shown: &HashMap<String, Shown>, engine: &Arc<Engine>, ws: &Workspace, tab: &Tab) -> &'a mut Viewer {
-    let key = shown.get(&tab.row.id).cloned().unwrap_or_else(|| own_view(ws, tab));
+    let key = shown.get(&tab.row.id).cloned().unwrap_or_else(|| tab.own_view(ws));
     viewers.entry((tab.row.id.clone(), key.clone())).or_insert_with(|| Viewer::at(engine, ws.host(), &tab.row.id, key.0, key.1))
-}
-
-/// What a tab's viewer shows until one is picked: its worktree vs its diff base.
-fn own_view(ws: &Workspace, tab: &Tab) -> Shown {
-    (tab.row.worktree.clone(), tab.diff_base(ws))
 }
 
 #[cfg(test)]

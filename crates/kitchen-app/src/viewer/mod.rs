@@ -358,7 +358,7 @@ impl Viewer {
     /// A viewer of the tab's own worktree (the app goes through `at` and its cache).
     #[cfg(test)]
     pub fn new(engine: &Arc<Engine>, ws: &crate::engine::Workspace, tab: &crate::engine::Tab) -> Self {
-        Self::at(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), tab.diff_base(ws))
+        Self::at(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), ws.diff_base())
     }
 
     /// A viewer for tab `tab_id` on any worktree of its host (a PR's, `kitchen.view`).
@@ -827,7 +827,7 @@ impl Viewer {
             self.open_changed(0, false);
             return;
         }
-        let defaults = self.engine.settings().viewer_default_dirs;
+        let defaults = &self.engine.settings().viewer_default_dirs;
         let dir = defaults
             .iter()
             .map(|d| d.trim_matches('/'))
@@ -1325,7 +1325,7 @@ impl Viewer {
         missing.truncate(MAX_SUMMARY_SYMBOLS);
         self.summary_pending.insert(path.to_string());
         self.doc_key = None;
-        let (engine, tx, path_s, text, model) = (self.engine.clone(), self.tx.clone(), path.to_string(), file.text.clone(), self.engine.settings().summary_model);
+        let (engine, tx, path_s, text, model) = (self.engine.clone(), self.tx.clone(), path.to_string(), file.text.clone(), self.engine.settings().summary_model.clone());
         std::thread::spawn(move || {
             let refs: Vec<&Symbol> = missing.iter().collect();
             let (map, error) = match summaries::generate(&model, &path_s, &text, &refs) {

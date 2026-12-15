@@ -5,7 +5,6 @@
 
 pub mod avatars;
 pub mod html;
-#[cfg(target_os = "macos")]
 mod shot;
 
 use std::hash::{Hash, Hasher};
@@ -76,7 +75,6 @@ pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, 
         }
         out
     };
-    #[cfg(target_os = "macos")]
     if let Some(s) = shot::get(key.finish(), slot.finish(), width, look, page) {
         if paint {
             for (texture, rect) in &s.tiles {
@@ -87,8 +85,6 @@ pub fn show(painter: &Painter, paint: bool, parts: &[Part], repo: Option<&str>, 
         links.extend(s.links.iter().map(|(r, href)| (r.translate(at.to_vec2()), href.clone())));
         return s.size.y;
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = page;
     placeholder(painter, paint, parts, look, at, width)
 }
 
@@ -107,9 +103,6 @@ fn placeholder(painter: &Painter, paint: bool, parts: &[Part], look: &Look, at: 
 /// app's window. Also lets GitHub's renderings ask for a repaint.
 pub fn pump(window: &impl wry::raw_window_handle::HasWindowHandle, ctx: &egui::Context) {
     html::set_repaint(ctx);
-    #[cfg(target_os = "macos")]
     shot::pump(window, ctx);
-    #[cfg(not(target_os = "macos"))]
-    let _ = window;
 }
 

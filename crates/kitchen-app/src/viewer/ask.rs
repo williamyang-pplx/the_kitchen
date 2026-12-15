@@ -38,7 +38,7 @@ impl Viewer {
         let (start, end) = self.vim.visual_lines().unwrap_or((self.vim.line, self.vim.line));
         let (first, last) = (self.row_line(start, false).1.unwrap_or(start + 1), self.row_line(end, true).1.unwrap_or(end + 1));
         let what = if end > start || last > first { format!("lines {first}–{last}") } else { format!("line {last}") };
-        let who = self.engine.find_tab(&self.tab_id).map_or_else(|| self.engine.settings().ask_model, |_| "the agent".into());
+        let who = self.engine.find_tab(&self.tab_id).map_or_else(|| self.engine.settings().ask_model.clone(), |_| "the agent".into());
         let label = ask_thread::ask_label(&format!("Ask {who} about {what}"));
         self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false, suggest: None, top: false });
     }
@@ -73,7 +73,7 @@ impl Viewer {
         let id = self.ask_seq;
         self.asks.push(Ask { path: path.clone(), side, first, line, thread: Thread::new(id, &text) });
         self.vim.anchor = None;
-        let model = self.engine.settings().ask_model;
+        let model = self.engine.settings().ask_model.clone();
         let tab = self.engine.find_tab(&self.tab_id).map(|(_, t)| t.row);
         let (host, root, tx, ctx, answer) = (self.host.clone(), self.worktree.clone(), self.tx.clone(), self.engine.ctx.clone(), self.answerer);
         std::thread::spawn(move || {
