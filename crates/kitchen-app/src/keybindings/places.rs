@@ -316,7 +316,7 @@ static VIEWER: [ActionDef; 5] = [
     app("prev_file", Action::PrevFile, "previous changed file"),
 ];
 
-static VIM: [ActionDef; 64] = [
+static VIM: [ActionDef; 66] = [
     vim("down", VimCmd::Down, "down"),
     vim("up", VimCmd::Up, "up"),
     vim("left", VimCmd::Left, "left"),
@@ -372,6 +372,8 @@ static VIM: [ActionDef; 64] = [
     vim("close_box", VimCmd::CloseBox, "resolve the highlighted comment, or close the ask"),
     vim("unresolve_box", VimCmd::UnresolveBox, "unresolve the highlighted comment"),
     vim("copy_box_link", VimCmd::CopyBoxLink, "copy the highlighted comment's link"),
+    vim("scroll_box_down", VimCmd::ScrollBoxDown, "scroll the highlighted ask down"),
+    vim("scroll_box_up", VimCmd::ScrollBoxUp, "scroll the highlighted ask up"),
     vim("parent", VimCmd::Parent, "the folder one level up"),
     vim("search_forward", VimCmd::SearchForward, "search"),
     vim("search_backward", VimCmd::SearchBackward, "search backwards"),

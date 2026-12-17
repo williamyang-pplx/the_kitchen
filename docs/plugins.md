@@ -434,7 +434,7 @@ end)
 * The box under the cursor line (a comment, or a ⌘⇧A answer) is outlined,
   with the keys that work on it on a pill at its edge; on a line with
   several, j / k step through them. x resolves a thread (or closes an
-  answer), u unresolves it, yy copies its first post's `url` (see Cards).
+  answer), J / K scroll an answer, u unresolves it, yy copies its first post's `url` (see Cards).
 * A comment with an `id` and `resolved = true | false` is a thread x and u
   act on: they send `resolve`,
   `ev = { id, resolve, file = { host, worktree, path, abs }, tab }`. The

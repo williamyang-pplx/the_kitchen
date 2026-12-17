@@ -91,12 +91,14 @@ pub struct Harness {
     pub ctx: egui::Context,
     pub engine: Arc<Engine>,
     pub repo: TestRepo,
+    /// The window size `frame_with` draws at (900×700); a test may shrink it.
+    pub screen: std::cell::Cell<egui::Vec2>,
 }
 
 impl Harness {
     pub fn new(repo: TestRepo) -> Harness {
         let (ctx, engine) = engine("local", &repo.path(), &["t"]);
-        Harness { ctx, engine, repo }
+        Harness { ctx, engine, repo, screen: std::cell::Cell::new(egui::vec2(900.0, 700.0)) }
     }
 
     /// A viewer on the tab.
@@ -107,7 +109,7 @@ impl Harness {
 
     /// One frame with `events`; the view a PR menu pick handed the window, if any.
     pub fn frame_with(&self, v: &mut Viewer, events: Vec<egui::Event>) -> Option<crate::engine::View> {
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), events, ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen.get())), events, ..Default::default() };
         let mut picked = None;
         let mut out = self.ctx.run_ui(input, |ui| {
             let mut cx = PanelCtx { engine: &self.engine, focused: true, clicked: false, view: None };

@@ -55,7 +55,7 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   removes your reaction. The comment or ⌘⇧A answer under the cursor line is
   outlined, with its keys on it (j / k step between several on one line):
   `x` resolves a review thread (it collapses at once) or closes an answer,
-  `u` unresolves the thread, and `yy` copies its GitHub link (on the
+  `J` / `K` scroll an answer, `u` unresolves the thread, and `yy` copies its GitHub link (on the
   Comments page, the entry's); the plan reviewer's answers close with `x`
   too. ⌘⇧L adds or removes a
   label: the PR's own come first, checked, then `favorite_labels` (run-ci),
@@ -68,9 +68,10 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   (`claude -p --resume <id> --fork-session` on the tab's host), so the answer
   has the agent's context, model and tools, and the agent never sees it. It
   may not edit files. Tabs without a session ask `ask_model` (sonnet). Enter
-  sends the question and the answer shows under the line, with a follow-up
-  field under it (when the cursor is still there) that asks in the same
-  thread; the fork is kept in `~/.claude/projects/-kitchen-asks/`. Esc in the
+  sends the question and the answer shows under the line in a box that shows
+  the newest turn and scrolls (wheel, or `J` / `K`) to the earlier ones, with
+  a follow-up field under it after each answer (when the cursor is still
+  there) that asks in the same thread; the fork is kept in `~/.claude/projects/-kitchen-asks/`. Esc in the
   field closes it and ⌘⇧A on the asked lines opens it again; Esc on them
   closes the thread. Tabs without changes open on a folder view
   (`aster/`, set by `viewer_default_dirs`). Vim

@@ -1,15 +1,18 @@
 //! A ⌘⇧A thread in the viewer or the plan reviewer: a question about some
-//! lines, its follow-ups and their answers, drawn as cards under the lines.
-//! When an answer arrives a follow-up field opens under the cards (if the
-//! cursor is still on the thread's lines); ⌘⇧A on them opens it again. Esc
-//! on them closes the thread and deletes its session (see `kitchen_core::ask`).
+//! lines, its follow-ups and their answers, drawn as one chat box under the
+//! lines that shows the newest turn; earlier ones scroll into view inside it
+//! (`code_view::Chat`). When an answer arrives a follow-up field opens under
+//! the box (if the cursor is still on the thread's lines); ⌘⇧A on them opens
+//! it again. Esc on them closes the thread and deletes its session (see
+//! `kitchen_core::ask`).
 
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use kitchen_core::ask::{self, Asker, Prompt};
 
-use crate::viewer::code_view::{Block, BoxAt, BoxSpan, Editor};
+use crate::theme;
+use crate::viewer::code_view::{Block, BoxAt, BoxSpan, Chat, Editor};
 
 /// Answers in a thread (the model; a fake in tests).
 pub type Answerer = fn(&Asker, &Prompt) -> anyhow::Result<String>;
@@ -63,34 +66,35 @@ impl Thread {
         Editor { start: row, end: row, text: String::new(), label, needs_focus: true, ask: true, follow_up: true, suggest: None }
     }
 
-    /// The cards under row `after`, oldest first. Asks for a repaint while
-    /// one thinks (its card counts the seconds).
-    pub fn blocks(&self, after: usize, ctx: &egui::Context) -> impl Iterator<Item = Block> + '_ {
-        if self.pending() {
+    /// The thread's chat card under row `after`: one question card per turn,
+    /// oldest first; dim while the newest thinks. Asks for a repaint then (its
+    /// card counts the seconds).
+    pub fn block(&self, after: usize, ctx: &egui::Context) -> Block {
+        let pending = self.pending();
+        if pending {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-        self.turns.iter().enumerate().map(move |(i, t)| {
-            let title = if i == 0 { t.question.clone() } else { format!("↳ {}", t.question) };
-            Block::answer(after, &title, t.answer.as_ref(), t.asked)
-        })
+        let turns = self
+            .turns
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let title = if i == 0 { t.question.clone() } else { format!("↳ {}", t.question) };
+                Block::answer(after, &title, t.answer.as_ref(), t.asked)
+            })
+            .collect();
+        Block { after: Some(after), color: theme::PURPLE, dim: pending, question: true, chat: Some(Chat { id: self.id, turns }), ..Default::default() }
     }
 }
 
-/// The boxes of ask `threads` (each with the row its cards hang under), one
-/// per thread, in the order `Thread::blocks` draws them; their blocks start
-/// at index `from`. Each pill says x closes it.
-pub fn boxes<'a>(mut from: usize, threads: impl IntoIterator<Item = &'a (&'a Thread, usize)>) -> Vec<BoxSpan> {
+/// The boxes of ask `threads` (each with the row its card hangs under), one
+/// block each, in the order `Thread::block` is drawn; their blocks start at
+/// index `from`. Each pill says x closes it and J / K scroll it.
+pub fn boxes<'a>(from: usize, threads: impl IntoIterator<Item = &'a (&'a Thread, usize)>) -> Vec<BoxSpan> {
     use crate::keybindings::{Place, hint_line};
     use crate::viewer::vim::VimCmd;
-    let hint = hint_line(&[(Place::Vim, VimCmd::CloseBox.into(), "close")]);
-    threads
-        .into_iter()
-        .map(|(t, row)| {
-            let n = t.turns.len();
-            from += n;
-            BoxSpan { row: *row, at: BoxAt::Blocks(from - n..from), hint: hint.clone() }
-        })
-        .collect()
+    let hint = hint_line(&[(Place::Vim, VimCmd::CloseBox.into(), "close"), (Place::Vim, VimCmd::ScrollBoxDown.into(), "scroll down"), (Place::Vim, VimCmd::ScrollBoxUp.into(), "scroll up")]);
+    threads.into_iter().enumerate().map(|(i, (_, row))| BoxSpan { row: *row, at: BoxAt::Blocks(from + i..from + i + 1), hint: hint.clone() }).collect()
 }
 
 /// Put `ans` in its thread among `threads`, and offer a follow-up

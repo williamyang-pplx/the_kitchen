@@ -46,6 +46,56 @@ pub struct ViewState {
     /// that line's boxes), and the line it was picked on.
     pick: usize,
     pick_line: Option<usize>,
+    /// Each shown chat card's scroll, by its `Chat::id`; dropped when the card isn't shown.
+    chats: HashMap<u64, ChatScroll>,
+    /// Where each chat card's box was painted last frame, by its `Chat::id`:
+    /// the wheel over one scrolls it (a frame old if the page scrolled since).
+    chat_rects: Vec<(u64, Rect)>,
+    /// Whether last frame's comment / ask field was wholly inside the view.
+    pub(super) editor_in_view: bool,
+}
+
+/// How far a chat card is scrolled inside its box.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct ChatScroll {
+    /// Pixels of the turns above the box's top edge.
+    offset: f32,
+    /// Turns when it was last laid out: one more jumps to the newest.
+    turns: usize,
+}
+
+impl ChatScroll {
+    /// Lay the scroll out for turns `hs` with range end `max`: a new turn puts
+    /// the newest question at the box's top; the offset stays in range.
+    fn pin(&mut self, hs: &[f32], max: f32) {
+        if hs.len() != self.turns {
+            self.turns = hs.len();
+            self.offset = newest_top(hs);
+        }
+        self.offset = self.offset.clamp(0.0, max);
+    }
+
+    /// Scroll `dy` pixels (down when positive) within `0..=max`; returns the
+    /// part it couldn't take, for the page.
+    fn scroll(&mut self, dy: f32, max: f32) -> f32 {
+        let new = (self.offset + dy).clamp(0.0, max.max(0.0));
+        let taken = new - self.offset;
+        self.offset = new;
+        dy - taken
+    }
+}
+
+/// A chat box from its turns' heights `hs` and the cap: its height (the
+/// newest turn's, at most `cap`) and the scroll range's end.
+fn chat_box(hs: &[f32], cap: f32) -> (f32, f32) {
+    let content = hs.iter().sum::<f32>() + BLOCK_GAP * hs.len().saturating_sub(1) as f32;
+    let height = hs.last().copied().unwrap_or(0.0).min(cap);
+    (height, content - height)
+}
+
+/// Pixels from a chat's content top to its newest turn's top.
+fn newest_top(hs: &[f32]) -> f32 {
+    hs.iter().rev().skip(1).map(|h| h + BLOCK_GAP).sum()
 }
 
 impl ViewState {
@@ -143,6 +193,19 @@ pub struct Block {
     /// A GitHub-style thread card (`cards::thread`): drawn as HTML only,
     /// in place of the title, body and replies.
     pub card: Option<super::cards::Thread>,
+    /// A ⌘⇧A thread: its turns, drawn as one box that scrolls (see `Chat`);
+    /// `title` and `body` are unused then, `dim` is the newest turn's.
+    pub chat: Option<Chat>,
+}
+
+/// A ⌘⇧A thread drawn as one chat box: its turns stacked, oldest first, in a
+/// box as tall as the newest (capped); the rest scrolls into view.
+#[derive(Debug, Clone)]
+pub struct Chat {
+    /// The thread's id: keys its scroll in `ViewState`.
+    pub id: u64,
+    /// One question card (`Block::answer`) per turn.
+    pub turns: Vec<Block>,
 }
 
 impl Block {
@@ -288,6 +351,10 @@ const CARD_PAD_Y: f32 = 8.0;
 const PART_GAP: f32 = 6.0;
 /// Widest a card gets, in code columns: prose wider than this is hard to read.
 const CARD_COLS: f32 = 100.0;
+/// Most of the view's height a chat card's box takes.
+const CHAT_VIEW_SHARE: f32 = 0.4;
+/// Fewest text rows a chat box may be capped at, in a very short view.
+const CHAT_MIN_CAP_ROWS: f32 = 4.0;
 
 /// What painting and measuring share: the frame's metrics and inputs. Built
 /// once per frame in `show`.
@@ -357,12 +424,38 @@ impl Geometry<'_> {
         let painter = ui.painter();
         self.blocks
             .iter()
-            .zip(self.card_keys)
             .enumerate()
-            .filter(|(_, (b, _))| b.after == after)
+            .filter(|(_, b)| b.after == after)
             .take_while(|(i, _)| upto.is_none_or(|u| *i <= u))
-            .map(|(_, (b, &key))| card_height(painter, b, key, self.block_width, self.font_size, heights) + BLOCK_GAP)
+            .map(|(i, _)| self.block_height(painter, i, heights) + BLOCK_GAP)
             .sum()
+    }
+
+    /// Block `i`'s height on screen: a chat card's box, any other card's `card_height`.
+    fn block_height(&self, painter: &egui::Painter, i: usize, heights: &mut Heights) -> f32 {
+        let b = &self.blocks[i];
+        match &b.chat {
+            Some(chat) => chat_box(&self.turn_heights(painter, chat, heights), self.chat_cap()).0,
+            None => card_height(painter, b, self.card_keys[i], self.block_width, self.font_size, heights),
+        }
+    }
+
+    /// Most a chat box may be tall.
+    fn chat_cap(&self) -> f32 {
+        (self.rect.height() * CHAT_VIEW_SHARE).max(self.row_h * CHAT_MIN_CAP_ROWS)
+    }
+
+    /// Heights of a chat card's turns, each its own card in `heights.cards`
+    /// (so a "thinking… Ns" turn only re-measures itself).
+    fn turn_heights(&self, painter: &egui::Painter, chat: &Chat, heights: &mut Heights) -> Vec<f32> {
+        chat.turns.iter().map(|t| card_height(painter, t, card_key(t, self.block_width), self.block_width, self.font_size, heights)).collect()
+    }
+
+    /// Chat card `chat`'s turn heights, box height and scroll range end.
+    fn chat_layout(&self, painter: &egui::Painter, chat: &Chat, heights: &mut Heights) -> (Vec<f32>, f32, f32) {
+        let hs = self.turn_heights(painter, chat, heights);
+        let (h, max) = chat_box(&hs, self.chat_cap());
+        (hs, h, max)
     }
 
     /// Pixels from row `row`'s top to the bottom of box `b` under it: the
@@ -443,8 +536,12 @@ impl CodeView<'_> {
         let block_width = (rect.width() - gutter - 24.0).min(CARD_COLS * cw + CARD_PAD_X * 2.0);
         // Hashed once a frame: a key covers a card's whole text.
         let card_keys: Vec<u64> = blocks.iter().map(|b| card_key(b, block_width)).collect();
-        let shown: HashSet<u64> = card_keys.iter().copied().collect();
+        // A chat card's turns are each measured as a card of their own.
+        let chats: Vec<&Chat> = blocks.iter().filter_map(|b| b.chat.as_ref()).collect();
+        let turn_keys = chats.iter().flat_map(|c| &c.turns).map(|t| card_key(t, block_width));
+        let shown: HashSet<u64> = card_keys.iter().copied().chain(turn_keys).collect();
         state.heights.cards.retain(|k, _| shown.contains(k));
+        state.chats.retain(|id, _| chats.iter().any(|c| c.id == *id));
         if editor.is_none() {
             state.editor_h = None;
         }
@@ -525,10 +622,10 @@ impl CodeView<'_> {
                     }
                 };
                 let acts = vim.feed(press, &km, focus, now, lines, view, &mut intercept);
-                apply(acts, vim.line.min(n - 1), (n, height), state, &geo, ui, &mut out);
+                apply(acts, vim.line.min(n - 1), (n, height), state, &geo, boxes, ui, &mut out);
             }
             let acts = vim.tick(&km, now, lines, Viewport { top: state.top, rows: state.rows });
-            apply(acts, vim.line.min(n - 1), (n, height), state, &geo, ui, &mut out);
+            apply(acts, vim.line.min(n - 1), (n, height), state, &geo, boxes, ui, &mut out);
             if vim.is_pending() {
                 ui.ctx().request_repaint_after(km.timeout);
             }
@@ -543,7 +640,18 @@ impl CodeView<'_> {
             dy = ui.input(|i| i.smooth_scroll_delta.y);
             dx = ui.input(|i| i.smooth_scroll_delta.x);
         }
-        (state.top, state.offset) = scroll_px(state.top, state.offset, -dy, height, n, &mut |i| geo.extent(ui, i, &mut state.heights));
+        // Over a chat box the box scrolls first; the page takes what it can't.
+        let mut page = -dy;
+        let hover = ui.input(|i| i.pointer.hover_pos());
+        if let Some(id) = hover.filter(|_| dy != 0.0).and_then(|p| state.chat_rects.iter().find(|(_, r)| r.contains(p)).map(|(id, _)| *id)) {
+            if let Some(chat) = blocks.iter().filter_map(|b| b.chat.as_ref()).find(|c| c.id == id) {
+                let (hs, _, max) = geo.chat_layout(ui.painter(), chat, &mut state.heights);
+                let scroll = state.chats.entry(id).or_default();
+                scroll.pin(&hs, max);
+                page = scroll.scroll(page, max);
+            }
+        }
+        (state.top, state.offset) = scroll_px(state.top, state.offset, page, height, n, &mut |i| geo.extent(ui, i, &mut state.heights));
         if dx.abs() > 4.0 {
             state.left = (state.left as isize - (dx / cw) as isize).max(0) as usize;
         }
@@ -566,6 +674,15 @@ impl CodeView<'_> {
             } else if just_opened.is_some_and(|ed| ed.suggest.is_some()) {
                 // A field above the first row: the view goes to the very top, to show it.
                 (state.top, state.offset) = (0, 0.0);
+            } else if let Some(pos) = just_opened.filter(|ed| ed.follow_up).and_then(|ed| {
+                // A follow-up field under a thread taller than the view: the
+                // field's bottom goes to the bottom edge (the thread is cut, not the field).
+                let i = ed.end.min(n - 1);
+                let e = ext(i);
+                let need = e.unit - e.lead;
+                (need > height).then(|| anchor(i, height - need, &mut ext))
+            }) {
+                (state.top, state.offset) = pos;
             } else if cursor_moved || !rows.iter().any(|r| r.0 == cur) {
                 let (idx, need) = match just_opened {
                     Some(ed) => {
@@ -614,13 +731,34 @@ impl CodeView<'_> {
         // Each painted block's rect, by index (for the picked box's outline).
         let mut block_rects: Vec<(usize, Rect)> = Vec::new();
 
-        let draw_blocks = |after: Option<usize>, y: &mut f32, ui: &mut Ui, heights: &mut Heights, rects: &mut Vec<(usize, Rect)>| {
+        // Each painted chat box, for next frame's wheel.
+        let mut chat_rects: Vec<(u64, Rect)> = Vec::new();
+
+        let draw_blocks = |after: Option<usize>, y: &mut f32, ui: &mut Ui, heights: &mut Heights, rects: &mut Vec<(usize, Rect)>, scrolls: &mut HashMap<u64, ChatScroll>, chat_rects: &mut Vec<(u64, Rect)>| {
             for (i, (b, &key)) in blocks.iter().zip(&card_keys).enumerate().filter(|(_, (b, _))| b.after == after) {
                 if *y > rect.bottom() {
                     break;
                 }
-                let h = card_height(&painter, b, key, block_width, font_size, heights);
                 let at = Pos2::new(rect.left() + gutter + 10.0, *y + BLOCK_TOP);
+                if let Some(chat) = &b.chat {
+                    let (hs, h, max) = geo.chat_layout(&painter, chat, heights);
+                    let scroll = scrolls.entry(chat.id).or_default();
+                    scroll.pin(&hs, max);
+                    let painted = draw_chat(&painter, chat, &hs, scroll.offset, at, block_width, h, font_size, &mut geo.links.borrow_mut());
+                    // As for a card: a rendered image replaces a turn's stand-in text.
+                    for (t, (&was, &now)) in chat.turns.iter().zip(hs.iter().zip(&painted)) {
+                        if (now - was).abs() > 0.5 {
+                            heights.cards.insert(card_key(t, block_width), now);
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    let r = Rect::from_min_size(at, Vec2::new(block_width, h));
+                    rects.push((i, r));
+                    chat_rects.push((chat.id, r));
+                    *y += h + BLOCK_GAP;
+                    continue;
+                }
+                let h = card_height(&painter, b, key, block_width, font_size, heights);
                 let painted = draw_card(&painter, true, b, at, block_width, font_size, h, &mut geo.links.borrow_mut());
                 // Painting refreshes the height: the card's rendered image
                 // replaces its stand-in text when WebKit has made it.
@@ -639,7 +777,7 @@ impl CodeView<'_> {
                 editor_rect = Some(Rect::from_min_size(Pos2::new(rect.left() + gutter + 10.0, y + BLOCK_TOP), Vec2::new(block_width, editor_h)));
                 y += editor_h + EDITOR_GAP;
             }
-            draw_blocks(None, &mut y, ui, &mut state.heights, &mut block_rects);
+            draw_blocks(None, &mut y, ui, &mut state.heights, &mut block_rects, &mut state.chats, &mut chat_rects);
         }
         for idx in state.top..n {
             if y > rect.bottom() {
@@ -773,7 +911,7 @@ impl CodeView<'_> {
             if field == Some(false) {
                 place_field(&mut y);
             }
-            draw_blocks(Some(idx), &mut y, ui, &mut state.heights, &mut block_rects);
+            draw_blocks(Some(idx), &mut y, ui, &mut state.heights, &mut block_rects, &mut state.chats, &mut chat_rects);
             if field == Some(true) {
                 place_field(&mut y);
             }
@@ -781,6 +919,9 @@ impl CodeView<'_> {
         if n == 0 {
             painter.text(Pos2::new(text_x, rect.top() + 8.0), egui::Align2::LEFT_TOP, "(empty)", font.clone(), theme::DIM);
         }
+
+        state.chat_rects = chat_rects;
+        state.editor_in_view = editor_rect.is_some_and(|er| rect.contains_rect(er));
 
         // ---- the picked box: an outline, and its keys on a pill.
         if let Some(b) = state.picked(boxes, vim.line).filter(|_| focused && editor.is_none()).map(|i| &boxes[i]) {
@@ -1121,6 +1262,35 @@ fn draw_card(painter: &egui::Painter, paint: bool, b: &Block, at: Pos2, width: f
     y + CARD_PAD_Y - at.y
 }
 
+/// Chat card `chat` at `at`, `width` × `height`: its turns stacked as question
+/// cards (`draw_card`), `offset` px scrolled, clipped to the box; a thin
+/// scrollbar at the right edge when they overflow. Links are clipped to the box.
+/// Returns each turn's height: as painted for turns in the box, `hs[i]` for the rest.
+#[allow(clippy::too_many_arguments)]
+fn draw_chat(painter: &egui::Painter, chat: &Chat, hs: &[f32], offset: f32, at: Pos2, width: f32, height: f32, font_size: f32, links: &mut Vec<(Rect, String)>) -> Vec<f32> {
+    let boxed = Rect::from_min_size(at, Vec2::new(width, height));
+    let clipped = painter.with_clip_rect(boxed.intersect(painter.clip_rect()));
+    let mut y = at.y - offset;
+    let mut painted = Vec::with_capacity(hs.len());
+    for (turn, &h) in chat.turns.iter().zip(hs) {
+        if y < boxed.bottom() && y + h > boxed.top() {
+            let mut turn_links = Vec::new();
+            painted.push(draw_card(&clipped, true, turn, Pos2::new(at.x, y), width, font_size, h, &mut turn_links));
+            links.extend(turn_links.into_iter().filter(|(r, _)| r.intersects(boxed)).map(|(r, href)| (r.intersect(boxed), href)));
+        } else {
+            painted.push(h);
+        }
+        y += h + BLOCK_GAP;
+    }
+    let content = hs.iter().sum::<f32>() + BLOCK_GAP * hs.len().saturating_sub(1) as f32;
+    if content > height + 0.5 {
+        let len = (height * height / content).max(12.0);
+        let top = boxed.top() + offset / (content - height) * (height - len);
+        painter.rect_filled(Rect::from_min_size(Pos2::new(boxed.right() - 5.0, top), Vec2::new(3.0, len)), 1.5, theme::FAINT);
+    }
+    painted
+}
+
 /// The picked box's outline (`r` grown by 3 px) and `hint` on a pill on its
 /// bottom edge, at the right. The pill sits half in the gap under the box, so
 /// the box's layout and height don't change.
@@ -1139,7 +1309,8 @@ fn draw_box_focus(painter: &egui::Painter, r: Rect, hint: &str, font_size: f32) 
 }
 
 /// What the vim actions of one press do to the view; the rest go to the owner.
-fn apply(acts: Vec<VimAction>, cur: usize, (n, height): (usize, f32), state: &mut ViewState, geo: &Geometry, ui: &mut Ui, out: &mut Output) {
+#[allow(clippy::too_many_arguments)]
+fn apply(acts: Vec<VimAction>, cur: usize, (n, height): (usize, f32), state: &mut ViewState, geo: &Geometry, boxes: &[BoxSpan], ui: &mut Ui, out: &mut Output) {
     for a in acts {
         match a {
             // Keys scroll by whole rows.
@@ -1153,6 +1324,17 @@ fn apply(acts: Vec<VimAction>, cur: usize, (n, height): (usize, f32), state: &mu
                     _ => height - row,
                 };
                 (state.top, state.offset) = anchor(cur, y.max(0.0), &mut ext);
+            }
+            // J / K: half the picked chat box per step; nothing passes to the page.
+            VimAction::ScrollBox(d) => {
+                state.repick(boxes, cur);
+                let Some(i) = state.picked(boxes, cur) else { continue };
+                let BoxAt::Blocks(r) = &boxes[i].at else { continue };
+                let Some(chat) = geo.blocks.get(r.start).and_then(|b| b.chat.as_ref()) else { continue };
+                let (hs, h, max) = geo.chat_layout(ui.painter(), chat, &mut state.heights);
+                let scroll = state.chats.entry(chat.id).or_default();
+                scroll.pin(&hs, max);
+                scroll.scroll(d as f32 * h / 2.0, max);
             }
             VimAction::Plugin(p) => out.plugin_commands.push(p),
             other => out.actions.push(other),
@@ -1204,6 +1386,50 @@ mod tests {
         let mut tall_last = |i: usize| Extent { lead: 0.0, row: 20.0, unit: if i == 1 { 520.0 } else { 20.0 } };
         // Its unit's end may reach the bottom edge: 520 - 200.
         assert_eq!(scroll_px(0, 0.0, 10_000.0, H, 2, &mut tall_last), (1, 320.0));
+    }
+
+    #[test]
+    fn anchor_puts_a_tall_units_end_at_the_bottom() {
+        // Row 3's unit is 320 px in a 200 px view: its end at the bottom edge.
+        assert_eq!(anchor(3, H - 320.0, &mut ext), (3, 120.0));
+    }
+
+    #[test]
+    fn chat_box_is_the_newest_turn_capped() {
+        assert_eq!(chat_box(&[300.0, 120.0], 200.0), (120.0, 300.0 + BLOCK_GAP));
+        assert_eq!(chat_box(&[900.0], 200.0), (200.0, 700.0));
+        assert_eq!(chat_box(&[60.0], 200.0), (60.0, 0.0));
+    }
+
+    #[test]
+    fn a_new_turn_puts_the_newest_question_on_top() {
+        let mut s = ChatScroll::default();
+        let one = [300.0];
+        s.pin(&one, chat_box(&one, 200.0).1);
+        assert_eq!(s.offset, 0.0);
+        let two = [300.0, 120.0];
+        s.pin(&two, chat_box(&two, 200.0).1);
+        assert_eq!(s.offset, 300.0 + BLOCK_GAP);
+        // A long newest answer: its question on top, the rest below.
+        let mut s = ChatScroll::default();
+        let long = [300.0, 400.0];
+        let max = chat_box(&long, 200.0).1;
+        s.pin(&long, max);
+        assert_eq!(s.offset, 300.0 + BLOCK_GAP);
+        s.scroll(1000.0, max);
+        assert_eq!(s.offset, 300.0 + BLOCK_GAP + 200.0);
+        // Laid out again with the same turns, it stays where it was scrolled.
+        s.pin(&long, max);
+        assert_eq!(s.offset, max);
+    }
+
+    #[test]
+    fn scroll_passes_the_rest_on_at_the_edge() {
+        let mut s = ChatScroll::default();
+        assert_eq!(s.scroll(50.0, 30.0), 20.0);
+        assert_eq!(s.offset, 30.0);
+        assert_eq!(s.scroll(-100.0, 30.0), -70.0);
+        assert_eq!(s.offset, 0.0);
     }
 
     #[test]

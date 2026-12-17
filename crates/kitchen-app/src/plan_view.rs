@@ -3,7 +3,7 @@
 //! selection, ⌘Enter submits it; ⌘Enter with no comment open sends every
 //! open comment to the tab's agent in one message. ⌘⇧A asks the planning
 //! agent (a fork of its session) a question about the lines; the answers
-//! show under them, with a follow-up field (see `ask_thread`), until Esc on
+//! show under them as one chat box, with a follow-up field (see `ask_thread`), until Esc on
 //! their lines. The file is re-read
 //! every couple of seconds so the agent's revisions show up live.
 
@@ -196,7 +196,7 @@ impl PlanView {
                 let at = (c.end_line.unwrap_or(c.line).max(1) as usize - 1).min(last);
                 Block { after: Some(at), title: format!("comment #{} · {lines} · {label}", c.id), body: c.body.clone(), color, dim, ..Default::default() }
             })
-            .chain(self.asks.iter().flat_map(|a| a.thread.blocks(a.line.min(last), &self.engine.ctx)))
+            .chain(self.asks.iter().map(|a| a.thread.block(a.line.min(last), &self.engine.ctx)))
             .collect()
     }
 
@@ -560,7 +560,9 @@ mod tests {
         frame(&ctx, &engine, &mut p, vec![egui::Event::Text("why LRU?".into())]);
         frame(&ctx, &engine, &mut p, key(egui::Key::Enter));
         assert!(p.editor.is_none(), "submitted");
-        let ask = |p: &PlanView| p.blocks().into_iter().find(|b| b.title.starts_with("why LRU?"));
+        // The thread is one chat card; its turns are question cards.
+        let turns = |p: &PlanView| p.blocks().into_iter().filter_map(|b| b.chat.map(|c| (b.after, c.turns))).flat_map(|(after, ts)| ts.into_iter().map(move |t| (after, t))).collect::<Vec<_>>();
+        let ask = |p: &PlanView| turns(p).into_iter().find(|(_, t)| t.title.starts_with("why LRU?")).map(|(after, t)| Block { after, ..t });
         assert_eq!(ask(&p).map(|b| (b.after, b.body)), Some((Some(2), "thinking… 0s".into())));
         settle(&ctx, &engine, &mut p, &|p| ask(p).is_some_and(|b| !b.dim));
         assert_eq!(ask(&p).unwrap().body, "sonnet|false|2-3|## F1 cache\nuse an LRU|3|why LRU?");
@@ -576,9 +578,16 @@ mod tests {
         frame(&ctx, &engine, &mut p, Vec::new());
         frame(&ctx, &engine, &mut p, vec![egui::Event::Text("how big?".into())]);
         frame(&ctx, &engine, &mut p, key(egui::Key::Enter));
-        let follow = |p: &PlanView| p.blocks().into_iter().find(|b| b.title == "↳ how big?");
+        let follow = |p: &PlanView| turns(p).into_iter().find(|(_, t)| t.title == "↳ how big?").map(|(after, t)| Block { after, ..t });
         settle(&ctx, &engine, &mut p, &|p| follow(p).is_some_and(|b| !b.dim));
         assert_eq!(follow(&p).map(|b| (b.after, b.body)), Some((Some(2), "follow|how big?".into())));
+        // Any number of follow-ups: the field opens again after each answer.
+        settle(&ctx, &engine, &mut p, &follow_up);
+        frame(&ctx, &engine, &mut p, Vec::new());
+        frame(&ctx, &engine, &mut p, vec![egui::Event::Text("which TTL?".into())]);
+        frame(&ctx, &engine, &mut p, key(egui::Key::Enter));
+        settle(&ctx, &engine, &mut p, &|p| turns(p).len() == 3 && turns(p).iter().all(|(_, t)| !t.dim) && follow_up(p));
+        assert_eq!(turns(&p)[2].1.title, "↳ which TTL?");
         // Esc elsewhere keeps it; Esc on its lines closes it.
         frame(&ctx, &engine, &mut p, key(egui::Key::Escape));
         frame(&ctx, &engine, &mut p, vec![egui::Event::Text("kk".into())]);
@@ -605,7 +614,7 @@ mod tests {
         frame(&ctx, &engine, &mut p, key(egui::Key::Enter));
         settle(&ctx, &engine, &mut p, &|p| p.editor.is_some());
         frame(&ctx, &engine, &mut p, key(egui::Key::Escape));
-        assert_eq!(p.boxes().0.iter().map(|b| (b.row, b.hint.as_str())).collect::<Vec<_>>(), [(2, "x close")]);
+        assert_eq!(p.boxes().0.iter().map(|b| (b.row, b.hint.as_str())).collect::<Vec<_>>(), [(2, "x close · J scroll down · K scroll up")]);
         frame(&ctx, &engine, &mut p, vec![egui::Event::Text("kx".into())]);
         assert_eq!(p.asks.len(), 1, "x on another line leaves it");
         frame(&ctx, &engine, &mut p, vec![egui::Event::Text("jx".into())]);

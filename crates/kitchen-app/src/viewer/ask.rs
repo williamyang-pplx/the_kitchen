@@ -1,7 +1,7 @@
 //! ⌘⇧A: ask the tab's agent (a fork of its session, see `kitchen_core::ask`)
 //! about the cursor line or selection. The question field opens under the
-//! lines like a ⌘M comment; the answers are drawn there as cards until Esc
-//! on their lines closes them, with a follow-up field under them (see
+//! lines like a ⌘M comment; the answers are drawn there as one chat box until
+//! Esc on their lines closes it, with a follow-up field under it (see
 //! `ask_thread`). Answers are not stored.
 
 use kitchen_core::ask;
@@ -109,12 +109,12 @@ impl Viewer {
         }
     }
 
-    /// The open file's questions and answers, as cards under their lines.
+    /// The open file's ask threads, one chat card each under its lines.
     pub(super) fn ask_blocks(&self) -> Vec<Block> {
-        self.ask_rows().into_iter().flat_map(|(t, row)| t.blocks(row, &self.engine.ctx)).collect()
+        self.ask_rows().into_iter().map(|(t, row)| t.block(row, &self.engine.ctx)).collect()
     }
 
-    /// The open file's ask threads, each with the row its cards hang under,
+    /// The open file's ask threads, each with the row its card hangs under,
     /// in the order `ask_blocks` draws them.
     pub(super) fn ask_rows(&self) -> Vec<(&Thread, usize)> {
         let Some(path) = self.current.as_ref().filter(|_| !self.browsing && !self.outline) else { return Vec::new() };

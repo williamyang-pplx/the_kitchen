@@ -1076,7 +1076,7 @@ impl Viewer {
                 VimAction::CloseBox | VimAction::UnresolveBox | VimAction::CopyBoxLink => self.box_action(a),
                 VimAction::Plugin(command) => self.run_plugin(&command),
                 VimAction::NoMapping(keys) => self.status = Some((format!("no mapping for {keys}"), false)),
-                VimAction::ScrollBy(_) | VimAction::Center | VimAction::Top | VimAction::Bottom => {}
+                VimAction::ScrollBy(_) | VimAction::ScrollBox(_) | VimAction::Center | VimAction::Top | VimAction::Bottom => {}
             }
         }
     }
@@ -2975,11 +2975,11 @@ end)"#,
         assert!(v.editor.is_none() && v.ask_blocks().len() == 1, "Esc in the follow-up field keeps the thread");
         assert_eq!(picked_hint(&v).as_deref(), Some("x resolve · yy copy link"), "the thread first");
         h.text(&mut v, "j");
-        assert_eq!((v.vim.line, picked_hint(&v).as_deref()), (row, Some("x close")), "j: the ask, on the same line");
+        assert_eq!((v.vim.line, picked_hint(&v).as_deref()), (row, Some("x close · J scroll down · K scroll up")), "j: the ask, on the same line");
         h.text(&mut v, "j");
         assert_eq!(v.vim.line, row + 1, "then the next line");
         h.text(&mut v, "k");
-        assert_eq!((v.vim.line, picked_hint(&v).as_deref()), (row, Some("x close")), "k comes back to the nearest box, the ask");
+        assert_eq!((v.vim.line, picked_hint(&v).as_deref()), (row, Some("x close · J scroll down · K scroll up")), "k comes back to the nearest box, the ask");
         h.text(&mut v, "k");
         assert_eq!((v.vim.line, picked_hint(&v).as_deref()), (row, Some("x resolve · yy copy link")));
         h.text(&mut v, "j");
@@ -2996,10 +2996,13 @@ end)"#,
         let mut v = h.viewer();
         v.answerer = |a, p| match p {
             kitchen_core::ask::Prompt::File(q) => Ok(format!("{}|{}|{}:{}-{}|{}|{}|{}", a.model, a.session.is_some(), q.path, q.first, q.last, q.base, q.quote, q.text)),
-            kitchen_core::ask::Prompt::FollowUp(t) => Ok(format!("{}|{t}", a.thread.len())),
+            // Long answers: the chat box reaches its cap.
+            kitchen_core::ask::Prompt::FollowUp(t) => Ok(format!("{}|{t}\n\n{}", a.thread.len(), "x\n\n".repeat(40))),
             kitchen_core::ask::Prompt::Plan(_) => unreachable!(),
         };
         h.settle(&mut v, &|v| v.current.as_deref() == Some("a.py") && v.bases.contains_key("a.py") && v.hunk_goto.is_none());
+        // The thread is one chat card; its turns are question cards.
+        let turns = |v: &Viewer| v.ask_blocks().into_iter().filter_map(|b| b.chat).flat_map(|c| c.turns).collect::<Vec<_>>();
         // The first change starts with the removed `b`; V takes the added `B` too.
         assert_eq!(v.doc.lines[v.vim.line].text, "b");
         h.text(&mut v, "V");
@@ -3013,9 +3016,10 @@ end)"#,
         assert!(v.editor.is_none(), "submitted");
         let row = v.vim.line;
         assert_eq!(v.doc.lines[row].text, "B");
-        assert_eq!(v.ask_blocks().first().map(|b| (b.after, b.body.as_str())), Some((Some(row), "thinking… 0s")));
+        assert_eq!(turns(&v).first().map(|b| (b.after, b.body.as_str())), Some((Some(row), "thinking… 0s")));
+        assert!(v.ask_blocks()[0].dim, "dim while it thinks");
         h.settle(&mut v, &|v| v.ask_blocks().first().is_some_and(|b| !b.dim));
-        let b = v.ask_blocks().remove(0);
+        let b = turns(&v).remove(0);
         // Mixed sides: about the last line, in the current file.
         assert_eq!(b.body, "sonnet|false|a.py:2-2|false|b\nB|why?");
         assert!(b.title.starts_with("why?"));
@@ -3023,17 +3027,26 @@ end)"#,
         // the thread's session (a uuid).
         let follow_up = |v: &Viewer| v.editor.as_ref().filter(|e| e.ask && e.follow_up && e.end == row && e.label.starts_with("Follow up on “why?”")).is_some();
         assert!(follow_up(&v), "{:?}", v.editor.as_ref().map(|e| &e.label));
-        h.frame(&mut v);
-        h.text(&mut v, "and B?");
-        h.key(&mut v, egui::Key::Enter);
-        assert!(v.editor.is_none(), "submitted");
-        h.settle(&mut v, &|v| v.ask_blocks().len() == 2 && v.ask_blocks().iter().all(|b| !b.dim));
-        let b = v.ask_blocks().remove(1);
-        assert_eq!((b.after, b.title.as_str(), b.body.as_str()), (Some(row), "↳ and B?", "36|and B?"));
+        // Any number of follow-ups: after each answer the field opens again,
+        // in view under the (capped) chat box.
+        for (n, q) in ["and B?", "and C?", "and D?"].into_iter().enumerate() {
+            h.frame(&mut v);
+            h.text(&mut v, q);
+            h.key(&mut v, egui::Key::Enter);
+            assert!(v.editor.is_none(), "submitted");
+            h.settle(&mut v, &|v| turns(v).len() == n + 2 && v.ask_blocks().iter().all(|b| !b.dim));
+            let b = turns(&v).remove(n + 1);
+            assert_eq!((b.after, b.title.as_str()), (Some(row), format!("↳ {q}").as_str()));
+            assert!(b.body.starts_with(&format!("36|{q}")), "{}", b.body);
+            h.settle(&mut v, &follow_up);
+            h.frame(&mut v);
+            h.frame(&mut v);
+            assert!(v.view.editor_in_view, "the field after answer {}", n + 2);
+        }
+        assert_eq!(v.ask_blocks().len(), 1, "one chat card for the thread");
         // Esc closes the field, ⌘⇧A on the thread's line opens it again.
-        h.settle(&mut v, &follow_up);
         h.key(&mut v, egui::Key::Escape);
-        assert!(v.editor.is_none() && v.ask_blocks().len() == 2, "Esc in the field keeps the thread");
+        assert!(v.editor.is_none() && turns(&v).len() == 4, "Esc in the field keeps the thread");
         v.command(PanelCmd::Ask);
         assert!(follow_up(&v));
         h.key(&mut v, egui::Key::Escape);
@@ -3044,7 +3057,7 @@ end)"#,
         assert!(v.editor.is_none());
         // Esc elsewhere keeps the thread; Esc on its line closes it.
         h.key(&mut v, egui::Key::Escape);
-        assert_eq!(v.ask_blocks().len(), 2);
+        assert_eq!(turns(&v).len(), 4);
         // Elsewhere ⌘⇧A asks a new question.
         v.command(PanelCmd::Ask);
         assert!(v.editor.as_ref().is_some_and(|e| e.label.starts_with("Ask the agent")));
@@ -3052,6 +3065,26 @@ end)"#,
         v.cursor_to_row(row);
         h.key(&mut v, egui::Key::Escape);
         assert!(v.ask_blocks().is_empty());
+    }
+
+    #[test]
+    fn a_follow_up_field_is_in_view_in_a_short_view() {
+        let h = Harness::new(TestRepo::new("printf 'a\\nb\\nc\\n' > a.py"));
+        h.repo.sh("printf 'a\\nB\\nc\\n' > a.py && git commit -qam change");
+        h.screen.set(egui::vec2(900.0, 200.0));
+        let mut v = h.viewer();
+        v.answerer = |_, _| Ok("x\n\n".repeat(40));
+        h.settle(&mut v, &|v| v.current.as_deref() == Some("a.py") && v.bases.contains_key("a.py") && v.hunk_goto.is_none());
+        v.command(PanelCmd::Ask);
+        h.frame(&mut v);
+        h.text(&mut v, "why?");
+        h.key(&mut v, egui::Key::Enter);
+        // The row, the capped box and the field don't fit together: the
+        // field's bottom goes to the view's bottom edge.
+        h.settle(&mut v, &|v| v.editor.as_ref().is_some_and(|e| e.follow_up));
+        h.frame(&mut v);
+        h.frame(&mut v);
+        assert!(v.view.editor_in_view);
     }
 
     /// Drives a real viewer against `KT_VIEWER_HOST`:`KT_VIEWER_WT` (e.g. a devbox worktree).

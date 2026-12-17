@@ -72,6 +72,9 @@ pub enum VimCmd {
     UnresolveBox,
     /// yy: copy the highlighted box's GitHub link.
     CopyBoxLink,
+    /// J / K: scroll the highlighted ask's chat box down / up.
+    ScrollBoxDown,
+    ScrollBoxUp,
     Parent,
     SearchForward,
     SearchBackward,
@@ -128,6 +131,8 @@ pub enum VimAction {
     CloseBox,
     UnresolveBox,
     CopyBoxLink,
+    /// J / K: scroll the highlighted box's chat by this many half-boxes; `CodeView` takes it.
+    ScrollBox(isize),
     /// A plugin leader map fired.
     Plugin(String),
     /// Keys after the leader that no map has (the footer says so).
@@ -452,6 +457,8 @@ impl Vim {
             VimCmd::CloseBox => out.push(VimAction::CloseBox),
             VimCmd::UnresolveBox => out.push(VimAction::UnresolveBox),
             VimCmd::CopyBoxLink => out.push(VimAction::CopyBoxLink),
+            VimCmd::ScrollBoxDown => out.push(VimAction::ScrollBox(n as isize)),
+            VimCmd::ScrollBoxUp => out.push(VimAction::ScrollBox(-(n as isize))),
             VimCmd::SearchForward => self.search_input = Some((String::new(), true)),
             VimCmd::SearchBackward => self.search_input = Some((String::new(), false)),
             VimCmd::SearchNext => (0..n).for_each(|_| out.extend(self.search_next(lines, false))),
@@ -975,6 +982,9 @@ mod tests {
         assert_eq!(keys(&mut v, &b, "x"), vec![VimAction::CloseBox]);
         assert_eq!(keys(&mut v, &b, "u"), vec![VimAction::UnresolveBox]);
         assert_eq!(keys(&mut v, &b, "yy"), vec![VimAction::CopyBoxLink]);
+        assert_eq!(keys(&mut v, &b, "J"), vec![VimAction::ScrollBox(1)]);
+        assert_eq!(keys(&mut v, &b, "K"), vec![VimAction::ScrollBox(-1)]);
+        assert_eq!(keys(&mut v, &b, "3J"), vec![VimAction::ScrollBox(3)]);
         // A lone y waits for its second, then drops.
         assert!(keys(&mut v, &b, "y").is_empty() && v.is_pending());
         let later = Instant::now() + Keymap::defaults().timeout * 2;
