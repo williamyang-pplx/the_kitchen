@@ -2227,6 +2227,7 @@ dependencies = [
  "egui",
  "env_logger",
  "kitchen-core",
+ "kitchen-harness",
  "kitchen-proto",
  "kitchen-symbols",
  "libc",
@@ -2243,6 +2244,7 @@ dependencies = [
  "serde_json",
  "similar",
  "syntect",
+ "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "tree-sitter-highlight",
  "two-face",
@@ -2257,6 +2259,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "flate2",
+ "kitchen-harness",
  "kitchen-proto",
  "kitchen-symbols",
  "log",
@@ -2265,6 +2268,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "kitchen-harness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -2295,6 +2309,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "kitchen-harness",
  "kitchen-proto",
  "serde_json",
  "tempfile",

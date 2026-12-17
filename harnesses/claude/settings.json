@@ -1,0 +1,41 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "command -v kitchenctl >/dev/null && kitchenctl guide 2>/dev/null; true" }
+      ] }
+    ],
+    "UserPromptSubmit": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "command -v kitchenctl >/dev/null && { rm -f \"$KITCHEN_TAB_DIR/report-working\"; kitchenctl agent state working; } >/dev/null 2>&1; true" }
+      ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "AskUserQuestion|ExitPlanMode", "hooks": [
+        { "type": "command", "command": "command -v kitchenctl >/dev/null && { mkdir -p \"$KITCHEN_TAB_DIR\" && touch \"$KITCHEN_TAB_DIR/report-working\"; kitchenctl agent state needs-you; } >/dev/null 2>&1; true" }
+      ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "command -v kitchenctl >/dev/null && { [ -e \"$KITCHEN_TAB_DIR/report-working\" ] && kitchenctl agent state working && rm -f \"$KITCHEN_TAB_DIR/report-working\"; } >/dev/null 2>&1; true" }
+      ] }
+    ],
+    "Notification": [
+      { "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog", "hooks": [
+        { "type": "command", "command": "command -v kitchenctl >/dev/null && { mkdir -p \"$KITCHEN_TAB_DIR\" && touch \"$KITCHEN_TAB_DIR/report-working\"; kitchenctl agent state needs-you; } >/dev/null 2>&1; true" }
+      ] }
+    ],
+    "Stop": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "command -v kitchenctl >/dev/null && { mkdir -p \"$KITCHEN_TAB_DIR\" && touch \"$KITCHEN_TAB_DIR/report-working\"; kitchenctl __agent-stopped; } >/dev/null 2>&1; true" },
+        { "type": "command", "command": "command -v kitchenctl >/dev/null && { kitchenctl __agent-session; } >/dev/null 2>&1; true" }
+      ] }
+    ],
+    "SessionEnd": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "command -v kitchenctl >/dev/null && { rm -f \"$KITCHEN_TAB_DIR/report-working\"; } >/dev/null 2>&1; true" }
+      ] }
+    ]
+  },
+  "plansDirectory": "@PLANS_DIR@"
+}

@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS tabs (
     branch       TEXT,
     tmux_session TEXT NOT NULL UNIQUE,
     position     INTEGER NOT NULL,
-    agent        INTEGER NOT NULL DEFAULT 1,  -- the kitchen started Claude Code in it (not --no-agent / --command)
+    harness      TEXT,                        -- the agent the kitchen started in it (harnesses/<name>); NULL: none
     agent_session TEXT,                       -- that agent's latest session id, resumed if the tmux session dies
     created_at   INTEGER NOT NULL
 );
@@ -111,13 +111,19 @@ pub struct TabRow {
     pub branch: Option<String>,
     pub tmux_session: String,
     pub position: i64,
-    /// The kitchen started Claude Code in the tab, so a revived tab starts it again.
-    pub agent: bool,
-    /// The agent's Claude Code session, as its Stop hook last reported it.
+    /// The harness the kitchen started in the tab (`None`: a plain shell or
+    /// `--command`); a revived tab starts it again.
+    pub harness: Option<String>,
+    /// The agent's session, as its harness last reported it.
     pub agent_session: Option<String>,
 }
 
 impl TabRow {
+    /// Whether the kitchen started an agent in the tab.
+    pub fn has_agent(&self) -> bool {
+        self.harness.is_some()
+    }
+
     /// Where the tab's agent keeps its plan.
     pub fn plan_file(&self) -> String {
         crate::plan::plan_file_for(&self.worktree, &self.id)
@@ -177,7 +183,7 @@ fn tab_from(r: &Row) -> rusqlite::Result<TabRow> {
         branch: r.get(4)?,
         tmux_session: r.get(5)?,
         position: r.get(6)?,
-        agent: r.get(7)?,
+        harness: r.get(7)?,
         agent_session: r.get(8)?,
     })
 }
@@ -198,7 +204,7 @@ fn plan_comment_from(r: &Row) -> rusqlite::Result<PlanComment> {
 }
 
 const WS_COLS: &str = "id, name, host, repo_path, github_slug, default_branch, position, pinned";
-const TAB_COLS: &str = "id, workspace_id, title, worktree, branch, tmux_session, position, agent, agent_session";
+const TAB_COLS: &str = "id, workspace_id, title, worktree, branch, tmux_session, position, harness, agent_session";
 const PC_COLS: &str = "id, tab_id, line, end_line, quote, body, plan_path, state, created_at, resolved_at";
 
 /// Columns added after a table first shipped, which `CREATE TABLE IF NOT
@@ -209,9 +215,20 @@ fn migrate(conn: &Connection) -> Result<()> {
     let has = |table: &str, column: &str| -> rusqlite::Result<bool> {
         conn.query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"), [column], |r| r.get(0))
     };
+    // `tabs.agent` (did the kitchen start Claude Code?) became `tabs.harness`.
+    // A database from before `agent` counted every tab as an agent tab.
+    if !has("tabs", "harness")? {
+        let had_agent = has("tabs", "agent")?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE tabs ADD COLUMN harness TEXT")?;
+        tx.execute_batch(if had_agent { "UPDATE tabs SET harness = 'claude' WHERE agent = 1" } else { "UPDATE tabs SET harness = 'claude'" })?;
+        if had_agent {
+            tx.execute_batch("ALTER TABLE tabs DROP COLUMN agent")?;
+        }
+        tx.commit()?;
+    }
     let added = [
         ("workspaces", "pinned", "INTEGER NOT NULL DEFAULT 0"),
-        ("tabs", "agent", "INTEGER NOT NULL DEFAULT 1"),
         ("tabs", "agent_session", "TEXT"),
         ("plan_comments", "plan_path", "TEXT"),
     ];
@@ -297,7 +314,7 @@ impl Db {
 
     pub fn insert_tab(&self, t: &TabRow) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO tabs (id, workspace_id, title, worktree, branch, tmux_session, position, agent, agent_session, created_at)
+            "INSERT INTO tabs (id, workspace_id, title, worktree, branch, tmux_session, position, harness, agent_session, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 t.id,
@@ -307,7 +324,7 @@ impl Db {
                 t.branch,
                 t.tmux_session,
                 t.position,
-                t.agent,
+                t.harness,
                 t.agent_session,
                 now()
             ],
@@ -496,7 +513,7 @@ mod tests {
             branch: Some("william/x".into()),
             tmux_session: "kt_a_t1".into(),
             position: 1,
-            agent: true,
+            harness: Some("opencode".into()),
             agent_session: None,
         };
         db.insert_tab(&tab).unwrap();
@@ -554,7 +571,7 @@ mod tests {
         assert_eq!(db.plan_comments("t").unwrap()[0].plan_path, None, "old comments name no plan");
         assert!(!db.workspaces().unwrap()[0].pinned);
         let tab = db.tabs("a").unwrap().pop().expect("old tabs still read");
-        assert!(tab.agent && tab.agent_session.is_none(), "old tabs count as agent tabs");
+        assert_eq!((tab.harness.as_deref(), tab.agent_session.as_deref()), (Some("claude"), None), "tabs from before `agent` run Claude Code");
         assert_eq!(db.summary("s", "h").unwrap().as_deref(), Some("old summary"));
 
         // Columns nothing reads are dropped, so inserts that leave them out work.
@@ -576,6 +593,28 @@ mod tests {
     }
 
     #[test]
+    fn agent_tabs_become_claude_tabs() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tabs (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, title TEXT NOT NULL, worktree TEXT NOT NULL,
+             branch TEXT, tmux_session TEXT NOT NULL UNIQUE, position INTEGER NOT NULL, agent INTEGER NOT NULL DEFAULT 1,
+             agent_session TEXT, created_at INTEGER NOT NULL);
+             INSERT INTO tabs VALUES ('a', 'w', 'a', '/a', NULL, 'sa', 0, 1, 's-1', 0);
+             INSERT INTO tabs VALUES ('b', 'w', 'b', '/b', NULL, 'sb', 1, 0, NULL, 0);",
+        )
+        .unwrap();
+        let db = Db::init(conn).unwrap();
+        let tabs = db.tabs("w").unwrap();
+        let got: Vec<_> = tabs.iter().map(|t| (t.id.as_str(), t.harness.as_deref(), t.agent_session.as_deref())).collect();
+        assert_eq!(got, [("a", Some("claude"), Some("s-1")), ("b", None, None)]);
+        let mut st = db.conn.prepare("SELECT name FROM pragma_table_info('tabs')").unwrap();
+        let cols: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert!(!cols.contains(&"agent".to_string()), "{cols:?}");
+        migrate(&db.conn).unwrap();
+        assert_eq!(db.tabs("w").unwrap(), tabs, "a second open changes nothing");
+    }
+
+    #[test]
     fn plan_comment_states() {
         let db = Db::open_in_memory().unwrap();
         db.insert_workspace(&ws("a", 1)).unwrap();
@@ -587,7 +626,7 @@ mod tests {
             branch: None,
             tmux_session: "s".into(),
             position: 1,
-            agent: true,
+            harness: Some("claude".into()),
             agent_session: None,
         })
         .unwrap();

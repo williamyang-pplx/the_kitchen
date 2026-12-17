@@ -23,7 +23,7 @@ pub struct Options {
 
 /// Tools a workspace host must have. Missing ones are reported, never installed.
 const REQUIRED_TOOLS: &[&str] = &["git", "tmux"];
-const OPTIONAL_TOOLS: &[&str] = &["claude", "gh"];
+const OPTIONAL_TOOLS: &[&str] = &["gh"];
 
 /// Set up `host`; returns the warnings to show.
 pub fn bootstrap_host(host: &Host, opts: &Options) -> Result<Vec<String>> {
@@ -56,8 +56,7 @@ pub fn bootstrap_host(host: &Host, opts: &Options) -> Result<Vec<String>> {
 /// Point `~/.local/bin/kitchenctl` at the kitchenctl built next to the app.
 /// Never replaces a real file, only a missing entry or an existing symlink.
 fn link_local_cli(warnings: &mut Vec<String>) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let Some(cli) = exe.parent().map(|d| d.join("kitchenctl")).filter(|p| p.exists()) else {
+    let Some(cli) = local_cli() else {
         return Ok(()); // not built alongside the app (e.g. a bare `cargo run`)
     };
     let home = std::env::var("HOME").context("HOME unset")?;
@@ -138,12 +137,18 @@ pub fn import_bazelrc(host: &Host, dotfiles: &str, warnings: &mut Vec<String>) -
 }
 
 fn probe_tools(host: &Host, warnings: &mut Vec<String>) -> Result<()> {
-    let all: Vec<&str> = REQUIRED_TOOLS.iter().chain(OPTIONAL_TOOLS).copied().collect();
-    let script = format!("for t in {}; do command -v \"$t\" >/dev/null 2>&1 || echo \"MISSING $t\"; done; true", all.join(" "));
+    let harnesses = kitchen_harness::all();
+    let all: Vec<&str> = REQUIRED_TOOLS.iter().chain(OPTIONAL_TOOLS).copied().chain(harnesses.iter().map(|h| h.manifest.binary.as_str())).collect();
+    let words: Vec<String> = all.iter().map(|t| shell_quote(t)).collect();
+    let script = format!("for t in {}; do command -v \"$t\" >/dev/null 2>&1 || echo \"MISSING $t\"; done; true", words.join(" "));
     let out = host.sh_ok(&script, None)?;
     for line in out.lines() {
         if let Some(t) = line.strip_prefix("MISSING ") {
-            let hint = if REQUIRED_TOOLS.contains(&t) { "required" } else { "some features disabled" };
+            let hint = match harnesses.iter().find(|h| h.manifest.binary == t) {
+                Some(h) => format!("{} tabs won't start", h.manifest.label),
+                None if REQUIRED_TOOLS.contains(&t) => "required".into(),
+                None => "some features disabled".into(),
+            };
             warnings.push(format!("{t} not found on {} ({hint})", host.label()));
         }
     }
@@ -159,6 +164,22 @@ fn collect_warnings(out: &str, warnings: &mut Vec<String>) {
 }
 
 // ------------------------------------------------------------------ kitchenctl
+
+/// The kitchenctl built next to this app, if there is one.
+fn local_cli() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok()?.parent().map(|d| d.join("kitchenctl")).filter(|p| p.exists())
+}
+
+/// kitchenctl as a shell word for commands run on `host`: on the mac the
+/// build next to the app (a test kitchen's own, not the live one), quoted;
+/// on a devbox the binary [`install_cli`] put there, for the remote shell to
+/// expand.
+pub fn kitchenctl_sh(host: &Host) -> String {
+    match host {
+        Host::Local => local_cli().map_or_else(|| "kitchenctl".to_string(), |p| shell_quote(&p.to_string_lossy())),
+        Host::Ssh(_) => "\"$HOME/.kitchen/bin/kitchenctl\"".to_string(),
+    }
+}
 
 /// Rust target triple for a devbox `uname -m`.
 pub fn linux_triple(uname_m: &str) -> Option<&'static str> {
@@ -213,6 +234,22 @@ pub fn install_cli(host: &Host) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tab command's kitchenctl word survives the shell: a devbox's
+    /// `$HOME` expands there, a local path with a space stays one word.
+    #[test]
+    fn kitchenctl_sh_survives_sh() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".kitchen/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("kitchenctl"), "#!/bin/sh\necho \"ok $1\"\n").unwrap();
+        std::fs::set_permissions(bin.join("kitchenctl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let word = kitchenctl_sh(&Host::Ssh("box".into()));
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("{word} harness")).env("HOME", home.path()).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "ok harness\n", "{word}");
+        let spaced = shell_quote("/Applications/The Kitchen.app/kitchenctl");
+        assert_eq!(spaced, "'/Applications/The Kitchen.app/kitchenctl'");
+    }
 
     /// Held by tests that point HOME at a temp dir.
     static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

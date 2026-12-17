@@ -86,15 +86,18 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `plan comments [--all]` | `plan.comments` | open (and sent) comments; `--all` includes resolved |
 | `plan resolve ID` | `plan.resolve` | |
 | `agent state working\|idle\|needs-you` | `tab.agent_state` | the caller tab's agent state; idle and needs-you raise "agent finished" / "agent needs you" |
+| `agent session ID` | `tab.agent_session` | the caller tab's agent session, which a revived tab resumes |
 | `notify --title T [--body B] [-t T]` | `notify` | badge + macOS banner; harness hooks report `agent state` instead |
 | `notifications [--unread] [--limit N]` | `notification.list` | |
 | `debug screenshot PATH` | `debug.screenshot` | PNG of the window (works for a hidden kitchen too, see [testing.md](testing.md)) |
 | `debug keys KEYS` | `debug.keys` | type into the focused pane: `gd`, `<cmd-p>main<cr>` |
 
-Hidden helpers: `__relay` (devbox tunnel, above), and the Claude Code Stop
-hooks `__agent-stopped` (reports the agent idle unless background subagents
-are still running) and `__agent-session` (records the session a revived tab
-resumes). Both read the hook's JSON on stdin.
+Hidden helpers: `__relay` (devbox tunnel, above); `harness start|ask`,
+which run a tab's harness on its host ([harnesses.md](harnesses.md)); the
+Claude Code Stop hooks `__agent-stopped` (reports the agent idle unless
+background subagents are still running) and `__agent-session` (records the
+session a revived tab resumes), which read the hook's JSON on stdin; and
+`__claude-session`, which finds a worktree's Claude Code session for ⌘⇧A.
 
 ## Agent state from a harness
 
@@ -108,7 +111,8 @@ unreported tab that keeps printing becomes working (a turn started by a
 message from another session or a finished background task fires no
 UserPromptSubmit). Output right after your own typing, pasting or
 scrolling in a tab doesn't count. A tab that needs you is left alone. Claude Code's wiring
-is `agent_settings_json` in `crates/kitchen-app/src/engine.rs`.
+is [`harnesses/claude/settings.json`](../harnesses/claude/settings.json); see
+[harnesses.md](harnesses.md) for the rest of a harness.
 
 ## Building for devboxes
 

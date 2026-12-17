@@ -67,10 +67,12 @@ pub fn shows_on(c: &PlanComment, plan: &PlanDoc) -> bool {
         && !(c.state == "resolved" && c.resolved_at.is_some_and(|t| plan.modified > t))
 }
 
-/// Instructions typed into a fresh tab's agent to start planning.
-pub fn planning_prompt(task: &str, plan_file: &str) -> String {
+/// Instructions typed into a fresh tab's agent to start planning: the
+/// low-level-plan skill, invoked the harness's way (`invoke` is e.g.
+/// "/low-level-plan "), then the kitchen workflow.
+pub fn planning_prompt(invoke: &str, task: &str, plan_file: &str) -> String {
     format!(
-        "/low-level-plan {task}\n\n\
+        "{invoke}{task}\n\n\
          Kitchen workflow: this tab is a dedicated worktree for one PR. First produce the \
          low-level plan (no implementation yet). Write the complete plan as markdown to \
          {plan_file} (create the directory if needed) and keep that file updated after every \

@@ -1,0 +1,93 @@
+# Harnesses
+
+A harness is the agent a kitchen tab runs: Claude Code today. Each one is a
+folder, `harnesses/<name>/`, compiled into `kitchenctl` (the
+`kitchen-harness` crate embeds every folder at build time). A tab starts its
+agent with `kitchenctl harness start <name>` on the tab's host, so devboxes
+get every harness with the `kitchenctl` the kitchen uploads to them.
+
+## What a harness is
+
+```text
+harnesses/<name>/
+  harness.toml   the manifest
+  start.sh       starts the tab's agent (a TUI) and exec's it
+  session.sh     optional: finds the agent's session, for ⌘⇧A
+  ask.sh         optional: answers one ⌘⇧A question
+  …              any other files the scripts use (templates, plugins)
+```
+
+`harness.toml`:
+
+| key | type | what |
+|---|---|---|
+| `label` | string | its name for people: "Claude Code" |
+| `binary` | string | the program it needs; bootstrap warns when a host lacks it |
+| `skill_prefix` | string | what a message starts with to run a skill: `/` makes the planning prompt `/low-level-plan <task>` |
+| `ask_model` | string | the ⌘⇧A model when the tab has no agent session |
+| `quiet_idle` | bool, default false | its TUI redraws while it works, so a pane quiet for 20 s means it stopped |
+
+## The script contract
+
+`kitchenctl` writes the folder to `~/.kitchen/harnesses/<name>/` on the host
+(again on every run) and runs a script with `PATH` starting with its own
+directory, so `kitchenctl` in the scripts, hooks and plugins is the binary
+that started them. Every script gets the tab's environment
+(`KITCHEN_TAB_ID`, `KITCHEN_PLAN_FILE`, `KITCHEN_SOCKET_PATH`, …) and
+`KITCHEN_HARNESS_DIR`, the folder.
+
+| script | environment | does |
+|---|---|---|
+| `start.sh` | `KITCHEN_RESUME=<session id>`, or `KITCHEN_CONTINUE=1` (the newest session in the worktree), or neither; `KITCHEN_PROMPT_FILE` | exec's the agent. With a prompt file, the agent starts on its contents; read it, then remove it. kitchenctl refuses to start outside a kitchen tab. |
+| `session.sh` | `KITCHEN_WORKTREE` (also the working directory), `KITCHEN_SESSION` (the session the tab last reported; may be empty) | prints `<session id>\t<model>` of the agent's session in the worktree (the model may be empty), or nothing |
+| `ask.sh` | `KITCHEN_ASK_THREAD` (the thread's id, a v4 UUID), `KITCHEN_ASK_FORK` (the session to fork; first question only), `KITCHEN_ASK_FOLLOW_UP=1`, `KITCHEN_ASK_MODEL` (may be empty), `KITCHEN_ASKS_DIR` (a folder for the harness's own thread files) | answers the question on stdin, read-only, on stdout; exits non-zero on failure (stderr is shown). `ask.sh --close` forgets the thread. |
+
+For ⌘⇧A, `kitchenctl harness ask` runs `session.sh` in the tab's worktree.
+If it finds a session, the first question goes to a fork of it (in the
+worktree, with the session's model, and a note that it is a side question);
+otherwise to a fresh thread in the checkout viewed, with `ask_model`.
+Follow-ups run where and with the model the first question did. A harness
+without `session.sh` and `ask.sh` doesn't answer; its tabs ask through the
+default harness.
+
+The harness reports back from hooks or a plugin that run inside the tab:
+
+- `kitchenctl agent state working|idle|needs-you`, as described in
+  [cli.md](cli.md#agent-state-from-a-harness);
+- `kitchenctl agent session <id>`, the session a revived tab resumes.
+
+## Adding a harness
+
+1. Make `harnesses/<name>/` with a `harness.toml` and `start.sh` (and
+   `session.sh` and `ask.sh` for ⌘⇧A). Mark the scripts executable.
+2. Report state from the harness's own hook or plugin system, as above.
+3. If a script needs help that is awkward in shell (parsing JSON), add a
+   module to `crates/kitchen-harness` and a hidden `kitchenctl` subcommand
+   for it, as `__claude-session` does for Claude Code.
+4. `cargo test -p kitchen-harness` parses every manifest; add a
+   `crates/kitchen-harness/tests/<name>.rs` that runs the scripts against a
+   fake binary, as `tests/claude.rs` does.
+5. `scripts/install.sh` rebuilds the app and the devbox `kitchenctl`.
+
+## settings.toml
+
+`~/.kitchen/settings.toml` overrides the kitchen's settings; it is read at
+startup, and keys it leaves out keep their defaults. A bad file is reported
+and ignored.
+
+```toml
+default_harness = "claude"          # the harness new tabs run
+
+[harnesses.claude]
+ask_model = "sonnet"                # ⌘⇧A model without an agent session
+
+# The other keys and their defaults (crates/kitchen-app/src/settings.rs):
+# branch_prefix = "william/"
+# dotfiles_local = "~/Documents/dotfiles"
+# dotfiles_remote_url = "https://github.com/williamyang-pplx/dotfiles"
+# dotfiles_remote_dir = "~/.dotfiles"
+# summary_model = "haiku"
+# font_size = 13.0
+# viewer_default_dirs = ["aster"]
+# relative_line_numbers = true
+```

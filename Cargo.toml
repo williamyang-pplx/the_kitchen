@@ -14,6 +14,7 @@ serde_json = "1"
 kitchen-proto = { path = "crates/kitchen-proto" }
 kitchen-symbols = { path = "crates/kitchen-symbols" }
 kitchen-core = { path = "crates/kitchen-core" }
+kitchen-harness = { path = "crates/kitchen-harness" }
 
 [profile.release]
 lto = "thin"

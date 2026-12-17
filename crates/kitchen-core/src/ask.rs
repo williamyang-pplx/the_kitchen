@@ -1,52 +1,68 @@
 //! ⌘⇧A in the viewer and the plan reviewer: a question about some lines of
 //! a file or of the plan, answered next to them, and its follow-ups. A
-//! thread is a Claude Code session of its own on the tab's host: its first
-//! question forks the tab agent's session (`claude -p --resume <id>
-//! --fork-session`), so the answers have the agent's context, model and
-//! tools; without an agent session it is a fresh one. Follow-ups resume it.
-//! Its transcript is kept in [`ASKS_DIR`], out of the worktree's sessions,
-//! until the thread is closed.
+//! thread is answered read-only by a harness (docs/harnesses.md) on the
+//! tab's host, through `kitchenctl harness ask`: the tab's own harness, whose
+//! first answer forks the tab agent's session so it has the agent's context,
+//! model and tools; or, without an agent tab, the default harness, fresh in
+//! the checkout viewed. Follow-ups continue the thread.
 
-use anyhow::Result;
+use std::collections::HashMap;
+
+use anyhow::{Result, bail};
 use rand::Rng;
 
+use crate::bootstrap::kitchenctl_sh;
 use crate::db::TabRow;
 use crate::host::Host;
-use crate::trace::{self, Session};
 use crate::util::shell_quote;
 
 /// Most file context sent with a question, in bytes.
 const MAX_CONTEXT: usize = 60_000;
 
-/// Put before a question to a fork of the agent's session.
-const SIDE_QUESTION: &str = "[A side question from William, asked in a fork of this session from \
-    the kitchen's viewer. Only your replies reach him, shown under the lines he asks about; \
-    your session will not see them. He may ask follow-ups here. Answer the question, then stop: \
-    do not go on with your task, and do not change any files.]\n\n";
+/// Who answers questions, from the app's settings.
+#[derive(Debug, Clone)]
+pub struct AskSettings {
+    /// Answers in tabs without an agent (or whose harness can't ask).
+    pub default_harness: String,
+    /// The model of a fresh thread, per harness name.
+    pub models: HashMap<String, String>,
+}
 
-/// Tools a question may not use: it answers, the agent changes the files.
-const READ_ONLY: &str = "Edit Write NotebookEdit";
+impl AskSettings {
+    /// The harness that answers in `tab`, and whether it is the tab's own
+    /// (then it forks the tab agent's session).
+    fn harness_for(&self, tab: Option<&TabRow>) -> (String, bool) {
+        match tab.and_then(|t| t.harness.as_deref()).filter(|h| kitchen_harness::get(h).is_some_and(|h| h.can_ask())) {
+            Some(h) => (h.to_string(), true),
+            None => (self.default_harness.clone(), false),
+        }
+    }
 
-/// Claude Code project folder that holds the threads' transcripts, so the
-/// worktree's newest session stays the agent's (`--continue`,
-/// `trace::agent_session`). `--resume <id>` finds a session in any project.
-pub const ASKS_DIR: &str = "$HOME/.claude/projects/-kitchen-asks";
-
-/// Days a thread's transcript is kept after its last answer, if the viewer
-/// that asked never closed it.
-const KEEP_DAYS: u32 = 7;
+    /// Who the UI says answers in `tab`: `agent` ("the agent") when the
+    /// tab's own harness forks its session, else the model.
+    pub fn answerer(&self, tab: Option<&TabRow>, agent: &str) -> String {
+        match self.harness_for(tab) {
+            (_, true) => agent.to_string(),
+            (h, false) => self.models.get(&h).cloned().unwrap_or(h),
+        }
+    }
+}
 
 /// Where and by whom a question is answered.
 #[derive(Debug, Clone)]
 pub struct Asker {
     pub host: Host,
-    /// Where the model runs: with a session, the worktree it belongs to.
+    /// The checkout viewed: where a fresh thread runs.
     pub cwd: String,
-    /// The tab agent's session, forked for the question.
-    pub session: Option<Session>,
-    /// The model without a session (`ask_model`).
+    pub harness: String,
+    /// The tab's worktree, when the tab's own harness answers: kitchenctl
+    /// forks the agent's session there, if it finds one.
+    pub worktree: Option<String>,
+    /// The session the tab last reported (a hint for finding it).
+    pub session: Option<String>,
+    /// The model of a fresh thread.
     pub model: String,
-    /// The thread's own session id: its first question creates it.
+    /// The thread's own id: its first question creates it.
     pub thread: String,
 }
 
@@ -59,60 +75,49 @@ pub enum Prompt<'a> {
 }
 
 impl Asker {
-    /// The asker for a question in tab `tab` (on `host`): a fork of its
-    /// agent's session, or `model` in `cwd` (the checkout viewed) if it has
-    /// none. Blocking: reads the host's transcripts.
-    pub fn for_tab(host: Host, tab: Option<&TabRow>, cwd: &str, model: &str) -> Asker {
-        let found = tab.and_then(|t| Some((t, trace::agent_session(&host, &t.worktree, t.agent_session.as_deref())?)));
-        let (cwd, session) = match found {
-            Some((t, s)) => (t.worktree.clone(), Some(s)),
-            None => (cwd.to_string(), None),
-        };
-        Asker { host, cwd, session, model: model.to_string(), thread: new_session_id() }
-    }
-
-    /// The model the thread runs (`None`: Claude Code's default).
-    fn thread_model(&self) -> Option<&str> {
-        match &self.session {
-            Some(s) => s.model.as_deref(),
-            None => Some(&self.model),
+    /// The asker for a question in tab `tab` (on `host`), viewing `cwd`.
+    pub fn for_tab(host: Host, tab: Option<&TabRow>, cwd: &str, settings: &AskSettings) -> Asker {
+        let (harness, own) = settings.harness_for(tab);
+        let tab = tab.filter(|_| own);
+        Asker {
+            host,
+            cwd: cwd.to_string(),
+            model: settings.models.get(&harness).cloned().unwrap_or_default(),
+            harness,
+            worktree: tab.map(|t| t.worktree.clone()),
+            session: tab.and_then(|t| t.agent_session.clone()),
+            thread: new_session_id(),
         }
     }
 
-    fn argv(&self, follow_up: bool) -> Vec<&str> {
-        let mut argv = vec!["claude", "-p", "--output-format", "text", "--disallowedTools", READ_ONLY];
-        match (&self.session, follow_up) {
-            (_, true) => argv.extend(["--resume", &self.thread]),
-            (Some(s), false) => argv.extend(["--resume", &s.id, "--fork-session", "--session-id", &self.thread]),
-            (None, false) => argv.extend(["--session-id", &self.thread]),
+    /// `kitchenctl harness ask …` as a shell command on the asker's host.
+    fn script(&self, follow_up: bool, close: bool) -> String {
+        let mut words = vec![kitchenctl_sh(&self.host), "harness ask".into(), shell_quote(&self.harness), "--thread".into(), shell_quote(&self.thread)];
+        if close {
+            words.push("--close".into());
+        } else if follow_up {
+            words.push("--follow-up".into());
+        } else {
+            if let Some(w) = &self.worktree {
+                words.extend(["--worktree".into(), shell_quote(w)]);
+                if let Some(s) = &self.session {
+                    words.extend(["--session".into(), shell_quote(s)]);
+                }
+            }
+            words.extend(["--model".into(), shell_quote(&self.model)]);
         }
-        if let Some(m) = self.thread_model() {
-            argv.extend(["--model", m]);
-        }
-        argv
+        words.join(" ")
     }
 }
 
-/// A random (v4) UUID, as Claude Code's `--session-id` takes.
+/// A random (v4) UUID: the thread id kitchenctl and the harness share
+/// (Claude Code's `--session-id` takes one).
 fn new_session_id() -> String {
     let mut b: [u8; 16] = rand::rng().random();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
-}
-
-/// Moves thread `id`'s transcript (and its folder of subagent and tool
-/// output) from the project it was created in to [`ASKS_DIR`], and drops
-/// threads idle for [`KEEP_DAYS`].
-fn stash_script(id: &str) -> String {
-    format!(
-        "k=\"{ASKS_DIR}\"; mkdir -p \"$k\"; \
-         for f in \"$HOME\"/.claude/projects/*/{id}.jsonl \"$HOME\"/.claude/projects/*/{id}; do \
-         [ -e \"$f\" ] && [ \"${{f%/*}}\" != \"$k\" ] && mv \"$f\" \"$k\"/; done; \
-         find \"$k\" -mindepth 1 -maxdepth 1 -mtime +{KEEP_DAYS} -exec rm -rf {{}} +; true",
-        id = shell_quote(id),
-    )
 }
 
 /// What the question is about.
@@ -222,19 +227,17 @@ pub fn ask(asker: &Asker, prompt: &Prompt) -> Result<String> {
         Prompt::Plan(q) => (build_plan_prompt(q), false),
         Prompt::FollowUp(t) => (t.to_string(), true),
     };
-    let text = if asker.session.is_some() && !follow_up { format!("{SIDE_QUESTION}{text}") } else { text };
-    let out = asker.host.run_with_stdin(&asker.argv(follow_up), Some(&asker.cwd), Some(text.as_bytes()));
-    if !follow_up {
-        // A failed first question may still have started the session.
-        let _ = asker.host.sh(&stash_script(&asker.thread), None);
+    let script = asker.script(follow_up, false);
+    let out = asker.host.run_with_stdin(&["sh", "-c", &script], Some(&asker.cwd), Some(text.as_bytes()))?;
+    if !out.ok() && out.stderr.contains("unrecognized subcommand") {
+        bail!("kitchenctl on {} is too old for ⌘⇧A: build it with scripts/build-cli-linux.sh", asker.host.label());
     }
-    Ok(out?.into_result("claude -p")?.trim().to_string())
+    Ok(out.into_result(&format!("{} ask", asker.harness))?.trim().to_string())
 }
 
-/// Delete the thread's transcript. Blocking.
+/// Forget the thread (its transcript, its files). Blocking.
 pub fn close(asker: &Asker) {
-    let t = shell_quote(&asker.thread);
-    let _ = asker.host.sh(&format!("rm -rf \"{ASKS_DIR}\"/{t}.jsonl \"{ASKS_DIR}\"/{t}"), None);
+    let _ = asker.host.run_with_stdin(&["sh", "-c", &asker.script(false, true)], None, None);
 }
 
 #[cfg(test)]
@@ -263,22 +266,29 @@ mod tests {
         assert!(p.contains("Plan `/w/.kitchen/plan.md`, lines 1–2:"));
     }
 
+    fn settings() -> AskSettings {
+        AskSettings { default_harness: "claude".into(), models: HashMap::from([("claude".to_string(), "sonnet".to_string())]) }
+    }
+
     #[test]
-    fn a_thread_forks_the_session_then_resumes_itself() {
-        let session = Session { id: "0b7e-41".into(), model: Some("claude-opus-5-5".into()) };
-        let asker = Asker { host: Host::Local, cwd: "/w".into(), session: Some(session), model: "sonnet".into(), thread: "t-1".into() };
-        let argv = |a: &Asker, follow_up| a.argv(follow_up).join(" ");
-        assert!(argv(&asker, false).contains("--disallowedTools Edit Write NotebookEdit"));
-        assert!(argv(&asker, false).ends_with("--resume 0b7e-41 --fork-session --session-id t-1 --model claude-opus-5-5"), "{}", argv(&asker, false));
-        assert!(argv(&asker, true).ends_with("--resume t-1 --model claude-opus-5-5"), "{}", argv(&asker, true));
-        let fresh = Asker { session: None, ..asker };
-        assert!(argv(&fresh, false).ends_with("--session-id t-1 --model sonnet"));
-        assert!(argv(&fresh, true).ends_with("--resume t-1 --model sonnet"));
-        // A tab without a transcript gets the fresh model in the checkout viewed.
-        let worktree = format!("/kitchen-ask-test-{}", std::process::id());
-        let tab = TabRow { id: "t".into(), workspace_id: "w".into(), title: "t".into(), worktree, branch: None, tmux_session: "t".into(), position: 0, agent: true, agent_session: Some("0b7e-41".into()) };
-        let asker = Asker::for_tab(Host::Local, Some(&tab), "/pr", "sonnet");
-        assert_eq!((asker.cwd.as_str(), asker.session), ("/pr", None));
+    fn an_agent_tab_forks_its_session_and_a_tabless_ask_starts_fresh() {
+        let tab = TabRow { id: "t".into(), workspace_id: "w".into(), title: "t".into(), worktree: "/w t".into(), branch: None, tmux_session: "t".into(), position: 0, harness: Some("claude".into()), agent_session: Some("0b7e-41".into()) };
+        let a = Asker::for_tab(Host::Local, Some(&tab), "/pr", &settings());
+        assert_eq!((a.harness.as_str(), a.cwd.as_str(), a.worktree.as_deref(), a.session.as_deref()), ("claude", "/pr", Some("/w t"), Some("0b7e-41")));
+        let first = a.script(false, false);
+        assert!(first.ends_with(&format!("harness ask claude --thread {} --worktree '/w t' --session 0b7e-41 --model sonnet", a.thread)), "{first}");
+        assert!(a.script(true, false).ends_with("--follow-up"));
+        assert!(a.script(false, true).ends_with("--close"));
+        assert_eq!(settings().answerer(Some(&tab), "the agent"), "the agent");
+
+        // No agent in the tab, or no tab: the default harness, fresh, with its model.
+        let shell = TabRow { harness: None, ..tab };
+        for t in [Some(&shell), None] {
+            let a = Asker::for_tab(Host::Local, t, "/pr", &settings());
+            assert_eq!((a.worktree.as_deref(), a.session.as_deref(), a.model.as_str()), (None, None, "sonnet"));
+            assert!(!a.script(false, false).contains("--worktree"));
+            assert_eq!(settings().answerer(t, "the agent"), "sonnet");
+        }
     }
 
     #[test]
@@ -288,32 +298,6 @@ mod tests {
         assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
         assert!(id.as_bytes()[14] == b'4' && b"89ab".contains(&id.as_bytes()[19]), "{id}");
         assert_ne!(id, new_session_id());
-    }
-
-    #[test]
-    fn a_thread_is_stashed_out_of_its_project() {
-        let home = tempfile::tempdir().unwrap();
-        let projects = home.path().join(".claude/projects");
-        let (wt, asks) = (projects.join("-w-repo"), projects.join("-kitchen-asks"));
-        std::fs::create_dir_all(wt.join("t-1/subagents")).unwrap();
-        std::fs::write(wt.join("t-1.jsonl"), "{}\n").unwrap();
-        std::fs::write(wt.join("agent.jsonl"), "{}\n").unwrap();
-        std::fs::create_dir_all(&asks).unwrap();
-        std::fs::write(asks.join("stale.jsonl"), "{}\n").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400 * (KEEP_DAYS as u64 + 1));
-        std::fs::File::options().write(true).open(asks.join("stale.jsonl")).unwrap().set_modified(old).unwrap();
-        let sh = |script: String| assert!(std::process::Command::new("sh").arg("-c").arg(script).env("HOME", home.path()).status().unwrap().success());
-        sh(stash_script("t-1"));
-        let names = |d: &std::path::Path| {
-            let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-            v.sort();
-            v
-        };
-        assert_eq!(names(&wt), ["agent.jsonl"]);
-        assert_eq!(names(&asks), ["t-1", "t-1.jsonl"]);
-        // Stashing again (a retried first question) leaves it there.
-        sh(stash_script("t-1"));
-        assert_eq!(names(&asks), ["t-1", "t-1.jsonl"]);
     }
 
     #[test]

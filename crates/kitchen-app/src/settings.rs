@@ -1,11 +1,21 @@
-//! User-tunable settings (the defaults below).
+//! User-tunable settings: the defaults below, under `~/.kitchen/settings.toml`
+//! (read at startup; see docs/harnesses.md).
 
-#[derive(Debug)]
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Prefix for branches created by new tabs.
     pub branch_prefix: String,
-    /// Agent started in a new tab (the planning prompt is appended).
-    pub edit_agent_command: String,
+    /// Harness new tabs start (`harnesses/<name>`; the planning prompt is
+    /// appended), unless `--harness` says otherwise.
+    pub default_harness: String,
+    /// Per-harness settings (`[harnesses.<name>]`).
+    pub harnesses: HashMap<String, HarnessSettings>,
     /// Local dotfiles checkout; skills are symlinked from here.
     pub dotfiles_local: String,
     pub dotfiles_remote_url: String,
@@ -13,8 +23,6 @@ pub struct Settings {
     pub dotfiles_remote_dir: String,
     /// Model used for outline summaries (`claude -p --model <this>`).
     pub summary_model: String,
-    /// Model that answers ⌘⇧A questions in tabs without an agent session.
-    pub ask_model: String,
     pub font_size: f32,
     /// Folders the viewer opens at when a tab has no changes (first that exists).
     pub viewer_default_dirs: Vec<String>,
@@ -22,17 +30,24 @@ pub struct Settings {
     pub relative_line_numbers: bool,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HarnessSettings {
+    /// ⌘⇧A model when the tab has no agent session (default: the harness's own).
+    pub ask_model: Option<String>,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
         Self {
             branch_prefix: "william/".into(),
-            edit_agent_command: "claude".into(),
+            default_harness: "claude".into(),
+            harnesses: HashMap::new(),
             dotfiles_local: format!("{home}/Documents/dotfiles"),
             dotfiles_remote_url: "https://github.com/williamyang-pplx/dotfiles".into(),
             dotfiles_remote_dir: "~/.dotfiles".into(),
             summary_model: "haiku".into(),
-            ask_model: "sonnet".into(),
             font_size: 13.0,
             viewer_default_dirs: vec!["aster".into()],
             relative_line_numbers: true,
@@ -41,11 +56,93 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// `state_dir()/settings.toml`.
+    pub fn path() -> PathBuf {
+        kitchen_proto::state_dir().join("settings.toml")
+    }
+
+    /// Reads `path` over the defaults. Returns the settings and the warnings to show.
+    pub fn load(path: &Path) -> (Settings, Vec<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Settings::default(), Vec::new()),
+            Err(e) => return (Settings::default(), vec![format!("{}: {e}", path.display())]),
+        };
+        let mut settings = match toml::from_str::<Settings>(&text) {
+            Ok(s) => s,
+            Err(e) => return (Settings::default(), vec![format!("{}: {e}", path.display())]),
+        };
+        let mut warnings = Vec::new();
+        if let Err(e) = kitchen_harness::get_or_err(&settings.default_harness) {
+            warnings.push(format!("{}: default_harness: {e}; using claude", path.display()));
+            settings.default_harness = Settings::default().default_harness;
+        }
+        (settings, warnings)
+    }
+
+    /// Who answers ⌘⇧A questions.
+    pub fn ask(&self) -> kitchen_core::ask::AskSettings {
+        let models = kitchen_harness::all()
+            .iter()
+            .map(|h| {
+                let set = self.harnesses.get(h.name).and_then(|s| s.ask_model.clone());
+                (h.name.to_string(), set.unwrap_or_else(|| h.manifest.ask_model.clone()))
+            })
+            .collect();
+        kitchen_core::ask::AskSettings { default_harness: self.default_harness.clone(), models }
+    }
+
     pub fn bootstrap_options(&self) -> kitchen_core::bootstrap::Options {
         kitchen_core::bootstrap::Options {
             dotfiles_local: self.dotfiles_local.clone(),
             dotfiles_remote_url: self.dotfiles_remote_url.clone(),
             dotfiles_remote_dir: self.dotfiles_remote_dir.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(text: Option<&str>) -> (Settings, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        if let Some(t) = text {
+            std::fs::write(&path, t).unwrap();
+        }
+        Settings::load(&path)
+    }
+
+    #[test]
+    fn no_file_keeps_the_defaults() {
+        let (s, w) = load(None);
+        assert!(w.is_empty());
+        assert_eq!((s.default_harness.as_str(), s.font_size), ("claude", 13.0));
+        assert_eq!(s.ask().models["claude"], "sonnet");
+    }
+
+    #[test]
+    fn the_file_overrides_the_defaults() {
+        let (s, w) = load(Some("font_size = 15.0\nbranch_prefix = \"wy/\"\n\n[harnesses.claude]\nask_model = \"opus\"\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((s.font_size, s.branch_prefix.as_str(), s.default_harness.as_str()), (15.0, "wy/", "claude"));
+        assert_eq!(s.ask().models["claude"], "opus");
+    }
+
+    #[test]
+    fn a_bad_file_warns_and_keeps_the_defaults() {
+        let (s, w) = load(Some("font_size = \"big\"\n"));
+        assert_eq!(s.font_size, 13.0);
+        assert!(w[0].contains("font_size"), "{w:?}");
+        let (_, w) = load(Some("no_such_key = 1\n"));
+        assert!(w[0].contains("no_such_key"), "{w:?}");
+    }
+
+    #[test]
+    fn an_unknown_default_harness_falls_back_to_claude() {
+        let (s, w) = load(Some("default_harness = \"nope\"\n"));
+        assert_eq!(s.default_harness, "claude");
+        assert!(w[0].contains("no harness nope"), "{w:?}");
     }
 }

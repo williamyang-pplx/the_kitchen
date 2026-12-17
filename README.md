@@ -64,14 +64,15 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   commented line) to the PR on GitHub. Comments and ⌘⇧A answers render as
   Markdown, as GitHub renders them (GitHub's renderer and CSS, laid out by
   WebKit). ⌘⇧A asks the tab's agent about the cursor
-  line or selection: the question goes to a fork of its Claude Code session
-  (`claude -p --resume <id> --fork-session` on the tab's host), so the answer
-  has the agent's context, model and tools, and the agent never sees it. It
-  may not edit files. Tabs without a session ask `ask_model` (sonnet). Enter
+  line or selection: the question goes to a fork of its session (for Claude
+  Code, `claude -p --resume <id> --fork-session` on the tab's host), so the
+  answer has the agent's context, model and tools, and the agent never sees
+  it. It may not edit files. Tabs without a session ask the default harness's
+  `ask_model` (sonnet, see [docs/harnesses.md](docs/harnesses.md)). Enter
   sends the question and the answer shows under the line in a box that shows
   the newest turn and scrolls (wheel, or `J` / `K`) to the earlier ones, with
   a follow-up field under it after each answer (when the cursor is still
-  there) that asks in the same thread; the fork is kept in `~/.claude/projects/-kitchen-asks/`. Esc in the
+  there) that asks in the same thread; Claude Code's forks are kept in `~/.claude/projects/-kitchen-asks/`. Esc in the
   field closes it and ⌘⇧A on the asked lines opens it again; Esc on them
   closes the thread. Tabs without changes open on a folder view
   (`aster/`, set by `viewer_default_dirs`). Vim
@@ -99,7 +100,9 @@ scripts/build-cli-linux.sh      # just the devbox binaries (needs cargo-zigbuild
 scripts/screenshots.sh [DIR]    # PNGs of every view, from a hidden, isolated test kitchen
 ```
 
-Needs `git`, `tmux` and `claude` on each host. State is
+Needs `git`, `tmux` and the default harness's binary (`claude`) on each
+host; tabs run the harness `default_harness` in `~/.kitchen/settings.toml`
+names ([docs/harnesses.md](docs/harnesses.md)). State is
 in `~/.kitchen` (`KITCHEN_STATE_DIR` overrides it for an isolated test
 kitchen; `KITCHEN_HIDDEN=1` keeps a test kitchen off the screen, see
 [docs/testing.md](docs/testing.md)). Tabs are tmux sessions on the kitchen's own server:
@@ -109,9 +112,9 @@ conversation it was in.
 
 ### Agent guide
 
-Every agent the kitchen starts gets the `kitchenctl` guide in its context:
-a SessionStart hook runs `kitchenctl guide` (on this mac and on devboxes),
-so nothing needs installing.
+Every agent the kitchen starts gets the `kitchenctl` guide in its context
+(Claude Code: a SessionStart hook runs `kitchenctl guide`, on this mac and on
+devboxes), so nothing needs installing.
 
 ## Keybindings
 
@@ -153,9 +156,11 @@ replaces them, e.g. `"github.open_in_browser" = ["cmd+shift+o"]`.
 | `crates/kitchen-app` | the GUI and the socket API server |
 | `crates/kitchenctl` | the CLI (also the devbox relay) |
 | `crates/kitchen-core` | hosts (local/ssh), git worktrees, tmux, SQLite, bootstrap |
+| `crates/kitchen-harness`, `harnesses/` | tab agents: each harness's folder, embedded in kitchenctl |
 | `crates/kitchen-proto` | wire types shared by app and CLI |
 | `crates/kitchen-symbols` | symbol extraction for the viewer |
 | `docs/cli.md` | CLI and API reference |
+| `docs/harnesses.md` | tab agents: adding a harness; `settings.toml` |
 | `docs/plugins.md` | plugins: the bundled ones, the Lua API, design notes |
 | `docs/testing.md` | running a hidden test kitchen |
 

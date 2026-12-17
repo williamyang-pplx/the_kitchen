@@ -66,7 +66,11 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
             let db = kitchen_core::db::Db::open(&db_path)?;
-            let engine = engine::Engine::new(cc.egui_ctx.clone(), db)?;
+            let (settings, warnings) = settings::Settings::load(&settings::Settings::path());
+            let engine = engine::Engine::with_settings(cc.egui_ctx.clone(), db, settings)?;
+            for w in warnings {
+                engine.toast_err(w);
+            }
             notify::install(&engine);
             // Before attach::install and the plugins: both read the keymap.
             keybindings::watch(&engine);

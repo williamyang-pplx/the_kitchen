@@ -2,7 +2,7 @@
 
 mod cli;
 mod client;
-mod hook;
+mod harness;
 mod offline;
 mod relay;
 mod render;
@@ -66,6 +66,11 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Call::Harness(cmd) => harness::run(&cmd).unwrap_or_else(|e| {
+            eprintln!("kitchenctl: {e:#}");
+            ExitCode::from(1)
+        }),
+        Call::ClaudeSession { worktree, reported } => harness::claude_session(&worktree, reported.as_deref()),
         Call::Skip => ExitCode::SUCCESS,
         Call::Api { method, params } => {
             let socket = cli.socket.clone().unwrap_or_else(kitchen_proto::default_socket_path);

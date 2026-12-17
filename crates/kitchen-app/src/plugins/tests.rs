@@ -2791,7 +2791,7 @@ fn teammates_transcript_and_directory() {
     let m: mlua::Table = lua.globals().get("M").unwrap();
     let dir: mlua::Function = m.get("project_dir").unwrap();
     for path in ["/Users/w/Documents/the_kitchen-x", "/tmp/a b/c.d/", "/var/é/x", "/home/u/repo"] {
-        assert_eq!(dir.call::<String>(path).unwrap(), kitchen_core::trace::project_dir_name(path), "{path}");
+        assert_eq!(dir.call::<String>(path).unwrap(), kitchen_harness::claude::project_dir_name(path), "{path}");
     }
 }
 

@@ -222,7 +222,8 @@ impl PlanView {
         }
         let (start, end) = self.vim.visual_lines().unwrap_or((self.vim.line, self.vim.line));
         let what = if end > start { format!("lines {}–{}", start + 1, end + 1) } else { format!("line {}", start + 1) };
-        let who = self.engine.find_tab(&self.tab_id).map_or_else(|| self.engine.settings().ask_model.clone(), |_| "the planning agent".into());
+        let tab = self.engine.find_tab(&self.tab_id).map(|(_, t)| t.row);
+        let who = self.engine.settings().ask().answerer(tab.as_ref(), "the planning agent");
         let label = ask_thread::ask_label(&format!("Ask {who} about {what}"));
         self.editor = Some(Editor { start, end, text: String::new(), label, needs_focus: true, ask: true, follow_up: false, suggest: None });
     }
@@ -252,12 +253,12 @@ impl PlanView {
         let quote = self.doc.lines.get(ed.start..=ed.end).unwrap_or_default().iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
         let plan_text = self.text.clone().unwrap_or_default();
         let path = self.plan.as_ref().map(|d| d.path.clone()).unwrap_or_else(|| plan::plan_file_for(&self.worktree, &self.tab_id));
-        let model = self.engine.settings().ask_model.clone();
+        let settings = self.engine.settings().ask();
         let tab = self.engine.find_tab(&self.tab_id).map(|(_, t)| t.row);
         let (host, wt, tx, ctx, answer) = (self.host.clone(), self.worktree.clone(), self.tx.clone(), self.engine.ctx.clone(), self.answerer);
         let (first, last) = (ed.start + 1, ed.end + 1);
         std::thread::spawn(move || {
-            let asker = ask::Asker::for_tab(host, tab.as_ref(), &wt, &model);
+            let asker = ask::Asker::for_tab(host, tab.as_ref(), &wt, &settings);
             let q = ask::PlanQuestion { path: &path, first, last, quote: &quote, plan: &plan_text, text: &text };
             let result = answer(&asker, &ask::Prompt::Plan(q)).map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::Answer(ask_thread::Answer { id, asker, result }));

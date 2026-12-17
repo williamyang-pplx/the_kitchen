@@ -159,6 +159,12 @@ fn tab_env(ws: &WorkspaceRow, tab: &TabRow, host: &Host) -> Vec<(String, String)
         (kitchen_proto::ENV_DIFF_BASE.to_string(), diff_base_of(ws)),
     ];
     env.extend(local_socket_env(host));
+    // A test kitchen's tabs keep their harness folders and asks in its state dir.
+    if host.is_local()
+        && let Some(dir) = std::env::var_os("KITCHEN_STATE_DIR")
+    {
+        env.push(("KITCHEN_STATE_DIR".to_string(), dir.to_string_lossy().into_owned()));
+    }
     env.push((kitchen_proto::ENV_PLAN_FILE.to_string(), tab.plan_file()));
     env.push((kitchen_proto::ENV_PRS_FILE.to_string(), tab.prs_file()));
     env
@@ -232,6 +238,8 @@ pub struct NewTab {
     /// Run in the workspace's main checkout: no worktree or branch of its own.
     pub main_checkout: bool,
     pub focus: Option<bool>,
+    /// Harness to start (`harnesses/<name>`); `None`: the default harness.
+    pub harness: Option<String>,
 }
 
 /// What a viewer shows: (worktree, diff base). Also the viewer cache key.
@@ -453,10 +461,23 @@ pub struct Engine {
     mirror_on: AtomicBool,
     /// Each host's tab mirror as last written there; an unchanged one is skipped.
     mirror_sent: Mutex<HashMap<Host, Vec<u8>>>,
+    /// Devboxes bootstrapped since the app started (their kitchenctl is this
+    /// build's), and the condvar tab starts wait on.
+    bootstrapped: (Mutex<HashSet<String>>, std::sync::Condvar),
 }
 
+/// Longest a devbox tab waits for its host's bootstrap before it starts anyway.
+const BOOTSTRAP_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl Engine {
+    /// An engine with the default settings, never reading ~/.kitchen.
+    #[cfg(test)]
     pub fn new(ctx: egui::Context, db: Db) -> Result<Arc<Engine>> {
+        Self::with_settings(ctx, db, Settings::default())
+    }
+
+    /// The engine, with `settings` (main.rs loads them from settings.toml).
+    pub fn with_settings(ctx: egui::Context, db: Db, settings: Settings) -> Result<Arc<Engine>> {
         let mut state = State::default();
         for row in db.workspaces()? {
             let tabs = db.tabs(&row.id)?.into_iter().map(|row| Tab { row, unread: false, agent_state: None }).collect();
@@ -472,7 +493,7 @@ impl Engine {
             db: Mutex::new(db),
             state: Mutex::new(state),
             ui_cmds: Mutex::new(Vec::new()),
-            settings: Settings::default(),
+            settings,
             fresh_sessions: Mutex::new(Default::default()),
             opening: Mutex::new(Default::default()),
             closed: Mutex::new(Vec::new()),
@@ -481,6 +502,7 @@ impl Engine {
             plugins: std::sync::OnceLock::new(),
             mirror_on: AtomicBool::new(false),
             mirror_sent: Default::default(),
+            bootstrapped: Default::default(),
         }))
     }
 
@@ -687,6 +709,9 @@ impl Engine {
             }
         }
         if let Host::Ssh(alias) = ws.host() {
+            let (done, cv) = &self.bootstrapped;
+            done.lock().unwrap().insert(alias.clone());
+            cv.notify_all();
             crate::relay::ensure_relay(self, &alias);
         }
         self.keep_spares_warm(ws_id);
@@ -929,6 +954,15 @@ impl Engine {
         if prompt.is_some() && (opts.task.is_some() || opts.command.is_some() || opts.no_agent) {
             bail!("a prompt starts the default agent: no task, command or no-agent with it");
         }
+        let agent = !opts.no_agent && opts.command.is_none();
+        if opts.harness.is_some() && !agent {
+            bail!("--harness conflicts with --command and --no-agent");
+        }
+        // The harness the tab's agent runs (checked before any worktree is made).
+        let harness = match agent {
+            true => Some(kitchen_harness::get_or_err(opts.harness.as_deref().unwrap_or(&self.settings().default_harness))?.name.to_string()),
+            false => None,
+        };
         // What names the tab when no title is given.
         let label = opts.task.as_deref().or(prompt).and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()));
         // Where a branch goes: a worktree named after it. `kitchen-*` names
@@ -1016,7 +1050,7 @@ impl Engine {
                 branch: wt.branch,
                 tmux_session: session,
                 position: ws.tabs.iter().map(|t| t.row.position).max().unwrap_or(0) + 1,
-                agent: !opts.no_agent && opts.command.is_none(),
+                harness: harness.clone(),
                 agent_session: None,
             };
             let worktree = &row.worktree;
@@ -1027,11 +1061,13 @@ impl Engine {
             } else if let Some(c) = opts.command.clone() {
                 Some(c)
             } else {
+                let h = kitchen_harness::get_or_err(row.harness.as_deref().expect("an agent tab"))?;
                 let first_message = match opts.task.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                    Some(task) => Some(plan::planning_prompt(task, &plan::plan_file_for(worktree, &tab_id))),
+                    Some(task) => Some(plan::planning_prompt(&h.invoke_skill("low-level-plan"), task, &plan::plan_file_for(worktree, &tab_id))),
                     None => prompt.map(String::from),
                 };
-                let (cmd, prompt_setup) = agent_command(worktree, &tab_id, &settings, first_message.as_deref());
+                self.wait_bootstrapped(&host);
+                let (cmd, prompt_setup) = agent_command(&host, &row, "", first_message.as_deref());
                 setup = prompt_setup;
                 Some(cmd)
             };
@@ -1456,7 +1492,7 @@ impl Engine {
         if !host.is_dir(&row.worktree) {
             bail!("the worktree of {} is gone ({})", row.title, row.worktree);
         }
-        let command = resume_command(&row, self.settings());
+        let command = self.revive_command(&host, &row);
         let env = tab_env(&ws.row, &row, &host);
         self.set_pending(ws_id, PendingTab { id: row.id.clone(), title: row.title.clone(), focus: true });
         let started = Tmux::new(&host).new_session_with_setup(&row.tmux_session, &row.worktree, &env, command.as_deref(), None);
@@ -1633,12 +1669,34 @@ impl Engine {
         let (ws, tab) = self.find_tab(tab_id).context("no such tab")?;
         let host = ws.host();
         let env = tab_env(&ws.row, &tab.row, &host);
-        let command = resume_command(&tab.row, self.settings());
+        let command = self.revive_command(&host, &tab.row);
         Tmux::new(&host).ensure_session(&tab.row.tmux_session, &tab.row.worktree, &env, command.as_deref())
     }
 
-    /// The tab's agent reported its Claude Code session (Stop hook): the
-    /// one a revived tab resumes.
+    /// [`resume_command`], once a devbox runs this build's kitchenctl; a
+    /// harness this build doesn't have is toasted, and the tab comes back as a
+    /// plain shell.
+    fn revive_command(&self, host: &Host, row: &TabRow) -> Option<String> {
+        if let Some(name) = row.harness.as_deref().filter(|h| kitchen_harness::get(h).is_none()) {
+            self.toast_err(format!("{}: no harness {name} in this build; started a shell", row.title));
+        }
+        let command = resume_command(host, row)?;
+        self.wait_bootstrapped(host);
+        Some(command)
+    }
+
+    /// Wait (at most [`BOOTSTRAP_WAIT`]) until this app run has bootstrapped
+    /// `host`, so a tab never types a `kitchenctl harness` command into an
+    /// older kitchenctl there. The mac needs no wait.
+    fn wait_bootstrapped(&self, host: &Host) {
+        let Host::Ssh(alias) = host else { return };
+        let (done, cv) = &self.bootstrapped;
+        let guard = done.lock().unwrap();
+        let _ = cv.wait_timeout_while(guard, BOOTSTRAP_WAIT, |d| !d.contains(alias));
+    }
+
+    /// The tab's agent reported its session (any harness's hooks): the one
+    /// a revived tab resumes.
     pub fn set_agent_session(&self, tab_id: &str, session: &str) -> Result<()> {
         {
             let mut st = self.state();
@@ -1797,7 +1855,7 @@ impl Engine {
         for ws in &self.state().workspaces {
             let host = ws.host();
             for t in &ws.tabs {
-                if !t.row.agent || matches!(t.agent_state, Some((AgentState::NeedsYou, _))) {
+                if !t.row.has_agent() || matches!(t.agent_state, Some((AgentState::NeedsYou, _))) {
                     continue;
                 }
                 let tab = (t.row.id.clone(), t.row.tmux_session.clone(), t.agent_state);
@@ -1861,19 +1919,23 @@ impl Engine {
     }
 }
 
-/// The shell command that starts a tab's agent, plus a setup snippet
-/// that writes its first message to a file (run in the same host round trip
-/// as the tmux session). The file is the tab's own: read tabs share the main
-/// checkout's `.kitchen/`.
-fn agent_command(worktree: &str, tab_id: &str, settings: &Settings, first_message: Option<&str>) -> (String, Option<String>) {
-    let base = format!("{} --settings {}", settings.edit_agent_command, shell_quote(&agent_settings_json(worktree, tab_id)));
+/// The command that starts a tab's agent (`kitchenctl harness start <name>
+/// <resume>` on the tab's host), plus a setup snippet that writes its first
+/// message to a file (run in the same host round trip as the tmux session).
+/// The file is the tab's own: read tabs share the main checkout's `.kitchen/`.
+fn agent_command(host: &Host, row: &TabRow, resume: &str, first_message: Option<&str>) -> (String, Option<String>) {
+    let harness = row.harness.as_deref().unwrap_or_default();
+    let mut cmd = format!("{} harness start {}", kitchen_core::bootstrap::kitchenctl_sh(host), shell_quote(harness));
+    if !resume.is_empty() {
+        cmd = format!("{cmd} {resume}");
+    }
     let Some(message) = first_message else {
-        return (base, None);
+        return (cmd, None);
     };
-    let dir = format!("{worktree}/{}", plan::KITCHEN_DIR);
+    let dir = format!("{}/{}", row.worktree, plan::KITCHEN_DIR);
     let path = shell_quote(&format!("{dir}/prompt-{}.md", new_id()));
     let setup = format!("mkdir -p {} && printf %s {} > {path}", shell_quote(&dir), shell_quote(message));
-    (format!("{base} \"$(cat {path}; rm -f {path})\""), Some(setup))
+    (format!("{cmd} --prompt-file {path}"), Some(setup))
 }
 
 /// Appended to a prompt sent from another tab: where that tab's files are,
@@ -1891,18 +1953,17 @@ pub fn handoff_note(from: &TabRow) -> String {
     )
 }
 
-/// What a recreated tab session runs: an agent tab's agent resuming the
+/// What a recreated tab session runs: an agent tab's harness resuming the
 /// session it last reported, or (none reported, e.g. a tab from before the
-/// report) the newest conversation in its worktree. Nothing for other tabs.
-fn resume_command(row: &TabRow, settings: &Settings) -> Option<String> {
-    if !row.agent {
-        return None;
-    }
-    let (agent, _) = agent_command(&row.worktree, &row.id, settings, None);
-    Some(match &row.agent_session {
-        Some(id) => format!("{agent} --resume {}", shell_quote(id)),
-        None => format!("{agent} --continue"),
-    })
+/// report) the newest conversation in its worktree. Nothing for other tabs,
+/// nor for a harness this build doesn't have.
+fn resume_command(host: &Host, row: &TabRow) -> Option<String> {
+    kitchen_harness::get(row.harness.as_deref()?)?;
+    let resume = match &row.agent_session {
+        Some(id) => format!("--resume {}", shell_quote(id)),
+        None => "--continue".to_string(),
+    };
+    Some(agent_command(host, row, &resume, None).0)
 }
 
 /// Where a printed path points: `~/…` expanded on the host, absolute as-is,
@@ -1926,65 +1987,6 @@ fn is_searchable(path: &str) -> bool {
 /// The match nearest the worktree root: fewest components, then by name.
 fn closest(matches: &[String]) -> Option<&String> {
     matches.iter().min_by_key(|m| (m.matches('/').count(), m.as_str()))
-}
-
-/// `--settings` for agents the kitchen starts: plan files land in the
-/// tab's own directory, where the plan reviewer looks, and hooks report the
-/// agent's state with `kitchenctl agent state`, which shows on the tab and
-/// raises "agent finished" / "agent needs you" from any workspace. Stop
-/// stays quiet while background subagents run, and reports the agent's
-/// session (`__agent-session`) for a revived tab to resume.
-///
-/// This is Claude Code's wiring; another harness reports the same three
-/// states from its own hooks.
-fn agent_settings_json(worktree: &str, tab_id: &str) -> String {
-    let hook = |matcher: &str, commands: &[String]| {
-        // One entry per command: commands that read the hook's stdin can't share it.
-        let hooks: Vec<_> = commands
-            .iter()
-            .map(|c| serde_json::json!({ "type": "command",
-                "command": format!("command -v kitchenctl >/dev/null && {{ {c}; }} >/dev/null 2>&1; true") }))
-            .collect();
-        serde_json::json!([{ "matcher": matcher, "hooks": hooks }])
-    };
-    // Set while the tab isn't shown working (after a stop or an ask): the next
-    // tool call reports Working. Every other tool call costs one sh and a stat.
-    let dir = format!("{}/{}", worktree.trim_end_matches('/'), plan::tab_dir(tab_id));
-    let marker = shell_quote(&format!("{dir}/report-working"));
-    let mark = format!("mkdir -p {} && touch {marker}", shell_quote(&dir));
-    let prompt = hook("", &[format!("rm -f {marker}; kitchenctl agent state working")]);
-    let ask = |matcher: &str| hook(matcher, &[format!("{mark}; kitchenctl agent state needs-you")]);
-    // Only prompts that block the agent; idle_prompt repeats Stop a minute later.
-    let blocked = ask("permission_prompt|elicitation_dialog|elicitation_url_dialog");
-    let asks = ask("AskUserQuestion|ExitPlanMode");
-    // The marker goes only once the report went through.
-    let tool = hook("", &[format!("[ -e {marker} ] && kitchenctl agent state working && rm -f {marker}")]);
-    let stop = hook(
-        "",
-        &[
-            // Marked even with subagents pending: the next tool call re-reports Working.
-            format!("{mark}; kitchenctl __agent-stopped"),
-            "kitchenctl __agent-session".to_string(),
-        ],
-    );
-    // A quiet Working tab is idled by the watcher; this only drops the marker.
-    let end = hook("", &[format!("rm -f {marker}")]);
-    // Its stdout joins the agent's context: the kitchen guide, every session.
-    let guide = serde_json::json!([{ "matcher": "", "hooks": [{ "type": "command",
-        "command": "command -v kitchenctl >/dev/null && kitchenctl guide 2>/dev/null; true" }] }]);
-    serde_json::json!({
-        "hooks": {
-            "SessionStart": guide,
-            "UserPromptSubmit": prompt,
-            "PreToolUse": asks,
-            "PostToolUse": tool,
-            "Notification": blocked,
-            "Stop": stop,
-            "SessionEnd": end,
-        },
-        "plansDirectory": plan::plans_dir(tab_id),
-    })
-    .to_string()
 }
 
 fn tab_infos(w: &Workspace) -> Vec<TabInfo> {
@@ -2191,7 +2193,7 @@ mod tests {
             branch: None,
             tmux_session: format!("kt-test-reopen-{id}"),
             position,
-            agent: true,
+            harness: Some("claude".into()),
             agent_session: None,
         };
         for (i, id) in ["a", "b", "c"].iter().enumerate() {
@@ -2228,7 +2230,7 @@ mod tests {
     fn move_tabs() {
         let e = engine_with(&["w"]);
         for (i, id) in ["a", "b", "c", "d"].iter().enumerate() {
-            let row = TabRow { id: id.to_string(), workspace_id: "w".into(), title: id.to_string(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-move-{id}"), position: i as i64, agent: false, agent_session: None };
+            let row = TabRow { id: id.to_string(), workspace_id: "w".into(), title: id.to_string(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-move-{id}"), position: i as i64, harness: None, agent_session: None };
             e.restore_tab(row).unwrap();
         }
         let tabs = |e: &Engine| e.workspace("w").unwrap().tabs.iter().map(|t| t.row.id.clone()).collect::<Vec<_>>();
@@ -2255,58 +2257,73 @@ mod tests {
             branch: None,
             tmux_session: "kt-test-resume-a".into(),
             position: 0,
-            agent: true,
+            harness: Some("claude".into()),
             agent_session: None,
         };
         e.restore_tab(row.clone()).unwrap();
-        let settings = e.settings();
-        let command = |e: &Engine| resume_command(&e.find_tab("a").unwrap().1.row, &settings).unwrap();
-        assert!(command(&e).ends_with(" --continue"), "{}", command(&e));
+        let command = |e: &Engine| resume_command(&Host::Local, &e.find_tab("a").unwrap().1.row).unwrap();
+        assert!(command(&e).ends_with(" harness start claude --continue"), "{}", command(&e));
 
         e.set_agent_session("a", "0b7e-41").unwrap();
-        assert!(command(&e).ends_with(" --resume 0b7e-41"), "{}", command(&e));
+        assert!(command(&e).ends_with(" harness start claude --resume 0b7e-41"), "{}", command(&e));
         assert_eq!(e.db().tabs("w").unwrap()[0].agent_session.as_deref(), Some("0b7e-41"));
 
-        assert_eq!(resume_command(&TabRow { agent: false, ..row }, &settings), None);
+        assert_eq!(resume_command(&Host::Local, &TabRow { harness: None, ..row.clone() }), None);
+        assert_eq!(resume_command(&Host::Local, &TabRow { harness: Some("gone".into()), ..row }), None, "a harness this build lacks");
+        let devbox = Host::Ssh("box".into());
+        assert!(resume_command(&devbox, &e.find_tab("a").unwrap().1.row).unwrap().starts_with("\"$HOME/.kitchen/bin/kitchenctl\" harness start claude"));
     }
 
-    /// Kitchen agents load the guide at session start, and start on their
-    /// first message from a per-tab file that the command removes.
+    /// A devbox tab waits for its host's bootstrap (its new kitchenctl), and
+    /// starts anyway once the wait runs out; the mac never waits.
     #[test]
-    fn agent_command_and_settings() {
-        let settings: serde_json::Value = serde_json::from_str(&agent_settings_json("/r-a", "a")).unwrap();
-        let hooks = &settings["hooks"];
-        for event in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd"] {
-            assert!(hooks[event][0]["hooks"][0]["command"].is_string(), "{event} hook");
+    fn a_devbox_tab_waits_for_its_bootstrap() {
+        let e = engine_with(&["w"]);
+        let start = std::time::Instant::now();
+        e.wait_bootstrapped(&Host::Local);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        let box_host = Host::Ssh("box".into());
+        let e2 = e.clone();
+        let waiter = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            e2.wait_bootstrapped(&Host::Ssh("box".into()));
+            start.elapsed()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        {
+            let (done, cv) = &e.bootstrapped;
+            done.lock().unwrap().insert("box".into());
+            cv.notify_all();
         }
-        let command = |event: &str, i: usize| hooks[event][0]["hooks"][i]["command"].as_str().unwrap().to_string();
-        assert!(
-            command("PostToolUse", 0).contains("[ -e /r-a/.kitchen/tabs/a/report-working ] && kitchenctl agent state working && rm -f /r-a/.kitchen/tabs/a/report-working"),
-            "{}",
-            command("PostToolUse", 0)
-        );
-        assert_eq!(hooks["PreToolUse"][0]["matcher"], "AskUserQuestion|ExitPlanMode");
-        assert!(command("PreToolUse", 0).contains("touch /r-a/.kitchen/tabs/a/report-working; kitchenctl agent state needs-you;"));
-        // Both read the hook's stdin: an entry each.
-        assert_eq!(hooks["Stop"][0]["hooks"].as_array().unwrap().len(), 2);
-        assert!(command("Stop", 0).contains("touch /r-a/.kitchen/tabs/a/report-working; kitchenctl __agent-stopped;"));
-        assert!(command("Stop", 1).contains("kitchenctl __agent-session"));
-        let quoted: serde_json::Value = serde_json::from_str(&agent_settings_json("/r/it's here", "a")).unwrap();
-        let post = quoted["hooks"]["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
-        assert!(post.contains(r"[ -e '/r/it'\''s here/.kitchen/tabs/a/report-working' ]"), "{post}");
-        let start = &settings["hooks"]["SessionStart"][0];
-        assert_eq!(start["matcher"], "", "every session: startup, resume, clear, compact");
-        assert_eq!(start["hooks"][0]["command"], "command -v kitchenctl >/dev/null && kitchenctl guide 2>/dev/null; true");
+        assert!(waiter.join().unwrap() < BOOTSTRAP_WAIT, "woken by the bootstrap");
+        let start = std::time::Instant::now();
+        e.wait_bootstrapped(&box_host);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "already bootstrapped");
+    }
 
-        let s = Settings::default();
-        assert_eq!(settings["plansDirectory"], ".kitchen/tabs/a/plans", "the tab's own");
-        assert_eq!(agent_command("/r-a", "a", &s, None).1, None);
+    /// A tab's agent starts on its first message from a per-tab file
+    /// (start.sh removes it once read).
+    #[test]
+    fn agent_command_writes_the_prompt_file() {
+        let row = TabRow {
+            id: "a".into(),
+            workspace_id: "w".into(),
+            title: "a".into(),
+            worktree: "/r-a".into(),
+            branch: None,
+            tmux_session: "s".into(),
+            position: 0,
+            harness: Some("claude".into()),
+            agent_session: None,
+        };
+        let (cmd, setup) = agent_command(&Host::Local, &row, "", None);
+        assert!(cmd.ends_with(" harness start claude") && setup.is_none(), "{cmd}");
         let file = |message: &str| {
-            let (cmd, setup) = agent_command("/r-a", "a", &s, Some(message));
+            let (cmd, setup) = agent_command(&Host::Local, &row, "", Some(message));
             let setup = setup.unwrap();
             let file = setup.rsplit("> ").next().unwrap().to_string();
             assert!(file.starts_with("/r-a/.kitchen/prompt-") && file.ends_with(".md"), "{setup}");
-            assert!(cmd.ends_with(&format!("\"$(cat {file}; rm -f {file})\"")), "{cmd}");
+            assert!(cmd.ends_with(&format!(" harness start claude --prompt-file {file}")), "{cmd}");
             (setup, file)
         };
         let (setup, first) = file("it's x");
@@ -2321,7 +2338,7 @@ mod tests {
             branch: Some("william/plan".into()),
             tmux_session: "s".into(),
             position: 0,
-            agent: true,
+            harness: Some("claude".into()),
             agent_session: None,
         };
         let note = handoff_note(&from);
@@ -2341,7 +2358,7 @@ mod tests {
                 branch: None,
                 tmux_session: "s".into(),
                 position: 0,
-                agent: true,
+                harness: Some("claude".into()),
                 agent_session: None,
             },
             unread: false,
@@ -2358,7 +2375,7 @@ mod tests {
     fn mark_read() {
         let e = engine_with(&["w", "v"]);
         for (id, ws) in [("a", "w"), ("b", "w"), ("x", "v")] {
-            let row = TabRow { id: id.into(), workspace_id: ws.into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-read-{id}"), position: 0, agent: true, agent_session: None };
+            let row = TabRow { id: id.into(), workspace_id: ws.into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-read-{id}"), position: 0, harness: Some("claude".into()), agent_session: None };
             e.restore_tab(row).unwrap();
             e.db().add_notification(Some(ws), Some(id), "done", "").unwrap();
         }
@@ -2383,7 +2400,7 @@ mod tests {
         let e = engine_with(&["w"]);
         for id in ["a", "b"] {
             // (restoring selects the tab: b ends up selected, a not)
-            e.restore_tab(TabRow { id: id.into(), workspace_id: "w".into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-state-{id}"), position: 0, agent: true, agent_session: None }).unwrap();
+            e.restore_tab(TabRow { id: id.into(), workspace_id: "w".into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-state-{id}"), position: 0, harness: Some("claude".into()), agent_session: None }).unwrap();
         }
         let banners = |e: &Engine| e.db().notifications(false, 50).unwrap().len();
         let state = |e: &Engine| e.workspace("w").unwrap().tab("a").unwrap().agent_state.map(|(s, _)| s);
@@ -2411,7 +2428,7 @@ mod tests {
     fn watcher_settles_silently() {
         let e = engine_with(&["w"]);
         for id in ["a", "b"] {
-            e.restore_tab(TabRow { id: id.into(), workspace_id: "w".into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-quiet-{id}"), position: 0, agent: true, agent_session: None }).unwrap();
+            e.restore_tab(TabRow { id: id.into(), workspace_id: "w".into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-quiet-{id}"), position: 0, harness: Some("claude".into()), agent_session: None }).unwrap();
         }
         let agent = |e: &Engine| e.workspace("w").unwrap().tab("a").unwrap().agent_state;
         let banners = |e: &Engine| e.db().notifications(false, 50).unwrap().len();

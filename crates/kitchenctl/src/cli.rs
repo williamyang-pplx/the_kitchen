@@ -1,9 +1,10 @@
 //! Command-line grammar and its mapping to socket API calls.
 //!
 //! Every subcommand maps to exactly one API method (see [`Cli::to_call`]),
-//! except the few that run without the app: `guide` and the hidden
-//! `__relay` / `__agent-stopped` (reports the agent idle) /
-//! `__agent-session` helpers.
+//! except the few that run without the app: `guide`, `harness start|ask`
+//! (a tab's agent, docs/harnesses.md) and the hidden `__relay` /
+//! `__agent-stopped` (reports the agent idle) / `__agent-session` /
+//! `__claude-session` helpers.
 
 use std::path::PathBuf;
 
@@ -76,6 +77,9 @@ pub enum Command {
     /// shows it on the tab and raises "agent finished" / "agent needs you".
     #[command(subcommand)]
     Agent(AgentCmd),
+    /// Tab agents: run a harness's scripts on this host (the kitchen does this; see docs/harnesses.md).
+    #[command(subcommand, hide = true)]
+    Harness(HarnessCmd),
     /// Raise a notification (badges the tab, shows a macOS banner).
     #[command(after_help = "Example:\n  kitchenctl notify --title \"tests green\" --body \"ready for review\"")]
     Notify {
@@ -109,6 +113,9 @@ pub enum Command {
     /// agent session, which a revived tab resumes.
     #[command(name = "__agent-session", hide = true)]
     AgentSession,
+    /// Claude harness helper: "<id>\t<model>" of the agent's session in a worktree.
+    #[command(name = "__claude-session", hide = true)]
+    ClaudeSession { worktree: String, reported: Option<String> },
 }
 
 #[derive(Args, Debug, Default, Clone)]
@@ -392,6 +399,45 @@ pub enum AgentCmd {
         #[arg(value_parser = ["working", "idle", "needs-you"])]
         state: String,
     },
+    /// Report the caller tab's agent session; a revived tab resumes it.
+    #[command(after_help = "Example (a harness plugin):\n  kitchenctl agent session ses_01JX4")]
+    Session { id: String },
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum HarnessCmd {
+    /// Start a tab's agent: exec the harness's start.sh.
+    Start {
+        harness: String,
+        /// Resume this session.
+        #[arg(long, conflicts_with = "continue_newest")]
+        resume: Option<String>,
+        /// Resume the newest session in the worktree.
+        #[arg(long = "continue")]
+        continue_newest: bool,
+        /// The agent's first message (the file is removed once read).
+        #[arg(long, value_name = "FILE")]
+        prompt_file: Option<String>,
+    },
+    /// Answer one ⌘⇧A question (stdin), read-only; --close forgets the thread.
+    Ask {
+        harness: String,
+        #[arg(long)]
+        thread: String,
+        /// The tab's worktree: fork its agent's session, if there is one.
+        #[arg(long)]
+        worktree: Option<String>,
+        /// The session the tab last reported (a hint for session.sh).
+        #[arg(long, requires = "worktree")]
+        session: Option<String>,
+        /// The model when there is no session to fork.
+        #[arg(long, default_value = "")]
+        model: String,
+        #[arg(long)]
+        follow_up: bool,
+        #[arg(long)]
+        close: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -439,6 +485,9 @@ pub enum Call {
     PluginLogs { name: String, lines: usize },
     Guide,
     Relay,
+    /// Run a harness's script on this host.
+    Harness(HarnessCmd),
+    ClaudeSession { worktree: String, reported: Option<String> },
     /// Nothing to do (exit 0).
     Skip,
 }
@@ -579,14 +628,17 @@ impl Cli {
             },
             Command::Notify { title, body, target } => api("notify", merge(tab(target), json!({"title": title, "body": body}))),
             Command::Agent(AgentCmd::State { state }) => api("tab.agent_state", json!({"state": state})),
+            Command::Agent(AgentCmd::Session { id }) => api("tab.agent_session", json!({"session_id": id})),
+            Command::Harness(c) => Call::Harness(c.clone()),
+            Command::ClaudeSession { worktree, reported } => Call::ClaudeSession { worktree: worktree.clone(), reported: reported.clone() },
             Command::AgentStopped => {
-                if crate::hook::should_notify_on_stop(&stdin()?) {
+                if kitchen_harness::claude::should_notify_on_stop(&stdin()?) {
                     api("tab.agent_state", json!({"state": "idle"}))
                 } else {
                     Call::Skip
                 }
             }
-            Command::AgentSession => match crate::hook::session_id(&stdin()?) {
+            Command::AgentSession => match kitchen_harness::claude::session_id(&stdin()?) {
                 Some(id) => api("tab.agent_session", json!({"session_id": id})),
                 None => Call::Skip,
             },
@@ -622,6 +674,18 @@ mod tests {
     fn verifies_clap_definition() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn harness_commands_run_here_and_agent_session_reports() {
+        let start = call(&["harness", "start", "claude", "--resume", "s-1", "--prompt-file", "/w/p.md"]);
+        assert_eq!(start, Call::Harness(HarnessCmd::Start { harness: "claude".into(), resume: Some("s-1".into()), continue_newest: false, prompt_file: Some("/w/p.md".into()) }));
+        assert!(Cli::try_parse_from(["kitchenctl", "harness", "start", "claude", "--resume", "s", "--continue"]).is_err());
+        let Call::Harness(HarnessCmd::Ask { worktree, session, follow_up, .. }) = call(&["harness", "ask", "claude", "--thread", "t", "--worktree", "/w", "--session", "s"]) else { panic!() };
+        assert_eq!((worktree.as_deref(), session.as_deref(), follow_up), (Some("/w"), Some("s"), false));
+        assert!(Cli::try_parse_from(["kitchenctl", "harness", "ask", "claude", "--thread", "t", "--session", "s"]).is_err(), "--session needs --worktree");
+        assert_eq!(api_call(&["agent", "session", "ses_1"]), ("tab.agent_session".into(), json!({"session_id": "ses_1"})));
+        assert_eq!(call(&["__claude-session", "/w", "s"]), Call::ClaudeSession { worktree: "/w".into(), reported: Some("s".into()) });
     }
 
     #[test]
