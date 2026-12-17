@@ -67,12 +67,16 @@ enum Watch {
 /// twice. An idle tab needs both, and output in the first poll after its
 /// report doesn't count (the agent draws its last lines as Stop fires). A
 /// tab that needs you is left alone: moving through its prompt prints.
-fn watch(state: Option<(AgentState, std::time::Duration)>, gap: Option<u64>, was_printing: bool, typed: bool) -> (Watch, bool) {
+///
+/// `quiet` is how long a Working tab stays quiet before it counts as idle:
+/// [`AGENT_QUIET_SECS`] for harnesses whose TUI redraws while it works, 10×
+/// that for the others (their own hooks report idle; this is the fallback).
+fn watch(state: Option<(AgentState, std::time::Duration)>, gap: Option<u64>, was_printing: bool, typed: bool, quiet: u64) -> (Watch, bool) {
     let Some(gap) = gap else { return (Watch::Leave, false) };
     let printing = gap < AGENT_POLL_SECS && !typed;
     let poll = std::time::Duration::from_secs(AGENT_POLL_SECS);
     let verdict = match state {
-        Some((AgentState::Working, age)) if age.as_secs() >= AGENT_QUIET_SECS && gap >= AGENT_QUIET_SECS => Watch::Idle,
+        Some((AgentState::Working, age)) if age.as_secs() >= quiet && gap >= quiet => Watch::Idle,
         Some((AgentState::Idle, age)) if age < poll => return (Watch::Leave, false),
         None | Some((AgentState::Idle, _)) if printing && was_printing => Watch::Working,
         _ => Watch::Leave,
@@ -464,6 +468,11 @@ pub struct Engine {
     /// Devboxes bootstrapped since the app started (their kitchenctl is this
     /// build's), and the condvar tab starts wait on.
     bootstrapped: (Mutex<HashSet<String>>, std::sync::Condvar),
+    /// The harness new tabs run: settings.toml's `default_harness`, switched
+    /// live from ⌘⇧P or `kitchenctl harness use`.
+    default_harness: Mutex<String>,
+    /// Where a switch of the default harness is saved (settings.toml).
+    settings_path: std::path::PathBuf,
 }
 
 /// Longest a devbox tab waits for its host's bootstrap before it starts anyway.
@@ -473,11 +482,14 @@ impl Engine {
     /// An engine with the default settings, never reading ~/.kitchen.
     #[cfg(test)]
     pub fn new(ctx: egui::Context, db: Db) -> Result<Arc<Engine>> {
-        Self::with_settings(ctx, db, Settings::default())
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("kitchen-test-{}-{n}/settings.toml", std::process::id()));
+        Self::with_settings(ctx, db, Settings::default(), path)
     }
 
-    /// The engine, with `settings` (main.rs loads them from settings.toml).
-    pub fn with_settings(ctx: egui::Context, db: Db, settings: Settings) -> Result<Arc<Engine>> {
+    /// The engine, with `settings` as main.rs loaded them from `settings_path`.
+    pub fn with_settings(ctx: egui::Context, db: Db, settings: Settings, settings_path: std::path::PathBuf) -> Result<Arc<Engine>> {
         let mut state = State::default();
         for row in db.workspaces()? {
             let tabs = db.tabs(&row.id)?.into_iter().map(|row| Tab { row, unread: false, agent_state: None }).collect();
@@ -493,7 +505,6 @@ impl Engine {
             db: Mutex::new(db),
             state: Mutex::new(state),
             ui_cmds: Mutex::new(Vec::new()),
-            settings,
             fresh_sessions: Mutex::new(Default::default()),
             opening: Mutex::new(Default::default()),
             closed: Mutex::new(Vec::new()),
@@ -503,6 +514,9 @@ impl Engine {
             mirror_on: AtomicBool::new(false),
             mirror_sent: Default::default(),
             bootstrapped: Default::default(),
+            default_harness: Mutex::new(settings.default_harness.clone()),
+            settings,
+            settings_path,
         }))
     }
 
@@ -525,6 +539,26 @@ impl Engine {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// The harness ⌘T, ⌘I and `kitchenctl tab new` run.
+    pub fn default_harness(&self) -> String {
+        self.default_harness.lock().unwrap().clone()
+    }
+
+    /// Make new tabs run harness `name`: saved in settings.toml, applied at once.
+    pub fn set_default_harness(&self, name: &str) -> Result<()> {
+        let h = kitchen_harness::get_or_err(name)?;
+        Settings::write_default_harness(&self.settings_path, h.name)?;
+        *self.default_harness.lock().unwrap() = h.name.to_string();
+        self.toast(format!("New tabs run {}", h.manifest.label));
+        self.repaint();
+        Ok(())
+    }
+
+    /// Who answers ⌘⇧A questions, with the harness new tabs run as the default.
+    pub fn ask_settings(&self) -> kitchen_core::ask::AskSettings {
+        kitchen_core::ask::AskSettings { default_harness: self.default_harness(), ..self.settings.ask() }
     }
 
     fn repaint(&self) {
@@ -960,7 +994,7 @@ impl Engine {
         }
         // The harness the tab's agent runs (checked before any worktree is made).
         let harness = match agent {
-            true => Some(kitchen_harness::get_or_err(opts.harness.as_deref().unwrap_or(&self.settings().default_harness))?.name.to_string()),
+            true => Some(kitchen_harness::get_or_err(&opts.harness.clone().unwrap_or_else(|| self.default_harness()))?.name.to_string()),
             false => None,
         };
         // What names the tab when no title is given.
@@ -1812,10 +1846,10 @@ impl Engine {
                                 continue;
                             }
                         };
-                        for (tab_id, session, state) in tabs {
+                        for (tab_id, session, state, quiet) in tabs {
                             let gap = seen.get(&session).map(|at| now.saturating_sub(*at));
                             let typed = me.typed_secs_ago(&tab_id).is_some_and(|ago| ago < AGENT_TYPED_SECS);
-                            let (verdict, prints) = watch(state.map(|(s, at)| (s, at.elapsed())), gap, printing.contains(&tab_id), typed);
+                            let (verdict, prints) = watch(state.map(|(s, at)| (s, at.elapsed())), gap, printing.contains(&tab_id), typed, quiet);
                             if prints {
                                 printing.insert(tab_id.clone());
                             } else {
@@ -1848,9 +1882,9 @@ impl Engine {
     }
 
     /// The tabs [`watch`] could act on, by host: (tab id, tmux session, its
-    /// agent state). Those whose agent works, is idle or never reported; not
+    /// agent state, its quiet threshold). Those whose agent works, is idle or never reported; not
     /// those that need you, nor tabs without an agent.
-    fn watched_tabs(&self) -> Vec<(Host, Vec<(String, String, Option<(AgentState, std::time::Instant)>)>)> {
+    fn watched_tabs(&self) -> Vec<(Host, Vec<(String, String, Option<(AgentState, std::time::Instant)>, u64)>)> {
         let mut by_host: Vec<(Host, Vec<_>)> = Vec::new();
         for ws in &self.state().workspaces {
             let host = ws.host();
@@ -1858,7 +1892,9 @@ impl Engine {
                 if !t.row.has_agent() || matches!(t.agent_state, Some((AgentState::NeedsYou, _))) {
                     continue;
                 }
-                let tab = (t.row.id.clone(), t.row.tmux_session.clone(), t.agent_state);
+                let quiet_idle = t.row.harness.as_deref().and_then(kitchen_harness::get).is_none_or(|h| h.manifest.quiet_idle);
+                let quiet = if quiet_idle { AGENT_QUIET_SECS } else { AGENT_QUIET_SECS * 10 };
+                let tab = (t.row.id.clone(), t.row.tmux_session.clone(), t.agent_state, quiet);
                 match by_host.iter_mut().find(|(h, _)| *h == host) {
                     Some((_, tabs)) => tabs.push(tab),
                     None => by_host.push((host.clone(), vec![tab])),
@@ -2005,6 +2041,7 @@ fn tab_infos(w: &Workspace) -> Vec<TabInfo> {
             plan_file: t.row.plan_file(),
             unread: t.unread,
             agent_state: t.agent_state.map(|(s, _)| s),
+            harness: t.row.harness.clone(),
         })
         .collect()
 }
@@ -2274,6 +2311,22 @@ mod tests {
         assert!(resume_command(&devbox, &e.find_tab("a").unwrap().1.row).unwrap().starts_with("\"$HOME/.kitchen/bin/kitchenctl\" harness start claude"));
     }
 
+    /// Switching the global harness applies at once, is saved to
+    /// settings.toml, and answers ⌘⇧A in tabs without an agent; an unknown
+    /// name changes nothing.
+    #[test]
+    fn switching_the_global_harness_applies_at_once_and_is_saved() {
+        let e = engine_with(&["w"]);
+        assert_eq!(e.default_harness(), "claude");
+        e.set_default_harness("opencode").unwrap();
+        assert_eq!(e.default_harness(), "opencode");
+        assert_eq!(Settings::load(&e.settings_path).0.default_harness, "opencode");
+        assert_eq!(e.ask_settings().default_harness, "opencode");
+        assert!(e.set_default_harness("nope").is_err());
+        assert_eq!(e.default_harness(), "opencode");
+        let _ = std::fs::remove_dir_all(e.settings_path.parent().unwrap());
+    }
+
     /// A devbox tab waits for its host's bootstrap (its new kitchenctl), and
     /// starts anyway once the wait runs out; the mac never waits.
     #[test]
@@ -2449,7 +2502,7 @@ mod tests {
         assert_eq!(banners(&e), 1, "Stop after a silent change still notifies");
         // Only agent tabs that don't need you are watched.
         e.report_agent_state("b", AgentState::NeedsYou).unwrap();
-        let watched: Vec<_> = e.watched_tabs().into_iter().flat_map(|(_, tabs)| tabs).map(|(id, _, _)| id).collect();
+        let watched: Vec<_> = e.watched_tabs().into_iter().flat_map(|(_, tabs)| tabs).map(|(id, _, _, _)| id).collect();
         assert_eq!(watched, ["a"]);
         // William's input, as the terminal records it.
         assert_eq!(e.typed_secs_ago("a"), None, "no terminal attached");
@@ -2467,27 +2520,30 @@ mod tests {
         let ago = std::time::Duration::from_secs;
         let (working, idle, needs) = (AgentState::Working, AgentState::Idle, AgentState::NeedsYou);
         // Working: idle once reported and quiet for AGENT_QUIET_SECS.
-        assert_eq!(watch(Some((working, ago(60))), Some(20), false, false), (Watch::Idle, false));
-        assert_eq!(watch(Some((working, ago(60))), Some(19), false, false), (Watch::Leave, false));
-        assert_eq!(watch(Some((working, ago(10))), Some(30), false, false), (Watch::Leave, false), "a fresh report");
-        assert_eq!(watch(Some((working, ago(60))), Some(1), true, false), (Watch::Leave, true));
+        assert_eq!(watch(Some((working, ago(60))), Some(20), false, false, AGENT_QUIET_SECS), (Watch::Idle, false));
+        assert_eq!(watch(Some((working, ago(60))), Some(19), false, false, AGENT_QUIET_SECS), (Watch::Leave, false));
+        // A harness that reports idle itself: only after ten times as long.
+        assert_eq!(watch(Some((working, ago(60))), Some(30), false, false, AGENT_QUIET_SECS * 10), (Watch::Leave, false));
+        assert_eq!(watch(Some((working, ago(300))), Some(200), false, false, AGENT_QUIET_SECS * 10), (Watch::Idle, false));
+        assert_eq!(watch(Some((working, ago(10))), Some(30), false, false, AGENT_QUIET_SECS), (Watch::Leave, false), "a fresh report");
+        assert_eq!(watch(Some((working, ago(60))), Some(1), true, false, AGENT_QUIET_SECS), (Watch::Leave, true));
         // Idle or never reported: working once it prints at two looks in a row.
-        assert_eq!(watch(Some((idle, ago(60))), Some(1), false, false), (Watch::Leave, true), "one burst: a redraw");
-        assert_eq!(watch(Some((idle, ago(60))), Some(4), true, false), (Watch::Working, true));
-        assert_eq!(watch(Some((idle, ago(60))), Some(5), true, false), (Watch::Leave, false), "older than a poll: the same burst");
-        assert_eq!(watch(None, Some(0), true, false), (Watch::Working, true), "never reported (old hooks, or since a restart)");
-        assert_eq!(watch(Some((idle, ago(3))), Some(0), true, false), (Watch::Leave, false), "the last lines drawn as Stop fires");
+        assert_eq!(watch(Some((idle, ago(60))), Some(1), false, false, AGENT_QUIET_SECS), (Watch::Leave, true), "one burst: a redraw");
+        assert_eq!(watch(Some((idle, ago(60))), Some(4), true, false, AGENT_QUIET_SECS), (Watch::Working, true));
+        assert_eq!(watch(Some((idle, ago(60))), Some(5), true, false, AGENT_QUIET_SECS), (Watch::Leave, false), "older than a poll: the same burst");
+        assert_eq!(watch(None, Some(0), true, false, AGENT_QUIET_SECS), (Watch::Working, true), "never reported (old hooks, or since a restart)");
+        assert_eq!(watch(Some((idle, ago(3))), Some(0), true, false, AGENT_QUIET_SECS), (Watch::Leave, false), "the last lines drawn as Stop fires");
         // Needs you: left alone, printing or not.
-        assert_eq!(watch(Some((needs, ago(60))), Some(0), true, false).0, Watch::Leave);
-        assert_eq!(watch(Some((needs, ago(60))), Some(600), false, false).0, Watch::Leave);
+        assert_eq!(watch(Some((needs, ago(60))), Some(0), true, false, AGENT_QUIET_SECS).0, Watch::Leave);
+        assert_eq!(watch(Some((needs, ago(60))), Some(600), false, false, AGENT_QUIET_SECS).0, Watch::Leave);
         // A session tmux doesn't list (or a failed listing) is unknown, not quiet.
-        assert_eq!(watch(Some((working, ago(60))), None, true, false), (Watch::Leave, false));
-        assert_eq!(watch(None, None, true, false), (Watch::Leave, false));
+        assert_eq!(watch(Some((working, ago(60))), None, true, false, AGENT_QUIET_SECS), (Watch::Leave, false));
+        assert_eq!(watch(None, None, true, false, AGENT_QUIET_SECS), (Watch::Leave, false));
         // Output right after William's own input proves nothing: typing into
         // a prompt and deleting it again is not a turn.
-        assert_eq!(watch(Some((idle, ago(60))), Some(0), true, true), (Watch::Leave, false));
-        assert_eq!(watch(None, Some(0), true, true), (Watch::Leave, false));
-        assert_eq!(watch(Some((working, ago(60))), Some(25), false, true), (Watch::Idle, false), "typing doesn't keep a quiet tab working");
+        assert_eq!(watch(Some((idle, ago(60))), Some(0), true, true, AGENT_QUIET_SECS), (Watch::Leave, false));
+        assert_eq!(watch(None, Some(0), true, true, AGENT_QUIET_SECS), (Watch::Leave, false));
+        assert_eq!(watch(Some((working, ago(60))), Some(25), false, true, AGENT_QUIET_SECS), (Watch::Idle, false), "typing doesn't keep a quiet tab working");
     }
 
     fn engine_with(ids: &[&str]) -> Arc<Engine> {

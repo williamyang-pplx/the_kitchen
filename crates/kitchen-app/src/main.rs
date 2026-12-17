@@ -66,8 +66,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
             let db = kitchen_core::db::Db::open(&db_path)?;
-            let (settings, warnings) = settings::Settings::load(&settings::Settings::path());
-            let engine = engine::Engine::with_settings(cc.egui_ctx.clone(), db, settings)?;
+            let settings_path = settings::Settings::path();
+            let (settings, warnings) = settings::Settings::load(&settings_path);
+            let engine = engine::Engine::with_settings(cc.egui_ctx.clone(), db, settings, settings_path)?;
             for w in warnings {
                 engine.toast_err(w);
             }

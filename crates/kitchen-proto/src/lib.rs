@@ -148,6 +148,9 @@ pub struct TabInfo {
     /// None until the tab's agent reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_state: Option<AgentState>,
+    /// The harness running in the tab (`None`: no agent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 /// What a tab's agent is doing, as its harness last reported it

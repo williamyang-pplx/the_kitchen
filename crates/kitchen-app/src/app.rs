@@ -112,6 +112,8 @@ enum PaletteItem {
     Command(String),
     ReloadPlugins,
     Diagnostics,
+    /// Make this harness the one new tabs run.
+    DefaultHarness(&'static str),
 }
 
 /// What the palette is showing.
@@ -786,6 +788,11 @@ impl KitchenApp {
         let diag = [crate::viewer::vim::VimCmd::NextDiag, crate::viewer::vim::VimCmd::PrevDiag].map(|c| km.hint(Place::Vim, &Cmd::Vim(c), 1)).into_iter().filter(|k| !k.is_empty()).collect::<Vec<_>>().join(" / ");
         items.push((PaletteItem::Diagnostics, ("viewer: diagnostics in this file".into(), diag)));
         items.push((PaletteItem::ReloadPlugins, ("plugins: reload all".into(), format!("{}", kitchen_proto::state_dir().join("plugins").display()))));
+        let default = self.engine.default_harness();
+        let now = kitchen_harness::get(&default).map_or(default.clone(), |h| h.manifest.label.clone());
+        for h in kitchen_harness::all().iter().filter(|h| h.name != default) {
+            items.push((PaletteItem::DefaultHarness(h.name), (format!("harness: open new tabs with {}", h.manifest.label), format!("now: {now}"))));
+        }
         let (kinds, labels): (Vec<PaletteItem>, Vec<(String, String)>) = items.into_iter().unzip();
         let mut picker = crate::viewer::picker::Picker::new("Commands", labels);
         picker.hint = "Run a command, or paste a PR link".into();
@@ -834,6 +841,7 @@ impl KitchenApp {
                             }
                         }
                     }
+                    Some(PaletteItem::DefaultHarness(name)) => self.engine.spawn("default harness", move |e| e.set_default_harness(name)),
                     Some(PaletteItem::Diagnostics) => {
                         if let Some(tab) = self.selected_tab_id() {
                             self.open_side_for(&tab, SideKind::Viewer);

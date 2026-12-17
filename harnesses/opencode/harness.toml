@@ -1,0 +1,11 @@
+# OpenCode (v2). Fields: docs/harnesses.md.
+label = "OpenCode"
+binary = "opencode"
+# OpenCode's TUI runs skills from @-mentions, not / commands; the model loads
+# a skill named in the message.
+skill_prefix = "Use the skill "
+# ⌘⇧A model when the tab has no agent session. Empty: OpenCode's own default
+# (settings.toml: [harnesses.opencode] ask_model = "provider/model").
+ask_model = ""
+# The kitchen plugin reports idle; a quiet pane only idles a tab after a long while.
+quiet_idle = false

@@ -336,12 +336,14 @@ impl Rename {
 
 impl NewTabDialog {
     fn ui(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>) -> DialogOutcome {
+        let default = engine.default_harness();
+        let agent = kitchen_harness::get(&default).map_or(default.as_str(), |h| h.manifest.label.as_str()).to_string();
         let sub = if self.main_checkout {
-            "Claude running in the main checkout, with no worktree or branch of its own."
+            format!("{agent} running in the main checkout, with no worktree or branch of its own.")
         } else {
-            "Its own worktree and branch off the latest origin, with Claude running in it."
+            format!("Its own worktree and branch off the latest origin, with {agent} running in it.")
         };
-        heading(ui, if self.main_checkout { "New read tab" } else { "New edit tab" }, Some(sub));
+        heading(ui, if self.main_checkout { "New read tab" } else { "New edit tab" }, Some(&sub));
         let resp = ui.add(field(&mut self.text, "tab name"));
         if self.first_frame {
             focus_select_all(ui, &resp, &self.text);

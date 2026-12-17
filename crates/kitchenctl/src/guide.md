@@ -41,6 +41,8 @@ kitchenctl tab new --task "AI-123: add retries to the judge client"
 kitchenctl tab new --branch william/x        # continue an existing branch
 kitchenctl tab new --title "retry judge" --prompt-file part-2.md --no-focus   # agent starts on that message
 kitchenctl tab new --read --prompt "why does the relay drop on sleep?"        # read tab (main checkout)
+kitchenctl tab new --harness opencode --prompt "…"   # this tab runs OpenCode, not the default agent
+kitchenctl harness list                     # the harnesses; * is the one new tabs run
 kitchenctl tab send --tab 2 --enter "make test"
 kitchenctl tab read-screen --tab 2 --scrollback 200
 kitchenctl tab send-key --tab 2 C-c
@@ -59,7 +61,10 @@ it runs in the main checkout. When you run it from a kitchen tab, a note
 naming your tab, worktree, branch and plan file is appended, so put what the
 new agent needs into T (what to do, which plan items, what is done already) and
 let it read the rest from your worktree. `--json` prints the new tab's id;
-watch it with `tab read-screen --tab <id>`.
+watch it with `tab read-screen --tab <id>`. The new tab runs the harness new
+tabs run (William's choice, `kitchenctl harness list`), whatever your own tab
+runs; `--harness <name>` picks another for that tab. Tabs message each other
+the same way whatever they run: `kitchenctl tab send --tab <id> --enter "…"`.
 
 ## Planning phase
 

@@ -19,8 +19,9 @@ fn tabs(out: &mut String, tabs: &Value, indent: &str) {
         let mark = if t["selected"].as_bool() == Some(true) { "*" } else { " " };
         let unread = if t["unread"].as_bool() == Some(true) { " ●" } else { "" };
         let state = t["agent_state"].as_str().map(|st| format!(" · {st}")).unwrap_or_default();
+        let harness = t["harness"].as_str().map(|h| format!(", {h}")).unwrap_or_default();
         out.push_str(&format!(
-            "{indent}{mark} tab:{} {}{unread}{state}  (id {}{})\n{indent}    {}\n",
+            "{indent}{mark} tab:{} {}{unread}{state}  (id {}{harness}{})\n{indent}    {}\n",
             s(&t["index"]),
             s(&t["title"]),
             s(&t["id"]),
@@ -95,6 +96,13 @@ pub fn render(method: &str, v: &Value) -> String {
             out.push('\n');
         }
         "plan.path" => out.push_str(&format!("{}\n", s(&v["plan_file"]))),
+        "harness.list" => {
+            for h in v.as_array().into_iter().flatten() {
+                let mark = if h["default"].as_bool() == Some(true) { "*" } else { " " };
+                out.push_str(&format!("{mark} {}  {}\n", s(&h["name"]), s(&h["label"])));
+            }
+        }
+        "harness.use" => out.push_str(&format!("new tabs run {}\n", s(&v["label"]))),
         "plan.comments" => {
             for c in v.as_array().into_iter().flatten() {
                 let range = if c["end_line"].is_null() { s(&c["line"]) } else { format!("{}-{}", s(&c["line"]), s(&c["end_line"])) };

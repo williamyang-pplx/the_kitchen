@@ -77,8 +77,8 @@ pub enum Command {
     /// shows it on the tab and raises "agent finished" / "agent needs you".
     #[command(subcommand)]
     Agent(AgentCmd),
-    /// Tab agents: run a harness's scripts on this host (the kitchen does this; see docs/harnesses.md).
-    #[command(subcommand, hide = true)]
+    /// Tab agents (harnesses): which one new tabs run.
+    #[command(subcommand)]
     Harness(HarnessCmd),
     /// Raise a notification (badges the tab, shows a macOS banner).
     #[command(after_help = "Example:\n  kitchenctl notify --title \"tests green\" --body \"ready for review\"")]
@@ -116,6 +116,16 @@ pub enum Command {
     /// Claude harness helper: "<id>\t<model>" of the agent's session in a worktree.
     #[command(name = "__claude-session", hide = true)]
     ClaudeSession { worktree: String, reported: Option<String> },
+    /// OpenCode harness helper: "<id>\t" of the agent's session in a worktree.
+    #[command(name = "__opencode-session", hide = true)]
+    OpencodeSession { worktree: String, reported: Option<String> },
+    /// OpenCode harness helper: `opencode run --format json` on stdin → the answer.
+    #[command(name = "__opencode-answer", hide = true)]
+    OpencodeAnswer {
+        /// Write the thread's session id here.
+        #[arg(long, value_name = "FILE")]
+        save_session: Option<String>,
+    },
 }
 
 #[derive(Args, Debug, Default, Clone)]
@@ -224,6 +234,9 @@ pub enum TabCmd {
         /// Start a plain shell, no agent.
         #[arg(long, conflicts_with_all = ["prompt", "prompt_file"])]
         no_agent: bool,
+        /// Harness to run in this tab (`claude`, `opencode`, …). Default: the one new tabs run (`kitchenctl harness list`).
+        #[arg(long, conflicts_with_all = ["command", "no_agent"])]
+        harness: Option<String>,
         /// A read tab: the workspace's main checkout, no worktree or branch (like ⌘I).
         #[arg(long, visible_alias = "read", conflicts_with = "branch")]
         main_checkout: bool,
@@ -406,7 +419,13 @@ pub enum AgentCmd {
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum HarnessCmd {
-    /// Start a tab's agent: exec the harness's start.sh.
+    /// List the harnesses; * marks the one new tabs run.
+    List,
+    /// Make new tabs run this harness (like the ⌘⇧P command); saved in ~/.kitchen/settings.toml.
+    #[command(after_help = "Example:\n  kitchenctl harness use opencode")]
+    Use { harness: String },
+    /// Start a tab's agent: exec the harness's start.sh (the kitchen runs this).
+    #[command(hide = true)]
     Start {
         harness: String,
         /// Resume this session.
@@ -419,7 +438,8 @@ pub enum HarnessCmd {
         #[arg(long, value_name = "FILE")]
         prompt_file: Option<String>,
     },
-    /// Answer one ⌘⇧A question (stdin), read-only; --close forgets the thread.
+    /// Answer one ⌘⇧A question (stdin), read-only; --close forgets the thread (the kitchen runs this).
+    #[command(hide = true)]
     Ask {
         harness: String,
         #[arg(long)]
@@ -488,6 +508,8 @@ pub enum Call {
     /// Run a harness's script on this host.
     Harness(HarnessCmd),
     ClaudeSession { worktree: String, reported: Option<String> },
+    OpencodeSession { worktree: String, reported: Option<String> },
+    OpencodeAnswer { save_session: Option<String> },
     /// Nothing to do (exit 0).
     Skip,
 }
@@ -560,7 +582,7 @@ impl Cli {
             },
             Command::Tab(c) => match c {
                 TabCmd::List { target } => api("tab.list", ws(target)),
-                TabCmd::New { task, task_file, prompt, prompt_file, branch, title, command, no_agent, main_checkout, no_focus, target } => {
+                TabCmd::New { task, task_file, prompt, prompt_file, branch, title, command, no_agent, harness, main_checkout, no_focus, target } => {
                     let task = match task_file {
                         Some(f) => Some(read_text(f, stdin)?),
                         None => task.clone(),
@@ -575,7 +597,7 @@ impl Cli {
                             ws(target),
                             json!({
                                 "task": task, "prompt": prompt, "branch": branch, "title": title, "command": command,
-                                "no_agent": no_agent, "main_checkout": main_checkout, "focus": !no_focus,
+                                "no_agent": no_agent, "harness": harness, "main_checkout": main_checkout, "focus": !no_focus,
                             }),
                         ),
                     )
@@ -629,8 +651,12 @@ impl Cli {
             Command::Notify { title, body, target } => api("notify", merge(tab(target), json!({"title": title, "body": body}))),
             Command::Agent(AgentCmd::State { state }) => api("tab.agent_state", json!({"state": state})),
             Command::Agent(AgentCmd::Session { id }) => api("tab.agent_session", json!({"session_id": id})),
+            Command::Harness(HarnessCmd::List) => api("harness.list", json!({})),
+            Command::Harness(HarnessCmd::Use { harness }) => api("harness.use", json!({"name": harness})),
             Command::Harness(c) => Call::Harness(c.clone()),
             Command::ClaudeSession { worktree, reported } => Call::ClaudeSession { worktree: worktree.clone(), reported: reported.clone() },
+            Command::OpencodeSession { worktree, reported } => Call::OpencodeSession { worktree: worktree.clone(), reported: reported.clone() },
+            Command::OpencodeAnswer { save_session } => Call::OpencodeAnswer { save_session: save_session.clone() },
             Command::AgentStopped => {
                 if kitchen_harness::claude::should_notify_on_stop(&stdin()?) {
                     api("tab.agent_state", json!({"state": "idle"}))
@@ -686,6 +712,17 @@ mod tests {
         assert!(Cli::try_parse_from(["kitchenctl", "harness", "ask", "claude", "--thread", "t", "--session", "s"]).is_err(), "--session needs --worktree");
         assert_eq!(api_call(&["agent", "session", "ses_1"]), ("tab.agent_session".into(), json!({"session_id": "ses_1"})));
         assert_eq!(call(&["__claude-session", "/w", "s"]), Call::ClaudeSession { worktree: "/w".into(), reported: Some("s".into()) });
+        assert_eq!(api_call(&["harness", "list"]), ("harness.list".into(), json!({})));
+        assert_eq!(api_call(&["harness", "use", "opencode"]), ("harness.use".into(), json!({"name": "opencode"})));
+    }
+
+    #[test]
+    fn tab_new_with_harness() {
+        let (m, p) = api_call(&["tab", "new", "--harness", "opencode", "--title", "x"]);
+        assert_eq!(m, "tab.create");
+        assert_eq!(p["harness"], "opencode");
+        assert!(Cli::try_parse_from(["kitchenctl", "tab", "new", "--harness", "opencode", "--command", "ls"]).is_err());
+        assert!(Cli::try_parse_from(["kitchenctl", "tab", "new", "--harness", "opencode", "--no-agent"]).is_err());
     }
 
     #[test]

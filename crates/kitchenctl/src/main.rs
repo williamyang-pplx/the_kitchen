@@ -71,6 +71,8 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }),
         Call::ClaudeSession { worktree, reported } => harness::claude_session(&worktree, reported.as_deref()),
+        Call::OpencodeSession { worktree, reported } => harness::opencode_session(&worktree, reported.as_deref()),
+        Call::OpencodeAnswer { save_session } => harness::opencode_answer(save_session.as_deref()),
         Call::Skip => ExitCode::SUCCESS,
         Call::Api { method, params } => {
             let socket = cli.socket.clone().unwrap_or_else(kitchen_proto::default_socket_path);

@@ -72,6 +72,7 @@ mod tests {
             plan_file: String::new(),
             unread: false,
             agent_state: None,
+            harness: None,
         }
     }
 

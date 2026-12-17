@@ -1,5 +1,6 @@
 //! User-tunable settings: the defaults below, under `~/.kitchen/settings.toml`
-//! (read at startup; see docs/harnesses.md).
+//! (read at startup; the ⌘⇧P harness command rewrites `default_harness`;
+//! see docs/harnesses.md).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -80,6 +81,25 @@ impl Settings {
         (settings, warnings)
     }
 
+    /// Set `default_harness` in the settings file at `path`, keeping its other
+    /// keys and comments; creates the file if there is none.
+    pub fn write_default_harness(path: &Path, name: &str) -> anyhow::Result<()> {
+        use anyhow::Context;
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        };
+        let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("{} is not valid TOML", path.display()))?;
+        doc["default_harness"] = toml_edit::value(name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, doc.to_string())?;
+        std::fs::rename(&tmp, path).with_context(|| format!("write {}", path.display()))
+    }
+
     /// Who answers ⌘⇧A questions.
     pub fn ask(&self) -> kitchen_core::ask::AskSettings {
         let models = kitchen_harness::all()
@@ -137,6 +157,21 @@ mod tests {
         assert!(w[0].contains("font_size"), "{w:?}");
         let (_, w) = load(Some("no_such_key = 1\n"));
         assert!(w[0].contains("no_such_key"), "{w:?}");
+    }
+
+    #[test]
+    fn writing_the_default_harness_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        Settings::write_default_harness(&path, "opencode").unwrap();
+        assert_eq!(Settings::load(&path).0.default_harness, "opencode", "a missing file is created");
+        std::fs::write(&path, "# mine\nfont_size = 15.0 # big\ndefault_harness = \"opencode\"\n\n[harnesses.claude]\nask_model = \"opus\"\n").unwrap();
+        Settings::write_default_harness(&path, "claude").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# mine\nfont_size = 15.0 # big\n") && text.contains("ask_model = \"opus\""), "{text}");
+        let (s, w) = Settings::load(&path);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((s.default_harness.as_str(), s.font_size), ("claude", 15.0));
     }
 
     #[test]

@@ -1,10 +1,16 @@
 # Harnesses
 
-A harness is the agent a kitchen tab runs: Claude Code today. Each one is a
+A harness is the agent a kitchen tab runs: Claude Code or OpenCode. Each one is a
 folder, `harnesses/<name>/`, compiled into `kitchenctl` (the
 `kitchen-harness` crate embeds every folder at build time). A tab starts its
 agent with `kitchenctl harness start <name>` on the tab's host, so devboxes
 get every harness with the `kitchenctl` the kitchen uploads to them.
+
+New tabs (⌘T, ⌘I, `kitchenctl tab new`) run one harness, the default. Switch
+it with the ⌘⇧P command "harness: open new tabs with …" or `kitchenctl harness
+use <name>`: it applies at once and is saved as `default_harness` in
+`~/.kitchen/settings.toml`. `kitchenctl tab new --harness <name>` picks
+another for one tab. A revived tab runs the harness it was opened with.
 
 ## What a harness is
 
@@ -56,6 +62,27 @@ The harness reports back from hooks or a plugin that run inside the tab:
   [cli.md](cli.md#agent-state-from-a-harness);
 - `kitchenctl agent session <id>`, the session a revived tab resumes.
 
+## The harnesses
+
+**Claude Code** (`claude`). `start.sh` runs `claude --settings` with
+`settings.json`, whose hooks report the tab's state. ⌘⇧A forks the session
+with `claude -p --resume <id> --fork-session`, without the edit tools; the
+threads are kept in `~/.claude/projects/-kitchen-asks/`.
+
+**OpenCode** (`opencode`, v2). `start.sh` runs `opencode --standalone`, a
+server for the tab alone: OpenCode reads `OPENCODE_CONFIG_CONTENT` in its
+server, and through it the kitchen adds its plugin (`plugin/index.ts`) and
+the kitchen guide (as `instructions`) to your own config. The plugin reports
+working, idle (once the session and its subagents are done) and needs-you
+(a permission or a question, a subagent's too), and the session for a revived
+tab. Resuming takes this worktree's newest session, not OpenCode's
+project-wide `--continue`. ⌘⇧A runs `opencode run --session <id> --fork` with
+the read-only `plan` agent. The planning prompt says "Use the skill
+low-level-plan …": OpenCode reads `~/.claude/skills`, but runs skills from
+@-mentions, not `/` commands. Sign in to a provider first (`opencode auth
+login`); `ask_model` is empty, so ⌘⇧A without a session uses OpenCode's own
+default model.
+
 ## Adding a harness
 
 1. Make `harnesses/<name>/` with a `harness.toml` and `start.sh` (and
@@ -76,10 +103,13 @@ startup, and keys it leaves out keep their defaults. A bad file is reported
 and ignored.
 
 ```toml
-default_harness = "claude"          # the harness new tabs run
+default_harness = "claude"          # the harness new tabs run (⌘⇧P / `kitchenctl harness use` rewrite it)
 
 [harnesses.claude]
 ask_model = "sonnet"                # ⌘⇧A model without an agent session
+
+[harnesses.opencode]
+ask_model = "opencode/big-pickle"   # provider/model; empty: OpenCode's default
 
 # The other keys and their defaults (crates/kitchen-app/src/settings.rs):
 # branch_prefix = "william/"

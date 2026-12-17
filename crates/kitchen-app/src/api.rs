@@ -192,7 +192,7 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
             Ok(json!({
                 "caller": {
                     "workspace": ws.as_ref().map(|w| json!({"id": w.row.id, "name": w.row.name, "host": w.row.host, "repo_path": w.row.repo_path})),
-                    "tab": tab.as_ref().map(|t| json!({"id": t.row.id, "title": t.row.title, "worktree": t.row.worktree, "branch": t.row.branch, "plan_file": t.row.plan_file()})),
+                    "tab": tab.as_ref().map(|t| json!({"id": t.row.id, "title": t.row.title, "worktree": t.row.worktree, "branch": t.row.branch, "plan_file": t.row.plan_file(), "harness": t.row.harness})),
                 },
                 "focused": {
                     "workspace": selected.as_ref().map(|w| w.row.id.clone()),
@@ -296,6 +296,21 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
             let row = engine.create_tab(&ws, a.opts)?;
             Ok(json!({"id": row.id, "workspace": ws, "title": row.title, "worktree": row.worktree,
                       "branch": row.branch, "tmux_session": row.tmux_session, "plan_file": row.plan_file()}))
+        }
+        "harness.list" => {
+            let default = engine.default_harness();
+            let list: Vec<_> = kitchen_harness::all().iter().map(|h| json!({"name": h.name, "label": h.manifest.label, "default": h.name == default})).collect();
+            Ok(json!(list))
+        }
+        "harness.use" => {
+            #[derive(Deserialize)]
+            struct P {
+                name: String,
+            }
+            let a: P = p(params)?;
+            engine.set_default_harness(&a.name)?;
+            let h = kitchen_harness::get_or_err(&a.name)?;
+            Ok(json!({"name": h.name, "label": h.manifest.label}))
         }
         "tab.agent_session" => {
             #[derive(Deserialize)]

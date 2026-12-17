@@ -5,6 +5,7 @@
 //! runs the scripts (`kitchenctl harness …`). See docs/harnesses.md.
 
 pub mod claude;
+pub mod opencode;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -118,7 +119,8 @@ mod tests {
         }
         assert!(get("claude").unwrap().can_ask());
         assert_eq!(get("claude").unwrap().invoke_skill("low-level-plan"), "/low-level-plan ");
-        assert!(get_or_err("nope").err().unwrap().to_string().contains("there are: claude"));
+        assert!(get_or_err("nope").err().unwrap().to_string().contains("there are: claude, opencode"));
+        assert!(get("opencode").unwrap().can_ask() && get("opencode").unwrap().manifest.ask_model.is_empty());
     }
 
     #[test]

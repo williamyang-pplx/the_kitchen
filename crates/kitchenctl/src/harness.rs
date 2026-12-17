@@ -16,6 +16,7 @@ use crate::cli::HarnessCmd;
 pub fn run(cmd: &HarnessCmd) -> Result<ExitCode> {
     let name = match cmd {
         HarnessCmd::Start { harness, .. } | HarnessCmd::Ask { harness, .. } => harness,
+        HarnessCmd::List | HarnessCmd::Use { .. } => bail!("`harness list` and `harness use` go to the app"),
     };
     let h = kitchen_harness::get_or_err(name)?;
     let dir = h.materialize(&kitchen_proto::state_dir().join("harnesses"))?;
@@ -30,6 +31,7 @@ pub fn run(cmd: &HarnessCmd) -> Result<ExitCode> {
             set_or_remove(&mut c, "KITCHEN_PROMPT_FILE", prompt_file.as_deref());
             Err(c.exec()).context("start.sh")
         }
+        HarnessCmd::List | HarnessCmd::Use { .. } => unreachable!("handled above"),
         HarnessCmd::Ask { thread, worktree, session, model, follow_up, close, .. } => {
             if !*close && !h.can_ask() {
                 bail!("{} doesn't answer questions", h.manifest.label);
@@ -147,6 +149,50 @@ pub fn claude_session(worktree: &str, reported: Option<&str>) -> ExitCode {
         println!("{}\t{}", s.id, s.model.unwrap_or_default());
     }
     ExitCode::SUCCESS
+}
+
+/// `kitchenctl __opencode-session <worktree> [reported]`: "<id>\t" of the
+/// OpenCode session there (the kitchen's ⌘⇧A threads left out), or nothing.
+pub fn opencode_session(worktree: &str, reported: Option<&str>) -> ExitCode {
+    let out = Command::new("opencode").args(["session", "list", "--standalone", "-n", "50", "--format", "json"]).current_dir(worktree).stderr(Stdio::null()).output();
+    let Ok(out) = out.map_err(|e| eprintln!("kitchenctl: opencode: {e}")) else { return ExitCode::from(1) };
+    let threads = kitchen_proto::state_dir().join("asks/opencode");
+    let skip: Vec<String> = std::fs::read_dir(&threads)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "session"))
+        .filter_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()))
+        .collect();
+    if let Some(id) = kitchen_harness::opencode::session_for(&String::from_utf8_lossy(&out.stdout), worktree, reported, &skip) {
+        println!("{id}\t");
+    }
+    ExitCode::SUCCESS
+}
+
+/// `kitchenctl __opencode-answer [--save-session F]`: the answer in
+/// `opencode run --format json` (stdin) on stdout, and its session id in F.
+pub fn opencode_answer(save_session: Option<&str>) -> ExitCode {
+    let mut lines = String::new();
+    if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut lines) {
+        eprintln!("kitchenctl: {e}");
+        return ExitCode::from(1);
+    }
+    match kitchen_harness::opencode::answer_from_json(&lines) {
+        Ok((session, answer)) => {
+            if let (Some(file), Some(id)) = (save_session, session)
+                && let Err(e) = std::fs::write(file, id)
+            {
+                eprintln!("kitchenctl: {file}: {e}");
+            }
+            println!("{answer}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e:#}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 #[cfg(test)]

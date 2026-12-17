@@ -100,9 +100,11 @@ scripts/build-cli-linux.sh      # just the devbox binaries (needs cargo-zigbuild
 scripts/screenshots.sh [DIR]    # PNGs of every view, from a hidden, isolated test kitchen
 ```
 
-Needs `git`, `tmux` and the default harness's binary (`claude`) on each
-host; tabs run the harness `default_harness` in `~/.kitchen/settings.toml`
-names ([docs/harnesses.md](docs/harnesses.md)). State is
+Needs `git`, `tmux` and the harness's binary (`claude`, or `opencode`) on
+each host. New tabs run one harness, Claude Code or OpenCode: switch it with
+the ⌘⇧P command "harness: open new tabs with …" or `kitchenctl harness use
+opencode`, which saves `default_harness` in `~/.kitchen/settings.toml`
+([docs/harnesses.md](docs/harnesses.md)). State is
 in `~/.kitchen` (`KITCHEN_STATE_DIR` overrides it for an isolated test
 kitchen; `KITCHEN_HIDDEN=1` keeps a test kitchen off the screen, see
 [docs/testing.md](docs/testing.md)). Tabs are tmux sessions on the kitchen's own server:

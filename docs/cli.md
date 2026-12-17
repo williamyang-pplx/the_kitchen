@@ -64,7 +64,7 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `workspace read [-w W \| --all]` | `workspace.mark_read` | clears the yellow unread dots; marks the tabs' notifications read |
 | `workspace bootstrap [-w W]` | `workspace.bootstrap` | pull dotfiles, relink skills, install kitchenctl, start relay |
 | `tab list [-w W]` | `tab.list` | with each tab's agent state |
-| `tab new [--task T\|--task-file F\|--prompt T\|--prompt-file F] [--branch B\|--read] [--title T] [--command C] [--no-agent] [--no-focus] [-w W]` | `tab.create` | own worktree + new branch off fresh origin, or `--branch` (fetched; a tab on it is reused), or `--read` (`--main-checkout`): the main checkout; `--task` starts `/low-level-plan`, `--prompt` starts the agent on that message (from a kitchen tab, with a note naming the calling tab) |
+| `tab new [--task T\|--task-file F\|--prompt T\|--prompt-file F] [--branch B\|--read] [--title T] [--command C] [--no-agent] [--harness H] [--no-focus] [-w W]` | `tab.create` | own worktree + new branch off fresh origin, or `--branch` (fetched; a tab on it is reused), or `--read` (`--main-checkout`): the main checkout; `--task` starts the low-level-plan skill, `--prompt` starts the agent on that message (from a kitchen tab, with a note naming the calling tab); the agent is the harness new tabs run, or `--harness` |
 | `tab select T [-w W]` | `tab.select` | ⌘1…⌘8, ⌘9 last tab |
 | `tab rename TITLE [-t T]` | `tab.rename` | |
 | `tab close [-t T]` | `tab.close` | ends the tmux session; worktree stays |
@@ -87,6 +87,8 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `plan resolve ID` | `plan.resolve` | |
 | `agent state working\|idle\|needs-you` | `tab.agent_state` | the caller tab's agent state; idle and needs-you raise "agent finished" / "agent needs you" |
 | `agent session ID` | `tab.agent_session` | the caller tab's agent session, which a revived tab resumes |
+| `harness list` | `harness.list` | the harnesses ([harnesses.md](harnesses.md)); `*` marks the one new tabs run |
+| `harness use NAME` | `harness.use` | make new tabs run NAME, as the ⌘⇧P command does; saved as `default_harness` in `~/.kitchen/settings.toml` |
 | `notify --title T [--body B] [-t T]` | `notify` | badge + macOS banner; harness hooks report `agent state` instead |
 | `notifications [--unread] [--limit N]` | `notification.list` | |
 | `debug screenshot PATH` | `debug.screenshot` | PNG of the window (works for a hidden kitchen too, see [testing.md](testing.md)) |
@@ -97,7 +99,9 @@ which run a tab's harness on its host ([harnesses.md](harnesses.md)); the
 Claude Code Stop hooks `__agent-stopped` (reports the agent idle unless
 background subagents are still running) and `__agent-session` (records the
 session a revived tab resumes), which read the hook's JSON on stdin; and
-`__claude-session`, which finds a worktree's Claude Code session for ⌘⇧A.
+`__claude-session` and `__opencode-session`, which find a worktree's
+session for ⌘⇧A, and `__opencode-answer`, which reads `opencode run --format
+json`.
 
 ## Agent state from a harness
 
