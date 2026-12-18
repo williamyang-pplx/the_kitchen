@@ -869,7 +869,6 @@ impl KitchenApp {
     fn sidebar(&mut self, ui: &mut Ui) {
         let workspaces = self.engine.workspaces();
         let selected = self.engine.state().selected.clone();
-        let pinned_count = workspaces.iter().filter(|w| w.row.pinned).count();
         let header = |ui: &mut Ui, text: &str| {
             ui.add_space(theme::SPACE_M);
             ui.horizontal(|ui| {
@@ -883,11 +882,11 @@ impl KitchenApp {
             // (index, released this frame) of the row being dragged.
             let mut drag: Option<(usize, bool)> = None;
             for (i, ws) in workspaces.iter().enumerate() {
-                // Pinned workspaces get their own group above the rest.
-                if i == 0 {
-                    header(ui, if pinned_count > 0 { "Pinned" } else { "Workspaces" });
-                } else if i == pinned_count {
-                    header(ui, "Workspaces");
+                // A header above each group: pinned, the rest, then the
+                // service devboxes at the bottom.
+                let group = ws.row.group();
+                if i == 0 || workspaces[i - 1].row.group() != group {
+                    header(ui, group_title(group));
                 }
                 let is_sel = selected.as_deref() == Some(&ws.row.id);
                 let (status, status_color) = match (&ws.error, &ws.status) {
@@ -953,9 +952,18 @@ impl KitchenApp {
                         }
                         ui.close();
                     }
-                    let pin_label = if ws.row.pinned { "Unpin" } else { "Pin to top" };
-                    if ui.button(pin_label).clicked_by(egui::PointerButton::Primary) {
-                        if let Err(e) = self.engine.set_workspace_pinned(&ws.row.id, !ws.row.pinned) {
+                    if !ws.row.service {
+                        let pin_label = if ws.row.pinned { "Unpin" } else { "Pin to top" };
+                        if ui.button(pin_label).clicked_by(egui::PointerButton::Primary) {
+                            if let Err(e) = self.engine.set_workspace_pinned(&ws.row.id, !ws.row.pinned) {
+                                self.engine.toast_err(format!("{e:#}"));
+                            }
+                            ui.close();
+                        }
+                    }
+                    let service_label = if ws.row.service { "Move out of services" } else { "Move to services" };
+                    if ui.button(service_label).clicked_by(egui::PointerButton::Primary) {
+                        if let Err(e) = self.engine.set_workspace_service(&ws.row.id, !ws.row.service) {
                             self.engine.toast_err(format!("{e:#}"));
                         }
                         ui.close();
@@ -972,10 +980,10 @@ impl KitchenApp {
                 });
             }
             // Drag-to-reorder; drops stay inside the dragged workspace's
-            // group (pinned or unpinned).
+            // group (pinned, the rest, or services).
             if let Some((from, released)) = drag {
-                let pinned = workspaces[from].row.pinned;
-                let clamp = |slot: usize| if pinned { slot.min(pinned_count) } else { slot.clamp(pinned_count, rects.len()) };
+                let range = crate::engine::group_range(workspaces.iter().map(|w| w.row.group()), workspaces[from].row.group());
+                let clamp = |slot: usize| slot.clamp(range.start, range.end);
                 self.reorder(ui, &rects, false, (from, released), clamp, |slot| self.engine.move_workspace(&workspaces[from].row.id, slot));
             }
             if workspaces.is_empty() {
@@ -1536,6 +1544,15 @@ fn tab_mark(tab: &Tab) -> Option<Mark> {
 
 /// A workspace's mark: the most urgent of its tabs' marks. Built on
 /// [`tab_mark`], so a tab and its workspace never disagree.
+/// The sidebar header of a workspace group.
+fn group_title(group: kitchen_core::db::WorkspaceGroup) -> &'static str {
+    match group {
+        kitchen_core::db::WorkspaceGroup::Pinned => "Pinned",
+        kitchen_core::db::WorkspaceGroup::Workspaces => "Workspaces",
+        kitchen_core::db::WorkspaceGroup::Services => "Services",
+    }
+}
+
 fn workspace_mark(tabs: &[Tab]) -> Option<Mark> {
     tabs.iter().filter_map(tab_mark).min()
 }

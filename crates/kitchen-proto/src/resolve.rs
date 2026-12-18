@@ -86,6 +86,7 @@ mod tests {
             repo_path: "/repo".into(),
             github_slug: None,
             default_branch: None,
+            service: false,
             selected,
             tabs,
         };

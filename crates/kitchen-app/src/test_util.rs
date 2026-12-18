@@ -76,7 +76,7 @@ pub fn engine(host: &str, wt: &str, tabs: &[&str]) -> (egui::Context, Arc<Engine
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);
     let db = Db::open_in_memory().unwrap();
-    let ws = WorkspaceRow { id: "w".into(), name: "w".into(), host: host.into(), repo_path: wt.into(), github_slug: None, default_branch: Some("main".into()), position: 0, pinned: false };
+    let ws = WorkspaceRow { id: "w".into(), name: "w".into(), host: host.into(), repo_path: wt.into(), github_slug: None, default_branch: Some("main".into()), position: 0, pinned: false, service: false };
     db.insert_workspace(&ws).unwrap();
     for (i, id) in tabs.iter().enumerate() {
         let tab = TabRow { id: id.to_string(), workspace_id: "w".into(), title: id.to_string(), worktree: wt.into(), branch: None, tmux_session: id.to_string(), position: i as i64, harness: Some("claude".into()), agent_session: None };

@@ -126,6 +126,9 @@ pub struct WorkspaceInfo {
     pub github_slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    /// A devbox that serves the kitchen, listed under Services.
+    #[serde(default)]
+    pub service: bool,
     pub selected: bool,
     pub tabs: Vec<TabInfo>,
 }

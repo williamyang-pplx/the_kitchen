@@ -8,7 +8,9 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   latest dotfiles from `github.com/williamyang-pplx/dotfiles`, links skills
   from it, points `~/.bazelrc` at its `bazelrc` (the shared Bazel remote
   cache, on the mac too), and installs `kitchenctl`. Drag workspaces to reorder them;
-  right-click → Pin to top keeps one above the rest.
+  right-click → Pin to top keeps one above the rest, and → Move to services
+  puts a devbox that serves the kitchen (an inference gateway, say) in the
+  Services section at the bottom (`kitchenctl workspace service -w W`).
 - **Tabs**: one PR each, in a fresh worktree + branch cut from
   `origin/<default>` as last fetched (a background fetch every 5 minutes and
   when ⌘T opens, so ⌘T never waits on the network). Given a task, the agent starts with `/low-level-plan` and

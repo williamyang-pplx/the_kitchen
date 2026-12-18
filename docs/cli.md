@@ -57,9 +57,10 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `rpc <method> [json]` | any | raw call |
 | `workspace list` / `ls` | `workspace.list` | workspaces with tabs |
 | `workspace current` | `workspace.current` | |
-| `workspace new --repo P [--host H] [--name N]` | `workspace.create` | `--host` = `local` or an ssh alias; bootstraps the host in the background |
+| `workspace new --repo P [--host H] [--name N] [--service]` | `workspace.create` | `--host` = `local` or an ssh alias; bootstraps the host in the background; `--service` lists it under Services |
 | `workspace select W` / `next` / `prev` | `workspace.select` / `.next` / `.prev` | ⌘J / ⌘K |
 | `workspace rename NAME [-w W]` | `workspace.rename` | |
+| `workspace service [-w W] [--off]` | `workspace.set_service` | move a workspace into Services, the sidebar's bottom section for devboxes that serve the kitchen; `--off` moves it back |
 | `workspace close W` | `workspace.close` | ends tmux sessions; repo + worktrees stay |
 | `workspace read [-w W \| --all]` | `workspace.mark_read` | clears the yellow unread dots; marks the tabs' notifications read |
 | `workspace bootstrap [-w W]` | `workspace.bootstrap` | pull dotfiles, relink skills, install kitchenctl, start relay |

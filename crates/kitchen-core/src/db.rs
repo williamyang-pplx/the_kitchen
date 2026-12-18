@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
     default_branch TEXT,
     position       INTEGER NOT NULL,
     pinned         INTEGER NOT NULL DEFAULT 0,  -- pinned workspaces sort to the top of the sidebar
+    service        INTEGER NOT NULL DEFAULT 0,  -- service workspaces (devboxes that serve the kitchen) sort to the bottom
     created_at     INTEGER NOT NULL
 );
 
@@ -100,6 +101,32 @@ pub struct WorkspaceRow {
     pub default_branch: Option<String>,
     pub position: i64,
     pub pinned: bool,
+    /// A devbox that serves the kitchen (e.g. an inference gateway): listed
+    /// last, under Services. Never also pinned.
+    pub service: bool,
+}
+
+/// The sidebar group a workspace is listed in, in sidebar order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WorkspaceGroup {
+    Pinned,
+    Workspaces,
+    Services,
+}
+
+impl WorkspaceRow {
+    pub fn group(&self) -> WorkspaceGroup {
+        match (self.service, self.pinned) {
+            (true, _) => WorkspaceGroup::Services,
+            (false, true) => WorkspaceGroup::Pinned,
+            (false, false) => WorkspaceGroup::Workspaces,
+        }
+    }
+
+    pub fn set_group(&mut self, group: WorkspaceGroup) {
+        self.pinned = group == WorkspaceGroup::Pinned;
+        self.service = group == WorkspaceGroup::Services;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +198,7 @@ fn workspace_from(r: &Row) -> rusqlite::Result<WorkspaceRow> {
         default_branch: r.get(5)?,
         position: r.get(6)?,
         pinned: r.get(7)?,
+        service: r.get(8)?,
     })
 }
 
@@ -203,7 +231,7 @@ fn plan_comment_from(r: &Row) -> rusqlite::Result<PlanComment> {
     })
 }
 
-const WS_COLS: &str = "id, name, host, repo_path, github_slug, default_branch, position, pinned";
+const WS_COLS: &str = "id, name, host, repo_path, github_slug, default_branch, position, pinned, service";
 const TAB_COLS: &str = "id, workspace_id, title, worktree, branch, tmux_session, position, harness, agent_session";
 const PC_COLS: &str = "id, tab_id, line, end_line, quote, body, plan_path, state, created_at, resolved_at";
 
@@ -229,6 +257,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     let added = [
         ("workspaces", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+        ("workspaces", "service", "INTEGER NOT NULL DEFAULT 0"),
         ("tabs", "agent_session", "TEXT"),
         ("plan_comments", "plan_path", "TEXT"),
     ];
@@ -267,15 +296,15 @@ impl Db {
     // ------------------------------------------------------------ workspaces
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceRow>> {
-        let mut st = self.conn.prepare(&format!("SELECT {WS_COLS} FROM workspaces ORDER BY pinned DESC, position, created_at"))?;
+        let mut st = self.conn.prepare(&format!("SELECT {WS_COLS} FROM workspaces ORDER BY service, pinned DESC, position, created_at"))?;
         Ok(st.query_map([], workspace_from)?.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn insert_workspace(&self, w: &WorkspaceRow) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO workspaces (id, name, host, repo_path, github_slug, default_branch, position, pinned, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![w.id, w.name, w.host, w.repo_path, w.github_slug, w.default_branch, w.position, w.pinned, now()],
+            "INSERT INTO workspaces (id, name, host, repo_path, github_slug, default_branch, position, pinned, service, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![w.id, w.name, w.host, w.repo_path, w.github_slug, w.default_branch, w.position, w.pinned, w.service, now()],
         )?;
         Ok(())
     }
@@ -283,17 +312,18 @@ impl Db {
     pub fn update_workspace(&self, w: &WorkspaceRow) -> Result<()> {
         self.conn.execute(
             "UPDATE workspaces SET name = ?2, host = ?3, repo_path = ?4, github_slug = ?5, default_branch = ?6, position = ?7,
-             pinned = ?8 WHERE id = ?1",
-            params![w.id, w.name, w.host, w.repo_path, w.github_slug, w.default_branch, w.position, w.pinned],
+             pinned = ?8, service = ?9 WHERE id = ?1",
+            params![w.id, w.name, w.host, w.repo_path, w.github_slug, w.default_branch, w.position, w.pinned, w.service],
         )?;
         Ok(())
     }
 
-    /// Persist a new sidebar order: each workspace's position and pin state, atomically.
-    pub fn reorder_workspaces(&self, order: &[(String, i64, bool)]) -> Result<()> {
+    /// Persist a new sidebar order: each workspace's position and group, atomically.
+    pub fn reorder_workspaces(&self, order: &[(String, i64, WorkspaceGroup)]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        for (id, position, pinned) in order {
-            tx.execute("UPDATE workspaces SET position = ?2, pinned = ?3 WHERE id = ?1", params![id, position, pinned])?;
+        for (id, position, group) in order {
+            let (pinned, service) = (*group == WorkspaceGroup::Pinned, *group == WorkspaceGroup::Services);
+            tx.execute("UPDATE workspaces SET position = ?2, pinned = ?3, service = ?4 WHERE id = ?1", params![id, position, pinned, service])?;
         }
         tx.commit()?;
         Ok(())
@@ -496,6 +526,7 @@ mod tests {
             default_branch: Some("main".into()),
             position: pos,
             pinned: false,
+            service: false,
         }
     }
 
@@ -533,8 +564,12 @@ mod tests {
         let order = |db: &Db| db.workspaces().unwrap().into_iter().map(|w| w.id).collect::<Vec<_>>();
         db.update_workspace(&WorkspaceRow { pinned: true, ..ws("c", 2) }).unwrap();
         assert_eq!(order(&db), ["c", "a", "b"]);
-        db.reorder_workspaces(&[("b".into(), 0, false), ("a".into(), 1, false), ("c".into(), 2, false)]).unwrap();
+        db.reorder_workspaces(&[("b".into(), 0, WorkspaceGroup::Workspaces), ("a".into(), 1, WorkspaceGroup::Workspaces), ("c".into(), 2, WorkspaceGroup::Workspaces)]).unwrap();
         assert_eq!(order(&db), ["b", "a", "c"]);
+        // Services sort last, whatever their position; pinned ones first.
+        db.reorder_workspaces(&[("b".into(), 0, WorkspaceGroup::Services), ("a".into(), 1, WorkspaceGroup::Workspaces), ("c".into(), 2, WorkspaceGroup::Pinned)]).unwrap();
+        assert_eq!(order(&db), ["c", "a", "b"]);
+        assert_eq!(db.workspaces().unwrap().iter().map(|w| w.group()).collect::<Vec<_>>(), [WorkspaceGroup::Pinned, WorkspaceGroup::Workspaces, WorkspaceGroup::Services]);
     }
 
     #[test]

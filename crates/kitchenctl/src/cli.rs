@@ -164,6 +164,9 @@ pub enum WorkspaceCmd {
         host: String,
         #[arg(long, default_value = "")]
         name: String,
+        /// A service workspace: a devbox that serves the kitchen, listed under Services.
+        #[arg(long)]
+        service: bool,
     },
     /// Focus a workspace.
     Select { workspace: String },
@@ -174,6 +177,15 @@ pub enum WorkspaceCmd {
     /// Rename a workspace.
     Rename {
         name: String,
+        #[command(flatten)]
+        target: WsTarget,
+    },
+    /// Move a workspace into Services, the sidebar's bottom section for devboxes that serve the kitchen (`--off`: back out).
+    #[command(after_help = "Examples:\n  kitchenctl workspace service -w llm-api-wire\n  kitchenctl workspace service -w llm-api-wire --off")]
+    Service {
+        /// Move it back to the plain workspaces.
+        #[arg(long)]
+        off: bool,
         #[command(flatten)]
         target: WsTarget,
     },
@@ -571,11 +583,12 @@ impl Cli {
             Command::Workspace(c) => match c {
                 WorkspaceCmd::List => api("workspace.list", json!({})),
                 WorkspaceCmd::Current => api("workspace.current", json!({})),
-                WorkspaceCmd::New { repo, host, name } => api("workspace.create", json!({"repo": repo, "host": host, "name": name})),
+                WorkspaceCmd::New { repo, host, name, service } => api("workspace.create", json!({"repo": repo, "host": host, "name": name, "service": service})),
                 WorkspaceCmd::Select { workspace } => api("workspace.select", json!({"workspace": workspace})),
                 WorkspaceCmd::Next => api("workspace.next", json!({})),
                 WorkspaceCmd::Prev => api("workspace.prev", json!({})),
                 WorkspaceCmd::Rename { name, target } => api("workspace.rename", merge(ws(target), json!({"name": name}))),
+                WorkspaceCmd::Service { off, target } => api("workspace.set_service", merge(ws(target), json!({"service": !off}))),
                 WorkspaceCmd::Close { workspace } => api("workspace.close", json!({"workspace": workspace})),
                 WorkspaceCmd::Read { target, all } => api("workspace.mark_read", merge(ws(target), json!({"all": all}))),
                 WorkspaceCmd::Bootstrap { target } => api("workspace.bootstrap", ws(target)),
@@ -804,7 +817,14 @@ mod tests {
     fn workspace_new_defaults_local() {
         let (m, p) = api_call(&["workspace", "new", "--repo", "~/air"]);
         assert_eq!(m, "workspace.create");
-        assert_eq!(p, json!({"repo": "~/air", "host": "local", "name": ""}));
+        assert_eq!(p, json!({"repo": "~/air", "host": "local", "name": "", "service": false}));
+        assert_eq!(api_call(&["workspace", "new", "--repo", "~/agi", "--host", "box", "--service"]).1["service"], true);
+    }
+
+    #[test]
+    fn workspace_service_moves_in_and_out() {
+        assert_eq!(api_call(&["workspace", "service", "-w", "gw"]), ("workspace.set_service".into(), json!({"workspace": "gw", "service": true})));
+        assert_eq!(api_call(&["workspace", "service", "--off"]), ("workspace.set_service".into(), json!({"service": false})));
     }
 
     #[test]

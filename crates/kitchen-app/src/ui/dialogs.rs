@@ -244,7 +244,7 @@ impl NewWorkspace {
 
         let (name, host, repo) = (self.name.clone(), host.alias.clone(), self.repo.clone());
         buttons(ui, "Create", !repo.trim().is_empty(), || {
-            engine.spawn("new workspace", move |e| e.create_workspace(&name, &host, &repo).map(|_| ()));
+            engine.spawn("new workspace", move |e| e.create_workspace(&name, &host, &repo, false).map(|_| ()));
         })
     }
 

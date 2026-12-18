@@ -59,8 +59,9 @@ pub fn render(method: &str, v: &Value) -> String {
         "workspace.list" => {
             for w in v.as_array().into_iter().flatten() {
                 let mark = if w["selected"].as_bool() == Some(true) { "*" } else { " " };
+                let service = if w["service"].as_bool() == Some(true) { " · service" } else { "" };
                 out.push_str(&format!(
-                    "{mark} workspace:{} {}  [{}] {}  (id {})\n",
+                    "{mark} workspace:{} {}  [{}{service}] {}  (id {})\n",
                     s(&w["index"]),
                     s(&w["name"]),
                     s(&w["host"]),

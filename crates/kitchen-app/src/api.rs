@@ -217,10 +217,12 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
                 #[serde(default)]
                 host: String,
                 repo: String,
+                #[serde(default)]
+                service: bool,
             }
             let a: P = p(params)?;
-            let row = engine.create_workspace(&a.name, &a.host, &a.repo)?;
-            Ok(json!({"id": row.id, "name": row.name, "host": row.host, "repo_path": row.repo_path}))
+            let row = engine.create_workspace(&a.name, &a.host, &a.repo, a.service)?;
+            Ok(json!({"id": row.id, "name": row.name, "host": row.host, "repo_path": row.repo_path, "service": row.service}))
         }
         "workspace.select" => {
             let t: Target = p(params)?;
@@ -242,6 +244,17 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
             let id = engine.resolve_workspace(a.workspace.as_deref(), caller)?;
             engine.rename_workspace(&id, &a.name)?;
             Ok(json!({"id": id}))
+        }
+        "workspace.set_service" => {
+            #[derive(Deserialize)]
+            struct P {
+                workspace: Option<String>,
+                service: bool,
+            }
+            let a: P = p(params)?;
+            let id = engine.resolve_workspace(a.workspace.as_deref(), caller)?;
+            engine.set_workspace_service(&id, a.service)?;
+            Ok(json!({"id": id, "service": a.service}))
         }
         "workspace.close" => {
             let t: Target = p(params)?;

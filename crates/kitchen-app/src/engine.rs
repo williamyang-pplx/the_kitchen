@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use kitchen_core::db::{Db, PlanComment, TabRow, WorkspaceRow};
+use kitchen_core::db::{Db, PlanComment, TabRow, WorkspaceGroup, WorkspaceRow};
 use kitchen_core::git::{Checkout, Listing, ListingMemo, Repo, branch_refspec};
 use kitchen_core::host::Host;
 use kitchen_core::tmux::{self, Tmux};
@@ -665,6 +665,7 @@ impl Engine {
                 repo_path: w.row.repo_path.clone(),
                 github_slug: w.row.github_slug.clone(),
                 default_branch: w.row.default_branch.clone(),
+                service: w.row.service,
                 selected: st.selected.as_deref() == Some(&w.row.id),
                 tabs: tab_infos(w),
             })
@@ -675,7 +676,9 @@ impl Engine {
 
     /// Create a workspace for `repo_path` on `host` ("local" or an ssh alias).
     /// Verifies the repo, then bootstraps the host in the background.
-    pub fn create_workspace(self: &Arc<Self>, name: &str, host: &str, repo_path: &str) -> Result<WorkspaceRow> {
+    /// Add a workspace; a `service` one (a devbox that serves the kitchen)
+    /// goes to the bottom of the sidebar, under Services.
+    pub fn create_workspace(self: &Arc<Self>, name: &str, host: &str, repo_path: &str, service: bool) -> Result<WorkspaceRow> {
         let h = Host::parse(host);
         let repo_path = h.expand_home(repo_path.trim())?;
         let repo_path = repo_path.trim_end_matches('/').to_string();
@@ -704,6 +707,7 @@ impl Engine {
                 default_branch,
                 position: st.workspaces.iter().map(|w| w.row.position).max().unwrap_or(0) + 1,
                 pinned: false,
+                service,
             }
         };
         self.db().insert_workspace(&row)?;
@@ -718,7 +722,8 @@ impl Engine {
                 pending: Vec::new(),
             });
         }
-        self.tabs_changed();
+        // Last in its group: a plain workspace stays above the services.
+        self.rearrange_workspace(&row.id, |_, group| group.end, None)?;
         self.select_workspace(&row.id);
         let id = row.id.clone();
         self.spawn("bootstrap", move |me| me.bootstrap_workspace(&id));
@@ -894,8 +899,8 @@ impl Engine {
     }
 
     /// Sidebar drag: move workspace `id` to insertion slot `to` (0..=len, in
-    /// the current order). Pinned and unpinned workspaces each stay in their
-    /// own group, so a drop past the boundary lands at the group's edge.
+    /// the current order). Each group (pinned, workspaces, services) keeps its
+    /// own, so a drop past a boundary lands at the group's edge.
     pub fn move_workspace(self: &Arc<Self>, id: &str, to: usize) -> Result<()> {
         self.rearrange_workspace(id, |from, _| if to > from { to - 1 } else { to }, None)
     }
@@ -903,28 +908,35 @@ impl Engine {
     /// Pin a workspace (it joins the bottom of the pinned group at the top of
     /// the sidebar) or unpin it (it becomes the first unpinned workspace).
     pub fn set_workspace_pinned(self: &Arc<Self>, id: &str, pinned: bool) -> Result<()> {
-        self.rearrange_workspace(id, |_, pinned_count| pinned_count, Some(pinned))
+        let group = if pinned { WorkspaceGroup::Pinned } else { WorkspaceGroup::Workspaces };
+        self.rearrange_workspace(id, |_, group| if pinned { group.end } else { group.start }, Some(group))
     }
 
-    /// Remove `id`, optionally change its pin state, re-insert it at
-    /// `slot(from, pinned_count_without_it)` clamped to its group, then persist
-    /// every position.
-    fn rearrange_workspace(self: &Arc<Self>, id: &str, slot: impl FnOnce(usize, usize) -> usize, pinned: Option<bool>) -> Result<()> {
+    /// Move a workspace into Services (the bottom of the sidebar, last there)
+    /// or back out (the last of the plain workspaces, just above Services).
+    pub fn set_workspace_service(self: &Arc<Self>, id: &str, service: bool) -> Result<()> {
+        let group = if service { WorkspaceGroup::Services } else { WorkspaceGroup::Workspaces };
+        self.rearrange_workspace(id, |_, group| group.end, Some(group))
+    }
+
+    /// Remove `id`, optionally move it to another group, re-insert it at
+    /// `slot(from, its group's range without it)` clamped to that range, then
+    /// persist every position.
+    fn rearrange_workspace(self: &Arc<Self>, id: &str, slot: impl FnOnce(usize, std::ops::Range<usize>) -> usize, group: Option<WorkspaceGroup>) -> Result<()> {
         let order = {
             let mut st = self.state();
             let from = st.workspaces.iter().position(|w| w.row.id == id).context("no such workspace")?;
             let mut ws = st.workspaces.remove(from);
-            if let Some(p) = pinned {
-                ws.row.pinned = p;
+            if let Some(g) = group {
+                ws.row.set_group(g);
             }
-            let pinned_count = st.workspaces.iter().filter(|w| w.row.pinned).count();
-            let to = slot(from, pinned_count);
-            let to = if ws.row.pinned { to.min(pinned_count) } else { to.clamp(pinned_count, st.workspaces.len()) };
+            let range = group_range(st.workspaces.iter().map(|w| w.row.group()), ws.row.group());
+            let to = slot(from, range.clone()).clamp(range.start, range.end);
             st.workspaces.insert(to, ws);
             for (i, w) in st.workspaces.iter_mut().enumerate() {
                 w.row.position = i as i64;
             }
-            st.workspaces.iter().map(|w| (w.row.id.clone(), w.row.position, w.row.pinned)).collect::<Vec<_>>()
+            st.workspaces.iter().map(|w| (w.row.id.clone(), w.row.position, w.row.group())).collect::<Vec<_>>()
         };
         self.repaint();
         self.db().reorder_workspaces(&order)?;
@@ -2025,6 +2037,20 @@ fn closest(matches: &[String]) -> Option<&String> {
     matches.iter().min_by_key(|m| (m.matches('/').count(), m.as_str()))
 }
 
+/// Where `group` sits in a sidebar order of `groups` (sorted by group): the
+/// insertion slots it may use.
+pub fn group_range(groups: impl Iterator<Item = WorkspaceGroup>, group: WorkspaceGroup) -> std::ops::Range<usize> {
+    let (mut before, mut within) = (0, 0);
+    for g in groups {
+        if g < group {
+            before += 1;
+        } else if g == group {
+            within += 1;
+        }
+    }
+    before..before + within
+}
+
 fn tab_infos(w: &Workspace) -> Vec<TabInfo> {
     let sel = w.selected().map(|t| t.row.id.clone());
     w.tabs
@@ -2558,6 +2584,7 @@ mod tests {
                 default_branch: None,
                 position: i as i64,
                 pinned: false,
+                service: false,
             })
             .unwrap();
         }
@@ -2592,6 +2619,30 @@ mod tests {
         let rows = e.db().workspaces().unwrap();
         assert_eq!(rows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b", "d"]);
         assert_eq!(rows.iter().map(|w| w.pinned).collect::<Vec<_>>(), [true, false, false, false]);
+    }
+
+    /// Services sit at the bottom: a workspace moved there goes last, drags
+    /// keep it there, pinning takes it out, and moving it back puts it just
+    /// above Services.
+    #[test]
+    fn service_workspaces_stay_at_the_bottom() {
+        let e = engine_with(&["a", "b", "c", "d"]);
+        e.set_workspace_pinned("d", true).unwrap();
+        e.set_workspace_service("a", true).unwrap();
+        e.set_workspace_service("b", true).unwrap();
+        assert_eq!(order(&e), ["d", "c", "a", "b"]);
+        e.move_workspace("b", 0).unwrap();
+        assert_eq!(order(&e), ["d", "c", "b", "a"], "a service can't leave its group by dragging");
+        e.move_workspace("c", 4).unwrap();
+        assert_eq!(order(&e), ["d", "c", "b", "a"], "nor can a plain workspace drop among the services");
+        e.set_workspace_service("b", false).unwrap();
+        assert_eq!(order(&e), ["d", "c", "b", "a"]);
+        e.set_workspace_pinned("a", true).unwrap();
+        assert_eq!(order(&e), ["d", "a", "c", "b"]);
+        let rows = e.db().workspaces().unwrap();
+        assert_eq!(rows.iter().map(|w| (w.pinned, w.service)).collect::<Vec<_>>(), [(true, false), (true, false), (false, false), (false, false)]);
+        e.set_workspace_service("d", true).unwrap();
+        assert_eq!(e.db().workspaces().unwrap().last().map(|w| (w.id.clone(), w.pinned, w.service)), Some(("d".into(), false, true)), "a pinned workspace moved to services is unpinned");
     }
 
     /// Handles resolve through the shared resolver as they did before it.

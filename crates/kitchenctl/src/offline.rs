@@ -139,6 +139,7 @@ mod tests {
             repo_path: "/repo".into(),
             github_slug: None,
             default_branch: None,
+            service: false,
             selected: false,
             tabs: vec![tab("a", 1, "ledger PRs"), tab("b", 2, "relay")],
         };
