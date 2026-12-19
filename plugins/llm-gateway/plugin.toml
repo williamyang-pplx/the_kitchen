@@ -1,0 +1,22 @@
+name = "llm-gateway"
+version = "0.1.0"
+description = "Every minute, keep the llm-api gateway on its devbox up (resuming the box if it paused) and reachable at 127.0.0.1:<port> on the mac and every devbox with an open workspace, through `devbox forward`"
+api = 10
+
+[config]
+# The devbox the gateway runs on. It must be a workspace in the kitchen (the
+# plugin reaches it over that workspace's ssh connection); the Services
+# section is the place for it.
+box = "llm-api-wire"
+# The gateway's port on the box, and the forwarded port on every other host.
+port = 8788
+# The gateway's command on the box. It is started in the box's tmux session
+# `llm-gateway` when /health doesn't answer.
+gateway = "~/.local/bin/llm-api-wire-gateway --token-file ~/.config/llm-api-wire-gateway/token"
+# The token clients send. The box's copy is the source; every other host gets
+# the same file, so one OpenCode config works everywhere.
+token_file = "~/.config/llm-api-wire-gateway/token"
+# Seconds between passes (at least 30).
+interval_seconds = 60
+# Where devbox and tmux live when the kitchen was started from Finder (minimal PATH).
+path = "/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"

@@ -2501,7 +2501,7 @@ fn bundled_plugins() {
     let repo_plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let engine = Engine::new(egui::Context::default(), kitchen_core::db::Db::open_in_memory().unwrap()).unwrap();
     let host = host_with(&engine, vec![repo_plugins]);
-    wait(&|| host.list().len() == 12 && host.registry().viewer_maps.len() == 5 && host.registry().providers.len() == 2 && host.listeners("open") == ["github"]);
+    wait(&|| host.list().len() == 13 && host.registry().viewer_maps.len() == 5 && host.registry().providers.len() == 2 && host.listeners("open") == ["github"]);
     assert!(host.has_provider("definition", "py") && !host.has_provider("definition", "rs"));
     for p in host.list() {
         assert_eq!(p.status, Status::Running, "{}", p.name);
@@ -2550,6 +2550,76 @@ fn bundled_plugins() {
         assert!(codes.contains(&(Some("F821"), 5, 9)), "{codes:?}");
     }
     let _ = std::fs::remove_dir_all(&wt);
+}
+
+/// llm-gateway: the hosts that get a forward, the token copy (600, only when
+/// it differs) and the start script against fake curl and tmux: it starts the
+/// session only when /health doesn't answer.
+#[test]
+fn llm_gateway_scripts_on_a_temp_home() {
+    use mlua::LuaSerdeExt;
+    use std::os::unix::fs::PermissionsExt;
+    let lua = mlua::Lua::new();
+    let m = plugin_module(&lua, "llm-gateway", "");
+    let ws = lua
+        .to_value(&serde_json::json!([
+            { "id": "a", "host": "box" }, { "id": "b", "host": "dev-1" }, { "id": "c", "host": "local" },
+            { "id": "d", "host": "dev-1" }, { "id": "e", "host": "asleep" }, { "id": "f", "host": "unlisted" },
+        ]))
+        .unwrap();
+    let status = lua.to_value(&serde_json::json!({ "box": "running", "dev-1": "degraded", "asleep": "paused" })).unwrap();
+    let (hosts, skipped): (Vec<String>, u32) = m.get::<mlua::Function>("forward_hosts").unwrap().call((ws, "box", status)).unwrap();
+    assert_eq!(hosts, ["local", "dev-1", "unlisted"], "the mac and each other devbox that is up, once; not the box");
+    assert_eq!(skipped, 1, "the paused one");
+
+    let home = std::env::temp_dir().join(format!("kt-llm-gateway-{}", kitchen_core::util::new_id()));
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let sh = |script: &str, stdin: &str| -> (bool, String) {
+        use std::io::Write;
+        let mut c = std::process::Command::new("sh")
+            .args(["-c", script])
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+
+    let token_sh: String = m.get::<mlua::Function>("token_sh").unwrap().call("~/.config/gw/token").unwrap();
+    let file = home.join(".config/gw/token");
+    assert_eq!(sh(&token_sh, "secret-1"), (true, "updated\n".into()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "secret-1");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(sh(&token_sh, "secret-1"), (true, "same\n".into()));
+    assert_eq!(sh(&token_sh, "secret-2"), (true, "updated\n".into()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "secret-2");
+
+    // curl answers once `up` exists; tmux logs its arguments, and new-session
+    // makes `up` (the started server answering).
+    let (up, log) = (home.join("up"), home.join("tmux.log"));
+    let fake = [
+        ("curl", format!("#!/bin/sh\n[ -e '{}' ]\n", up.display())),
+        ("tmux", format!("#!/bin/sh\necho \"$@\" >> '{}'\n[ \"$1\" = new-session ] && touch '{}'\nexit 0\n", log.display(), up.display())),
+    ];
+    for (name, body) in fake {
+        std::fs::write(bin.join(name), body).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ensure: String = m.get::<mlua::Function>("ensure_sh").unwrap().call((8788, "llm-gateway", "my-gateway --x")).unwrap();
+    assert_eq!(sh(&ensure, ""), (true, "started\n".into()));
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(calls.starts_with("kill-session -t llm-gateway\nnew-session -d -s llm-gateway exec my-gateway --x >>"), "{calls}");
+    assert!(calls.ends_with(">>\"$HOME/.local/state\"/llm-gateway.log 2>&1\n"), "{calls}");
+    std::fs::remove_file(&log).unwrap();
+    assert_eq!(sh(&ensure, ""), (true, "up\n".into()), "answering: left alone");
+    assert!(!log.exists(), "no tmux call while /health answers");
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// ruff over ssh on a real devbox worktree (KT_VIEWER_HOST / KT_VIEWER_WT).

@@ -71,9 +71,17 @@ tabs. A kitchen agent writes to a teammate by putting the text in
 `.kitchen/tabs/<tab>/teammates/outbox/` and running `kitchenctl plugin run
 teammates.send` (a `remote = true` command, so it works on a devbox too); each
 workspace's dashboard shows the broker link and its teammate sessions. The protocol, the skill teammates read and a stub broker are in
-`plugins/teammates/`. `install.sh` links `ruff`, `python`, `todo`, `github`,
+`plugins/teammates/`. `llm-gateway` keeps an llm-api gateway (the
+`llm-api-wire-gateway` app in agi) reachable at `127.0.0.1:<port>` on every
+host: every minute it resumes the gateway's devbox (`box`, a workspace in the
+kitchen) if it paused, starts the gateway there in tmux when its `/health`
+doesn't answer, and on the mac and each devbox workspace that is up keeps a
+`devbox forward <box> <port>` in tmux and a copy of the gateway's token. The
+forwards are ssh connections into the box, so they also keep it from pausing
+for idleness. `install.sh` links `ruff`, `python`, `todo`, `github`,
 `markdown`, `prune-worktrees`, `bazel-cache`, `dashboard`, `download`,
-`mcp-token-sync`, `cli-token-sync` and `teammates` into `~/.kitchen/plugins/`.
+`mcp-token-sync`, `cli-token-sync`, `teammates` and `llm-gateway` into
+`~/.kitchen/plugins/`.
 
 ## Configuration
 
