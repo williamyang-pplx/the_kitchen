@@ -118,6 +118,21 @@ done
 if [ -f "$DOT/scripts/sync_opencode_commands.py" ] && command -v python3 >/dev/null 2>&1; then
   python3 "$DOT/scripts/sync_opencode_commands.py" "$DOT" || echo "WARN failed to sync OpenCode commands"
 fi
+if [ -d "$DOT/opencode/plugins" ]; then
+  mkdir -p "$HOME/.config/opencode/plugins"
+  for src in "$DOT"/opencode/plugins/*; do
+    [ -e "$src" ] || continue
+    dest="$HOME/.config/opencode/plugins/$(basename "$src")"
+    if [ -L "$dest" ]; then
+      [ "$(readlink "$dest")" = "$src" ] || ln -sfn "$src" "$dest"
+    elif [ -e "$dest" ]; then
+      echo "WARN $dest is not a symlink; left alone"
+      continue
+    else
+      ln -s "$src" "$dest"
+    fi
+  done
+fi
 true"#,
         dot = shell_quote(dotfiles)
     );
@@ -267,6 +282,8 @@ mod tests {
         std::fs::create_dir_all(dot.join("skills/cat/alpha")).unwrap();
         std::fs::write(dot.join("skills/cat/alpha/SKILL.md"), "x").unwrap();
         std::fs::create_dir_all(dot.join("skills/cat/not-a-skill")).unwrap();
+        std::fs::create_dir_all(dot.join("opencode/plugins")).unwrap();
+        std::fs::write(dot.join("opencode/plugins/p.ts"), "export default {}").unwrap();
         let home = root.join("home");
         std::fs::create_dir_all(home.join(".claude/skills/blocker")).unwrap();
         std::fs::create_dir_all(dot.join("skills/cat/blocker")).unwrap();
@@ -302,6 +319,10 @@ mod tests {
         assert!(w1.iter().any(|w| w.contains("blocker")), "{w1:?}");
         assert!(!home.join(".claude/skills/not-a-skill").exists());
         assert!(!home.join(".config/opencode/skills/not-a-skill").exists());
+        assert_eq!(
+            std::fs::read_link(home.join(".config/opencode/plugins/p.ts")).unwrap(),
+            dot.join("opencode/plugins/p.ts")
+        );
     }
 
     #[test]
