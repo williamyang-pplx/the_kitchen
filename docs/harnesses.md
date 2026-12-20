@@ -72,7 +72,10 @@ threads are kept in `~/.claude/projects/-kitchen-asks/`.
 **OpenCode** (`opencode`, v2). `start.sh` runs `opencode --standalone`, a
 server for the tab alone: OpenCode reads `OPENCODE_CONFIG_CONTENT` in its
 server, and through it the kitchen adds its plugin (`plugin/index.ts`) and
-the kitchen guide (as `instructions`) to your own config. The plugin reports
+the kitchen guide (as `instructions`) to your own config. It also turns
+OpenCode's own tab strip off (`OPENCODE_CLI_CONFIG_CONTENT`, over your
+`cli.json`): the kitchen's tabs are the tabs, and OpenCode's would reopen
+every session it remembers for the folder. The plugin reports
 working, idle (once the session and its subagents are done) and needs-you
 (a permission or a question, a subagent's too), and the session for a revived
 tab. Resuming takes this worktree's newest session, not OpenCode's

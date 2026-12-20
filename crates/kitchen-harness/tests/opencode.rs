@@ -11,7 +11,8 @@ fn harness_dir() -> PathBuf {
 
 /// A `bin/` with fake `opencode` and `kitchenctl`: each appends its
 /// arguments to `log`, each followed by `\x1e`, then `--\x1e`. `opencode`
-/// also logs `OPENCODE_CONFIG_CONTENT` and its stdin-free answer; `kitchenctl`
+/// also logs `OPENCODE_CLI_CONFIG_CONTENT` and `OPENCODE_CONFIG_CONTENT`, and
+/// prints an answer; `kitchenctl`
 /// runs `$FAKE_KITCHENCTL` (shell) for its output.
 fn fake_bin(root: &Path) -> (PathBuf, PathBuf) {
     let bin = root.join("bin");
@@ -19,7 +20,7 @@ fn fake_bin(root: &Path) -> (PathBuf, PathBuf) {
     let log = root.join("log");
     let logger = format!("for a in \"$@\"; do printf '%s\\036' \"$a\"; done >> '{log}'\nprintf -- '--\\036' >> '{log}'\n", log = log.display());
     let scripts = [
-        ("opencode", format!("#!/bin/sh\nprintf 'config=%s\\036' \"$OPENCODE_CONFIG_CONTENT\" >> '{}'\n{logger}echo '{{\"type\":\"text\",\"sessionID\":\"ses_fork\",\"part\":{{\"text\":\"answer\"}}}}'\n", log.display())),
+        ("opencode", format!("#!/bin/sh\nprintf 'cli=%s\\036' \"$OPENCODE_CLI_CONFIG_CONTENT\" >> '{}'\nprintf 'config=%s\\036' \"$OPENCODE_CONFIG_CONTENT\" >> '{}'\n{logger}echo '{{\"type\":\"text\",\"sessionID\":\"ses_fork\",\"part\":{{\"text\":\"answer\"}}}}'\n", log.display(), log.display())),
         ("kitchenctl", format!("#!/bin/sh\n{logger}eval \"$FAKE_KITCHENCTL\"\n")),
     ];
     for (name, body) in scripts {
@@ -70,6 +71,8 @@ fn start_sh_runs_standalone_with_the_plugin() {
     let guide = config["instructions"][0].as_str().unwrap();
     assert_eq!(std::fs::read_to_string(guide).unwrap(), "the guide\n");
     assert_eq!(&fresh[opencode + 1..], ["--standalone", "--"]);
+    let tabs: serde_json::Value = serde_json::from_str(fresh[opencode - 1].strip_prefix("cli=").unwrap()).unwrap();
+    assert_eq!(tabs, serde_json::json!({ "tabs": { "mode": "off" } }), "OpenCode's own tab strip is off");
 
     let resumed = run(&[("KITCHEN_RESUME", "ses_1")], "");
     assert!(resumed.ends_with(&["--standalone".into(), "--session".into(), "ses_1".into(), "--".into()]), "{resumed:?}");

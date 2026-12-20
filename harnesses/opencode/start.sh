@@ -14,6 +14,10 @@ kitchenctl guide > "$guide" 2>/dev/null || : > "$guide"
 json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 OPENCODE_CONFIG_CONTENT="{\"plugins\": [$(json_str "$KITCHEN_HARNESS_DIR/plugin")], \"instructions\": [$(json_str "$guide")]}"
 export OPENCODE_CONFIG_CONTENT
+# The kitchen's tabs are the tabs: OpenCode's own tab strip (on by default)
+# would reopen every session it remembers for this folder. Layered over the
+# user's cli.json, so OpenCode outside the kitchen keeps it.
+export OPENCODE_CLI_CONFIG_CONTENT='{"tabs": {"mode": "off"}}'
 
 set -- --standalone
 if [ -n "$KITCHEN_RESUME" ]; then
