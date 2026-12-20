@@ -91,13 +91,15 @@ pub fn sync_dotfiles(host: &Host, dir: &str, url: &str, warnings: &mut Vec<Strin
     Ok(())
 }
 
-/// Symlink `<dotfiles>/skills/*/*` into `~/.claude/skills` and `~/.codex/skills`.
+/// Symlink `<dotfiles>/skills/*/*` into `~/.claude/skills`, `~/.codex/skills`,
+/// and `~/.config/opencode/skills`, and refresh generated OpenCode slash
+/// command wrappers when `scripts/sync_opencode_commands.py` is present.
 pub fn link_skills(host: &Host, dotfiles: &str, warnings: &mut Vec<String>) -> Result<()> {
     let script = format!(
         r#"set -u
 DOT={dot}
 [ -d "$DOT/skills" ] || {{ echo "WARN no skills directory in $DOT"; exit 0; }}
-for root in "$HOME/.claude/skills" "$HOME/.codex/skills"; do
+for root in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.config/opencode/skills"; do
   mkdir -p "$root"
   for src in "$DOT"/skills/*/*/; do
     src="${{src%/}}"
@@ -113,6 +115,9 @@ for root in "$HOME/.claude/skills" "$HOME/.codex/skills"; do
     fi
   done
 done
+if [ -f "$DOT/scripts/sync_opencode_commands.py" ] && command -v python3 >/dev/null 2>&1; then
+  python3 "$DOT/scripts/sync_opencode_commands.py" "$DOT" || echo "WARN failed to sync OpenCode commands"
+fi
 true"#,
         dot = shell_quote(dotfiles)
     );
@@ -283,13 +288,20 @@ mod tests {
         };
         let w1 = run();
         run();
-        // alpha into .claude and .codex, blocker into .codex only.
-        for (link, src) in [(".claude/skills/alpha", "alpha"), (".codex/skills/alpha", "alpha"), (".codex/skills/blocker", "blocker")] {
+        // alpha into .claude, .codex, and .config/opencode; blocker into .codex and .config/opencode only.
+        for (link, src) in [
+            (".claude/skills/alpha", "alpha"),
+            (".codex/skills/alpha", "alpha"),
+            (".config/opencode/skills/alpha", "alpha"),
+            (".codex/skills/blocker", "blocker"),
+            (".config/opencode/skills/blocker", "blocker"),
+        ] {
             assert_eq!(std::fs::read_link(home.join(link)).unwrap(), dot.join("skills/cat").join(src), "{link}");
         }
         assert!(!home.join(".claude/skills/blocker").is_symlink());
         assert!(w1.iter().any(|w| w.contains("blocker")), "{w1:?}");
         assert!(!home.join(".claude/skills/not-a-skill").exists());
+        assert!(!home.join(".config/opencode/skills/not-a-skill").exists());
     }
 
     #[test]
