@@ -2501,7 +2501,7 @@ fn bundled_plugins() {
     let repo_plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let engine = Engine::new(egui::Context::default(), kitchen_core::db::Db::open_in_memory().unwrap()).unwrap();
     let host = host_with(&engine, vec![repo_plugins]);
-    wait(&|| host.list().len() == 13 && host.registry().viewer_maps.len() == 5 && host.registry().providers.len() == 2 && host.listeners("open") == ["github"]);
+    wait(&|| host.list().len() == 14 && host.registry().viewer_maps.len() == 5 && host.registry().providers.len() == 2 && host.listeners("open") == ["github"]);
     assert!(host.has_provider("definition", "py") && !host.has_provider("definition", "rs"));
     for p in host.list() {
         assert_eq!(p.status, Status::Running, "{}", p.name);
@@ -2960,6 +2960,61 @@ fn teammates_outbox() {
     let out = std::process::Command::new("sh").arg("-c").arg(&sh).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "<<file first.md>>\none\n<<file second file.md>>\ntwo\n");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The reply command reads only the calling tab's file and never chooses the destination thread.
+#[test]
+fn slack_dispatch_reply() {
+    let lua = mlua::Lua::new();
+    plugin_module(&lua, "slack-dispatch", r#"
+        command = function(name, fn, opts) assert(name == 'reply' and opts.remote); reply = fn end,
+        workspaces = function() return ws end,
+        notify = function(text, level) notice = level or 'ok' end,
+        run = function(spec, cb) job, finish = spec, cb end,
+    "#);
+    lua.load(r#"
+        ctx = { tab = 'abc', workspace = 'w', host = 'target', worktree = '/repo' }
+        ws = { { id = 'w', host = 'target', tabs = { { id = 'abc', worktree = '/repo' } } },
+               { host = 'listener', service = true } }
+        reply(ctx)
+        assert(notice == 'warn' and not job)
+        kitchen.config.listener_host = 'listener'
+        reply(ctx)
+        assert(job.host == 'target' and job.cwd == '/repo' and job.cmd[5] == 'abc')
+        reader = job.cmd[4]
+        ws[1].tabs = {}
+        job = nil
+        finish({code=0, stdout='lost'})
+        assert(not job and notice == 'warn')
+        ws[1].host, ctx.host = 'local', 'local'
+        ws[1].tabs = { { id = 'abc', worktree = '/repo' } }
+        reply(ctx)
+        assert(job.host == 'local')
+        finish({code=0, stdout='answer $()'})
+        assert(job.host == 'listener' and job.stdin == 'answer $()' and not job.sh:find('answer'))
+        assert(job.sh:find("reply 'w' 'abc'", 1, true))
+        finish({code=0, timed_out=true})
+        assert(notice == 'warn')
+        reply(ctx)
+        finish({code=0, stdout='answer $()'})
+        finish({code=0})
+        assert(notice == 'ok')
+    "#).exec().unwrap();
+    let reader: String = lua.globals().get("reader").unwrap();
+    let dir = std::env::temp_dir().join(format!("kt-dispatch-{}", kitchen_core::util::new_id()));
+    let outbox = dir.join(".kitchen/tabs/abc/slack-dispatch");
+    std::fs::create_dir_all(&outbox).unwrap();
+    let file = outbox.join("reply.txt");
+    let read = || std::process::Command::new("python3").args(["-I", "-c", &reader, "abc"]).current_dir(&dir).output().unwrap();
+    std::fs::write(&file, "pong λ").unwrap();
+    assert_eq!(read().stdout, "pong λ".as_bytes());
+    std::fs::write(&file, vec![b'x'; 2049]).unwrap();
+    assert!(!read().status.success());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(dir.join("private"), "private").unwrap();
+    std::os::unix::fs::symlink(dir.join("private"), &file).unwrap();
+    assert!(!read().status.success());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// teammates: the bridge and the stub broker (`python3 -m unittest`), so

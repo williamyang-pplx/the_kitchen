@@ -86,6 +86,11 @@ for idleness. `install.sh` links `ruff`, `python`, `todo`, `github`,
 `mcp-token-sync`, `cli-token-sync`, `teammates` and `llm-gateway` into
 `~/.kitchen/plugins/`.
 
+[Slack dispatch](../plugins/slack-dispatch/README.md) is opt-in. Its Socket Mode
+listener queues private-channel commands on a Services devbox and opens tabs
+through the existing relay. Link the plugin manually to return a tab's answer
+with `kitchenctl plugin run slack-dispatch.reply`.
+
 ## Configuration
 
 `~/.kitchen/plugins.toml` overrides a plugin's `[config]` and can disable it:

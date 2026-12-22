@@ -1,0 +1,8 @@
+name = "slack-dispatch"
+version = "0.1.0"
+description = "Return a dispatched tab's explicit answer to its private Slack thread"
+api = 20
+
+[config]
+# SSH alias of the Services workspace running the listener. Empty disables replies.
+listener_host = ""
