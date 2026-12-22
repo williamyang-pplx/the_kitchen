@@ -4,8 +4,8 @@
 -- works on every host.
 --
 -- A pass:
---   1. resumes `box` if it is paused (`devbox resume`; `devbox --json list`
---      says which boxes are up);
+--   1. starts `devbox resume` for each paused Services host, including `box`
+--      if it is in Services. The next pass picks up newly running hosts;
 --   2. on the box, starts `gateway` in tmux session `llm-gateway` unless
 --      http://127.0.0.1:<port>/health answers;
 --   3. on the mac and every other devbox that is up (a paused one is left
@@ -98,48 +98,63 @@ local function statuses()
   return status
 end
 
--- Resumes the box if it is paused. Returns its status, or nil and why.
-local function wake(box, status)
-  if status == "paused" then
-    local r = run("local", "devbox resume " .. q(box) .. " -y", { timeout = 600 })
-    if r.code ~= 0 then
-      return nil, "devbox resume " .. box .. ": " .. why(r)
+-- A resume can span several passes. Don't block the gateway or start a second
+-- job for another workspace on the same host.
+local resuming = {}
+local function resume_services(workspaces, status)
+  for _, ws in ipairs(workspaces) do
+    local host = ws.host
+    if ws.service and host ~= "local" and not resuming[host] then
+      local key = "resume:" .. host
+      if status[host] == "paused" then
+        resuming[host] = true
+        kitchen.run({
+          host = "local", timeout = 600,
+          sh = 'export PATH=' .. (kitchen.config.path or "") .. ':"$PATH"; devbox resume ' .. q(host) .. ' -y',
+        }, function(r)
+          resuming[host] = nil
+          if r.code == 0 then
+            warn(key, nil)
+            kitchen.notify(kitchen.name .. ": resumed " .. host)
+          else
+            warn(key, "devbox resume " .. host .. ": " .. why(r))
+          end
+        end)
+      elseif status[host] == "running" or status[host] == "degraded" then
+        warn(key, nil)
+      end
     end
-    kitchen.notify(kitchen.name .. ": resumed " .. box)
-    return "resumed"
   end
-  if status ~= "running" and status ~= "degraded" then
-    return nil, box .. " is " .. tostring(status)
-  end
-  return status
 end
 
 function M.pass()
-  local c = kitchen.config
-  local box, port = c.box, tonumber(c.port) or 8788
-  local workspaces = kitchen.workspaces()
-  local _, ws_of = util.hosts(workspaces)
-  -- Nothing to do in a kitchen without the box (a test kitchen, say): the
-  -- box is reached over its workspace's ssh connection.
-  if not ws_of[box] then
-    return { skipped = "no " .. box .. " workspace" }
-  end
   if util.in_dark_wake() then
     return { skipped = "dark wake" }
   end
-  local stats, per_ws = { box = "?", gateway = "?", forwards = 0, failed = 0 }, {}
-
+  local c = kitchen.config
+  local box, port = c.box, tonumber(c.port) or 8788
+  local workspaces = kitchen.workspaces()
   local all, err = statuses()
-  local status
-  if all then
-    status, err = wake(box, all[box])
+  warn("list", err)
+  if not all then
+    return { skipped = "devbox list failed" }
   end
-  warn("box", err)
-  if not status then
-    stats.box = "down"
+  resume_services(workspaces, all)
+  local _, ws_of = util.hosts(workspaces)
+  if not ws_of[box] then
+    return { skipped = "no " .. box .. " workspace" }
+  end
+  local status = all[box]
+  local stats, per_ws = { box = status or "unknown", gateway = "?", forwards = 0, failed = 0 }, {}
+  if status ~= "running" and status ~= "degraded" then
+    if resuming[box] then
+      stats.box = "resuming"
+    elseif status ~= "paused" then
+      warn("box", box .. " is " .. stats.box)
+    end
     return stats
   end
-  stats.box = status
+  warn("box", nil)
 
   local res = run(box, M.ensure_sh(port, GATEWAY_SESSION, c.gateway))
   if res.code ~= 0 then
@@ -180,7 +195,7 @@ function M.pass()
 end
 
 local interval = math.max(30, tonumber(kitchen.config.interval_seconds) or 60)
-local timer = kitchen.every("pass", interval, M.pass, { desc = "keep the llm-api gateway and its forwards up", first_delay = 15 })
+local timer = kitchen.every("pass", interval, M.pass, { desc = "resume Services devboxes and keep the llm-api gateway and its forwards up", first_delay = 15 })
 kitchen.command("run", function()
   if not timer:run() then
     kitchen.notify(kitchen.name .. ": a pass is already running")

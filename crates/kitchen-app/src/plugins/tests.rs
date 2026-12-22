@@ -2552,6 +2552,63 @@ fn bundled_plugins() {
     let _ = std::fs::remove_dir_all(&wt);
 }
 
+#[test]
+fn llm_gateway_resumes_services() {
+    let lua = mlua::Lua::new();
+    let m = plugin_module(&lua, "llm-gateway", "");
+    lua.globals().set("gateway", m).unwrap();
+    lua.load(r#"
+        local ws = {
+          {host='wire', service=true}, {host='reviews', service=true},
+          {host='reviews', service=true}, {host='local', service=true},
+          {host='ordinary'}, {host='up', service=true}, {host='unknown', service=true}
+        }
+        local boxes = {
+          {name='wire', status='paused'}, {name='reviews', status='paused'},
+          {name='local', status='paused'}, {name='ordinary', status='paused'},
+          {name='up', status='degraded'}
+        }
+        local jobs, dark, failed, checked = {}, true, false, false
+        kitchen.config = {box='wire', gateway='gateway', token_file='token'}
+        kitchen.name = 'test'
+        kitchen.log, kitchen.notify = function() end, function() end
+        kitchen.workspaces = function() return ws end
+        kitchen.json.decode = function(s) assert(s == 'list'); return boxes end
+        kitchen.run_sync = function(spec)
+          if spec.cmd then return {code=0, stdout=dark and 'Current System Capabilities are: CPU' or ''} end
+          if spec.sh:find('devbox --json list', 1, true) then return {code=failed and 1 or 0, stdout='list'} end
+          assert(spec.host == 'wire' and spec.sh:find('/health', 1, true))
+          checked = true
+          return {code=1}
+        end
+        kitchen.run = function(spec, done)
+          assert(spec.host == 'local' and spec.timeout == 600)
+          table.insert(jobs, {host=spec.sh:match("devbox resume '(%w+)' %-y"), done=done})
+        end
+        gateway.pass()
+        dark, failed = false, true
+        gateway.pass()
+        assert(#jobs == 0)
+        failed = false
+        gateway.pass()
+        gateway.pass()
+        assert(#jobs == 2 and jobs[1].host == 'wire' and jobs[2].host == 'reviews')
+        jobs[1].done({code=0})
+        jobs[2].done({code=1})
+        boxes[1].status = 'running'
+        gateway.pass()
+        assert(checked and #jobs == 3 and jobs[3].host == 'reviews')
+        jobs[3].done({code=1})
+        table.remove(ws, 1)
+        gateway.pass()
+        assert(#jobs == 4 and jobs[4].host == 'reviews')
+        jobs[4].done({code=0})
+        ws[1].service, ws[2].service = false, false
+        gateway.pass()
+        assert(#jobs == 4)
+    "#).exec().unwrap();
+}
+
 /// llm-gateway: the hosts that get a forward, the token copy (600, only when
 /// it differs) and the start script against fake curl and tmux: it starts the
 /// session only when /health doesn't answer.

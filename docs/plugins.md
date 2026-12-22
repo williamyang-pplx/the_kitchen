@@ -71,11 +71,13 @@ tabs. A kitchen agent writes to a teammate by putting the text in
 `.kitchen/tabs/<tab>/teammates/outbox/` and running `kitchenctl plugin run
 teammates.send` (a `remote = true` command, so it works on a devbox too); each
 workspace's dashboard shows the broker link and its teammate sessions. The protocol, the skill teammates read and a stub broker are in
-`plugins/teammates/`. `llm-gateway` keeps an llm-api gateway (the
-`llm-api-wire-gateway` app in agi) reachable at `127.0.0.1:<port>` on every
-host: every minute it resumes the gateway's devbox (`box`, a workspace in the
-kitchen) if it paused, starts the gateway there in tmux when its `/health`
-doesn't answer, and on the mac and each devbox workspace that is up keeps a
+`plugins/teammates/`. While the Mac is awake,
+`llm-gateway` checks Services every minute and resumes paused devboxes, even
+those paused manually. To keep a devbox paused, move all its workspaces out
+of Services first (`kitchenctl workspace service -w <workspace> --off`).
+Only the configured gateway devbox (`box`) runs `llm-api-wire-gateway` from
+agi. The plugin starts it in tmux when `/health` doesn't answer. On the Mac
+and each other running devbox with a workspace, the plugin keeps a
 `devbox forward <box> <port>` in tmux and a copy of the gateway's token. The
 forwards are ssh connections into the box, so they also keep it from pausing
 for idleness. `install.sh` links `ruff`, `python`, `todo`, `github`,

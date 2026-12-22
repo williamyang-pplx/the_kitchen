@@ -1,6 +1,6 @@
 name = "llm-gateway"
 version = "0.1.0"
-description = "Every minute, keep the llm-api gateway on its devbox up (resuming the box if it paused) and reachable at 127.0.0.1:<port> on the mac and every devbox with an open workspace, through `devbox forward`"
+description = "Every minute, resume paused Services devboxes and keep the llm-api gateway and its forwards up"
 api = 10
 
 [config]
