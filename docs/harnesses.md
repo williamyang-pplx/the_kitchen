@@ -75,7 +75,11 @@ server, and through it the kitchen adds its plugin (`plugin/index.ts`) and
 the kitchen guide (as `instructions`) to your own config. It also turns
 OpenCode's own tab strip off (`OPENCODE_CLI_CONFIG_CONTENT`, over your
 `cli.json`): the kitchen's tabs are the tabs, and OpenCode's would reopen
-every session it remembers for the folder. The plugin reports
+every session it remembers for the folder. On a fresh tab, `startup/tui.js`
+waits for the configured primary agent's model (or the global default) and
+applies its reasoning variant. It submits the first prompt only after the
+model is available. If startup fails, the error shows the saved prompt path.
+Resumed tabs keep their session's model. The server plugin reports
 working, idle (once the session and its subagents are done) and needs-you
 (a permission or a question, a subagent's too), and the session for a revived
 tab. Resuming takes this worktree's newest session, not OpenCode's

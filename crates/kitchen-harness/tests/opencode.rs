@@ -72,7 +72,8 @@ fn start_sh_runs_standalone_with_the_plugin() {
     assert_eq!(std::fs::read_to_string(guide).unwrap(), "the guide\n");
     assert_eq!(&fresh[opencode + 1..], ["--standalone", "--"]);
     let tabs: serde_json::Value = serde_json::from_str(fresh[opencode - 1].strip_prefix("cli=").unwrap()).unwrap();
-    assert_eq!(tabs, serde_json::json!({ "tabs": { "mode": "off" } }), "OpenCode's own tab strip is off");
+    assert_eq!(tabs["tabs"]["mode"], "off");
+    assert_eq!(tabs["plugins"][0], harness_dir().join("startup").to_str().unwrap());
 
     let resumed = run(&[("KITCHEN_RESUME", "ses_1")], "");
     assert!(resumed.ends_with(&["--standalone".into(), "--session".into(), "ses_1".into(), "--".into()]), "{resumed:?}");
@@ -85,8 +86,11 @@ fn start_sh_runs_standalone_with_the_plugin() {
     let prompt = root.path().join("prompt.md");
     std::fs::write(&prompt, "Use the skill low-level-plan x\nmore").unwrap();
     let first = run(&[("KITCHEN_PROMPT_FILE", prompt.to_str().unwrap())], "");
-    assert!(first.ends_with(&["--prompt".into(), "Use the skill low-level-plan x\nmore".into(), "--".into()]), "{first:?}");
-    assert!(!prompt.exists());
+    assert!(first.ends_with(&["--standalone".into(), "--".into()]), "{first:?}");
+    assert!(first.contains(&fresh[opencode - 1]), "fresh prompts use the startup plugin");
+    assert!(none.contains(&fresh[opencode - 1]), "continue without a session is a fresh launch");
+    assert!(!resumed.iter().chain(&cont).any(|arg| arg.starts_with("cli=") && arg.contains("/startup")));
+    assert!(prompt.exists(), "only the plugin can remove the prompt after submission");
 }
 
 #[test]

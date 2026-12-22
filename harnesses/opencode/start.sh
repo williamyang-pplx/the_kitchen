@@ -14,23 +14,27 @@ kitchenctl guide > "$guide" 2>/dev/null || : > "$guide"
 json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 OPENCODE_CONFIG_CONTENT="{\"plugins\": [$(json_str "$KITCHEN_HARNESS_DIR/plugin")], \"instructions\": [$(json_str "$guide")]}"
 export OPENCODE_CONFIG_CONTENT
-# The kitchen's tabs are the tabs: OpenCode's own tab strip (on by default)
-# would reopen every session it remembers for this folder. Layered over the
-# user's cli.json, so OpenCode outside the kitchen keeps it.
-export OPENCODE_CLI_CONFIG_CONTENT='{"tabs": {"mode": "off"}}'
 
-set -- --standalone
-if [ -n "$KITCHEN_RESUME" ]; then
-  set -- "$@" --session "$KITCHEN_RESUME"
-elif [ -n "$KITCHEN_CONTINUE" ]; then
+id=$KITCHEN_RESUME
+if [ -z "$id" ] && [ -n "$KITCHEN_CONTINUE" ]; then
   # `opencode --continue` takes the project's newest session, which may be a
   # sibling worktree's; take this worktree's instead.
   id=$(kitchenctl __opencode-session "$PWD" | cut -f1)
-  [ -n "$id" ] && set -- "$@" --session "$id"
 fi
-if [ -n "$KITCHEN_PROMPT_FILE" ]; then
-  first=$(cat "$KITCHEN_PROMPT_FILE")
-  rm -f "$KITCHEN_PROMPT_FILE"
-  set -- "$@" --prompt "$first"
+set -- --standalone
+plugins=
+if [ -n "$id" ]; then
+  set -- "$@" --session "$id"
+  if [ -n "$KITCHEN_PROMPT_FILE" ]; then
+    first=$(cat "$KITCHEN_PROMPT_FILE")
+    rm -f "$KITCHEN_PROMPT_FILE"
+    set -- "$@" --prompt "$first"
+  fi
+else
+  # --prompt can submit against OpenCode's temporary startup catalog. Let
+  # the TUI plugin wait for the configured model in this very same server.
+  plugins=$(json_str "$KITCHEN_HARNESS_DIR/startup")
 fi
+# Keep OpenCode from reopening other sessions in the same folder.
+export OPENCODE_CLI_CONFIG_CONTENT="{\"tabs\":{\"mode\":\"off\"},\"plugins\":[$plugins]}"
 exec opencode "$@"
