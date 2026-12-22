@@ -24,6 +24,8 @@ pub struct Settings {
     pub dotfiles_remote_dir: String,
     /// Allow Slack thread reads on the Mac and devboxes with open workspaces.
     pub slack_read_enabled: bool,
+    /// Enable self-DMs only when Claude Code's Slack member ID matches this pin.
+    pub slack_self_user_id: Option<String>,
     /// Model used for outline summaries (`claude -p --model <this>`).
     pub summary_model: String,
     pub font_size: f32,
@@ -51,6 +53,7 @@ impl Default for Settings {
             dotfiles_remote_url: "https://github.com/williamyang-pplx/dotfiles".into(),
             dotfiles_remote_dir: "~/.dotfiles".into(),
             slack_read_enabled: false,
+            slack_self_user_id: None,
             summary_model: "haiku".into(),
             font_size: 13.0,
             viewer_default_dirs: vec!["aster".into()],

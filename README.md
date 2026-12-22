@@ -128,6 +128,19 @@ This enables the Mac socket and every devbox socket with an open Kitchen
 workspace, including future workspaces. Closing the last workspace on a
 devbox stops new reads from it. The relay sends the result, not credentials.
 
+### Send a Slack draft to yourself
+
+Pipe the draft to `kitchenctl slack dm-self --json`. The command accepts only
+message text on stdin and returns the DM `permalink` on confirmation.
+
+Update the Kitchen app and `kitchenctl` on the Mac and devboxes first. Install
+`draft-slack-pr` from dotfiles on the Mac and sign in to Claude Code’s Slack
+plugin. Copy your member ID from your Slack profile. Set
+`slack_self_user_id = "<your member ID>"` at the top of the Mac’s
+`~/.kitchen/settings.toml` and restart Kitchen. This enables self-DMs from the
+Mac and devboxes with an open workspace. The signed-in user must match the ID.
+Omit the setting to disable sends. `slack_read_enabled` controls reads only.
+
 ### Agent guide
 
 Every agent the kitchen starts gets the `kitchenctl` guide in its context

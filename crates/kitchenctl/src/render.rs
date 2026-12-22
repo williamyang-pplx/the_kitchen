@@ -36,6 +36,7 @@ pub fn render(method: &str, v: &Value) -> String {
     let mut out = String::new();
     match method {
         "system.ping" => out.push_str(&format!("pong (kitchen {})\n", s(&v["version"]))),
+        "slack.dm_self" => out.push_str(&format!("{}\n", s(&v["permalink"]))),
         "slack.read_thread" => {
             if let Some(blocks) = v["content"].as_array() {
                 for text in blocks.iter().filter_map(Value::as_str) {

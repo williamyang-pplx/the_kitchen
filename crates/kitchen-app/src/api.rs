@@ -63,6 +63,8 @@ pub fn handle_line_from(engine: &Arc<Engine>, line: &str, relay: Option<&str>) -
                 plugin_dispatch(engine, &req.method, req.params, &req.caller, remote)
             } else if req.method == "slack.read_thread" {
                 crate::slack::read_thread(engine, relay, req.params)
+            } else if req.method == "slack.dm_self" {
+                crate::slack::dm_self(engine, relay, req.params)
             } else if remote && req.method == "debug.keys" {
                 Err(anyhow!("debug.keys can't be called from a devbox"))
             } else {

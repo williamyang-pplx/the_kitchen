@@ -67,7 +67,7 @@ pub enum Command {
     /// The planning phase of a tab.
     #[command(subcommand)]
     Plan(PlanCmd),
-    /// Read Slack threads through Claude Code on the Mac.
+    /// Read Slack threads or DM yourself through Claude Code on the Mac.
     #[command(subcommand)]
     Slack(SlackCmd),
     /// Plugins: Lua in ~/.kitchen/plugins/<name>/ (see docs/plugins.md).
@@ -135,6 +135,8 @@ pub enum Command {
 pub enum SlackCmd {
     /// Read the parent and replies from a Slack message permalink.
     ReadThread { url: String },
+    /// Send markdown from stdin to your verified Slack self-DM.
+    DmSelf,
 }
 
 #[derive(Args, Debug, Default, Clone)]
@@ -655,6 +657,7 @@ impl Cli {
                 PlanCmd::Resolve { id } => api("plan.resolve", json!({"id": id})),
             },
             Command::Slack(SlackCmd::ReadThread { url }) => api("slack.read_thread", json!({"url": url})),
+            Command::Slack(SlackCmd::DmSelf) => api("slack.dm_self", json!({"text": stdin()?})),
             Command::Plugin(c) => match c {
                 PluginCmd::List => api("plugin.list", json!({})),
                 PluginCmd::Timers => api("plugin.timers", json!({})),
@@ -801,6 +804,12 @@ mod tests {
         let (_, p) = api_call(&["tab", "new", "--main-checkout"]);
         assert_eq!(p["main_checkout"], true);
         assert!(Cli::try_parse_from(["kitchenctl", "tab", "new", "--main-checkout", "--branch", "b"]).is_err(), "a main-checkout tab has no branch");
+    }
+
+    #[test]
+    fn slack_dm_self_reads_only_stdin() {
+        assert_eq!(api_call(&["slack", "dm-self", "--json"]), ("slack.dm_self".into(), json!({"text":"from stdin"})));
+        assert!(Cli::try_parse_from(["kitchenctl", "slack", "dm-self", "--channel", "C12345678"]).is_err());
     }
 
     #[test]
