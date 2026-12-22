@@ -2962,59 +2962,37 @@ fn teammates_outbox() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The reply command reads only the calling tab's file and never chooses the destination thread.
 #[test]
-fn slack_dispatch_reply() {
+fn computer_dispatch_pass() {
     let lua = mlua::Lua::new();
-    plugin_module(&lua, "slack-dispatch", r#"
-        command = function(name, fn, opts) assert(name == 'reply' and opts.remote); reply = fn end,
-        workspaces = function() return ws end,
-        notify = function(text, level) notice = level or 'ok' end,
-        run = function(spec, cb) job, finish = spec, cb end,
+    plugin_module(&lua, "computer-dispatch", "every = function() error('disabled') end");
+    plugin_module(&lua, "computer-dispatch", r#"
+        config = { project = 'project', owner_email = 'me', workspaces = {'abc'}, observe = true, interval_seconds = 1 },
+        workspaces = function() return {{ id = 'abc' }} end,
+        every = function(name, seconds, fn, opts)
+            assert(name == 'pass' and seconds == 15 and opts.first_delay == 2)
+            scan = fn
+            return {run = function() return false end}
+        end,
+        command = function(name, fn, opts) assert(name == 'run' and not opts.remote); run = fn end,
+        notify = function(msg) notice = msg end,
+        json = {encode = function(cfg) assert(cfg.observe); return 'config' end,
+                decode = function(s) assert(s == 'stats'); return {started=1, failed=0, uncertain=0} end},
+        run_sync = function(spec)
+            if spec.cmd[1] == 'pmset' then return {code=0, stdout=''} end
+            assert(spec.host == 'local' and spec.stdin == 'config' and spec.cmd[2] == '-I')
+            assert(spec.cmd[3]:match('/computer%-dispatch/dispatch.py$'))
+            return {code=0, stdout='stats'}
+        end,
     "#);
     lua.load(r#"
-        ctx = { tab = 'abc', workspace = 'w', host = 'target', worktree = '/repo' }
-        ws = { { id = 'w', host = 'target', tabs = { { id = 'abc', worktree = '/repo' } } },
-               { host = 'listener', service = true } }
-        reply(ctx)
-        assert(notice == 'warn' and not job)
-        kitchen.config.listener_host = 'listener'
-        reply(ctx)
-        assert(job.host == 'target' and job.cwd == '/repo' and job.cmd[5] == 'abc')
-        reader = job.cmd[4]
-        ws[1].tabs = {}
-        job = nil
-        finish({code=0, stdout='lost'})
-        assert(not job and notice == 'warn')
-        ws[1].host, ctx.host = 'local', 'local'
-        ws[1].tabs = { { id = 'abc', worktree = '/repo' } }
-        reply(ctx)
-        assert(job.host == 'local')
-        finish({code=0, stdout='answer $()'})
-        assert(job.host == 'listener' and job.stdin == 'answer $()' and not job.sh:find('answer'))
-        assert(job.sh:find("reply 'w' 'abc'", 1, true))
-        finish({code=0, timed_out=true})
-        assert(notice == 'warn')
-        reply(ctx)
-        finish({code=0, stdout='answer $()'})
-        finish({code=0})
-        assert(notice == 'ok')
+        run()
+        assert(notice:find('already running'))
+        assert(scan().started == 1 and notice:find('opened 1'))
     "#).exec().unwrap();
-    let reader: String = lua.globals().get("reader").unwrap();
-    let dir = std::env::temp_dir().join(format!("kt-dispatch-{}", kitchen_core::util::new_id()));
-    let outbox = dir.join(".kitchen/tabs/abc/slack-dispatch");
-    std::fs::create_dir_all(&outbox).unwrap();
-    let file = outbox.join("reply.txt");
-    let read = || std::process::Command::new("python3").args(["-I", "-c", &reader, "abc"]).current_dir(&dir).output().unwrap();
-    std::fs::write(&file, "pong λ").unwrap();
-    assert_eq!(read().stdout, "pong λ".as_bytes());
-    std::fs::write(&file, vec![b'x'; 2049]).unwrap();
-    assert!(!read().status.success());
-    std::fs::remove_file(&file).unwrap();
-    std::fs::write(dir.join("private"), "private").unwrap();
-    std::os::unix::fs::symlink(dir.join("private"), &file).unwrap();
-    assert!(!read().status.success());
-    std::fs::remove_dir_all(dir).unwrap();
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/computer-dispatch");
+    let out = std::process::Command::new("python3").args(["-B", "-m", "unittest", "discover", "-s"]).arg(dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// teammates: the bridge and the stub broker (`python3 -m unittest`), so

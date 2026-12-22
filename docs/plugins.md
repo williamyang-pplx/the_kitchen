@@ -83,13 +83,12 @@ and each other running devbox with a workspace, the plugin keeps a
 forwards are ssh connections into the box, so they also keep it from pausing
 for idleness. `install.sh` links `ruff`, `python`, `todo`, `github`,
 `markdown`, `prune-worktrees`, `bazel-cache`, `dashboard`, `download`,
-`mcp-token-sync`, `cli-token-sync`, `teammates` and `llm-gateway` into
-`~/.kitchen/plugins/`.
+`mcp-token-sync`, `cli-token-sync`, `teammates`, `llm-gateway` and
+`computer-dispatch` into `~/.kitchen/plugins/`.
 
-[Slack dispatch](../plugins/slack-dispatch/README.md) is opt-in. Its Socket Mode
-listener queues private-channel commands on a Services devbox and opens tabs
-through the existing relay. Link the plugin manually to return a tab's answer
-with `kitchenctl plugin run slack-dispatch.reply`.
+[Computer dispatch](../plugins/computer-dispatch/README.md) reads a private
+Computer Project from the Mac and opens agent tabs in allowed workspaces.
+It stays off until configured. It needs no Slack app and sends no replies.
 
 ## Configuration
 

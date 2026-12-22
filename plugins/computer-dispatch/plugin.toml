@@ -1,0 +1,15 @@
+name = "computer-dispatch"
+version = "0.1.0"
+description = "Open Kitchen tabs from a private Computer Project on this Mac"
+api = 20
+
+[config]
+# No timer until a Project, owner and at least one Kitchen workspace are configured.
+project = ""
+owner_email = ""
+workspaces = []
+# Observe reports matches without launching. Set since to a fresh UTC cutoff before going live.
+observe = true
+since = ""
+interval_seconds = 30
+cli = "~/.local/bin/perplexity"
