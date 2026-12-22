@@ -380,7 +380,7 @@ end)
     wait(&|| host.listeners("open") == ["opener"]);
     let call = |params: serde_json::Value| {
         let line = serde_json::json!({ "id": 1, "method": "viewer.open_pr", "params": params }).to_string();
-        crate::api::handle_line_from(&engine, &line, false)
+        crate::api::handle_line_from(&engine, &line, None)
     };
     let resp = call(serde_json::json!({ "tab": "t2", "link": " o/r#7 " }));
     assert!(resp.ok, "{:?}", resp.error);

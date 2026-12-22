@@ -15,6 +15,7 @@ mod plan_view;
 mod plugins;
 mod relay;
 mod settings;
+mod slack;
 mod terminal;
 #[cfg(test)]
 mod test_util;

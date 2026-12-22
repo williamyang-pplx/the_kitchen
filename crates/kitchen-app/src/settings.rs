@@ -22,6 +22,8 @@ pub struct Settings {
     pub dotfiles_remote_url: String,
     /// Where devboxes keep the dotfiles checkout.
     pub dotfiles_remote_dir: String,
+    /// Hosts allowed to receive Slack threads: "local" and/or specific SSH aliases.
+    pub slack_read_hosts: Vec<String>,
     /// Model used for outline summaries (`claude -p --model <this>`).
     pub summary_model: String,
     pub font_size: f32,
@@ -48,6 +50,7 @@ impl Default for Settings {
             dotfiles_local: format!("{home}/Documents/dotfiles"),
             dotfiles_remote_url: "https://github.com/williamyang-pplx/dotfiles".into(),
             dotfiles_remote_dir: "~/.dotfiles".into(),
+            slack_read_hosts: Vec::new(),
             summary_model: "haiku".into(),
             font_size: 13.0,
             viewer_default_dirs: vec!["aster".into()],

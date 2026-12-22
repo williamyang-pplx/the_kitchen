@@ -46,21 +46,23 @@ fn serve_conn(engine: &Arc<Engine>, stream: UnixStream) {
         if line.trim().is_empty() {
             continue;
         }
-        let resp = handle_line_from(engine, &line, false);
+        let resp = handle_line_from(engine, &line, None);
         if kitchen_proto::write_line(&mut writer, &resp).is_err() {
             break;
         }
     }
 }
 
-/// Parse and answer one request line. `remote`: it came through a devbox
-/// relay, so plugin methods are restricted (see [`plugin_dispatch`]).
-pub fn handle_line_from(engine: &Arc<Engine>, line: &str, remote: bool) -> Response {
+/// The relay supplies the SSH alias. Never trust request fields for host authorization.
+pub fn handle_line_from(engine: &Arc<Engine>, line: &str, relay: Option<&str>) -> Response {
+    let remote = relay.is_some();
     match serde_json::from_str::<Request>(line) {
         Ok(req) => {
             let id = req.id;
             let result = if req.method.starts_with("plugin.") || req.method.starts_with("decor.") {
                 plugin_dispatch(engine, &req.method, req.params, &req.caller, remote)
+            } else if req.method == "slack.read_thread" {
+                crate::slack::read_thread(engine.settings(), relay, req.params)
             } else if remote && req.method == "debug.keys" {
                 Err(anyhow!("debug.keys can't be called from a devbox"))
             } else {

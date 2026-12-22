@@ -5,8 +5,8 @@ api = 10
 
 [config]
 # Claude Code MCP server names to sync (as `claude mcp list` prints them).
-# Adding a server = adding its name here, and installing it on the boxes.
-servers = ["plugin:slack:slack"]
+# Slack stays on the Mac. Devboxes use kitchenctl slack read-thread.
+servers = []
 # Minutes between passes (at least 1). Claude refreshes a token only in its
 # last 5 minutes, so keep this at 5 or less: a longer gap leaves a box with an
 # expired token until the next pass.

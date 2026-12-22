@@ -120,9 +120,10 @@ fn run_once(engine: &Arc<Engine>, alias: &str) -> Result<()> {
         }
         let engine = engine.clone();
         let stdin = stdin.clone();
+        let alias = alias.to_owned();
         // Requests can block (tab creation fetches); answer each on its own thread.
         std::thread::spawn(move || {
-            let resp = api::handle_line_from(&engine, &frame.line, true);
+            let resp = api::handle_line_from(&engine, &frame.line, Some(&alias));
             let Ok(resp_line) = serde_json::to_string(&resp) else { return };
             let _ = kitchen_proto::write_line(&mut *stdin.lock().unwrap(), &RelayFrame { rid: frame.rid, line: resp_line });
         });

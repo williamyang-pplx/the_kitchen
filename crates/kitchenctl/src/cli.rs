@@ -67,6 +67,9 @@ pub enum Command {
     /// The planning phase of a tab.
     #[command(subcommand)]
     Plan(PlanCmd),
+    /// Read Slack threads through Claude Code on the Mac.
+    #[command(subcommand)]
+    Slack(SlackCmd),
     /// Plugins: Lua in ~/.kitchen/plugins/<name>/ (see docs/plugins.md).
     #[command(subcommand)]
     Plugin(PluginCmd),
@@ -126,6 +129,12 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         save_session: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SlackCmd {
+    /// Read the parent and replies from a Slack message permalink.
+    ReadThread { url: String },
 }
 
 #[derive(Args, Debug, Default, Clone)]
@@ -645,6 +654,7 @@ impl Cli {
                 PlanCmd::Comments { all, target } => api("plan.comments", merge(tab(target), json!({"all": all}))),
                 PlanCmd::Resolve { id } => api("plan.resolve", json!({"id": id})),
             },
+            Command::Slack(SlackCmd::ReadThread { url }) => api("slack.read_thread", json!({"url": url})),
             Command::Plugin(c) => match c {
                 PluginCmd::List => api("plugin.list", json!({})),
                 PluginCmd::Timers => api("plugin.timers", json!({})),
@@ -791,6 +801,12 @@ mod tests {
         let (_, p) = api_call(&["tab", "new", "--main-checkout"]);
         assert_eq!(p["main_checkout"], true);
         assert!(Cli::try_parse_from(["kitchenctl", "tab", "new", "--main-checkout", "--branch", "b"]).is_err(), "a main-checkout tab has no branch");
+    }
+
+    #[test]
+    fn slack_reply_link_stays_intact() {
+        let link = "https://perplexityai.slack.com/archives/C01234567/p1700000000000000?thread_ts=1699999999.000001&cid=C01234567";
+        assert_eq!(api_call(&["slack", "read-thread", link, "--json"]), ("slack.read_thread".into(), json!({"url": link})));
     }
 
     #[test]

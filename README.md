@@ -114,6 +114,20 @@ kitchen; `KITCHEN_HIDDEN=1` keeps a test kitchen off the screen, see
 a tab's session comes back in its worktree with its agent resuming the
 conversation it was in.
 
+### Read a Slack thread
+
+Run `kitchenctl slack read-thread '<permalink>' --json` with a Perplexity Slack
+message or reply link. Claude Code on the Mac calls the official Slack plugin.
+The result contains `channel_id`, `message_ts`, the original text blocks in
+`content`, and `complete` (false for partial results, null when unknown).
+
+Install the `read-slack-thread` skill from dotfiles and sign in to the official
+Slack plugin in Claude Code on the Mac. Access defaults to off. After workspace
+approval, add `slack_read_hosts = ["local", "my-devbox"]` at the top level of
+`~/.kitchen/settings.toml` on the Mac and restart the Kitchen. Include only
+approved hosts. Each entry enables every caller on that host's Kitchen socket.
+Use the exact SSH alias for a devbox. The relay sends the result, not credentials.
+
 ### Agent guide
 
 Every agent the kitchen starts gets the `kitchenctl` guide in its context

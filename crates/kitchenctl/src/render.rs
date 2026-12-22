@@ -36,6 +36,19 @@ pub fn render(method: &str, v: &Value) -> String {
     let mut out = String::new();
     match method {
         "system.ping" => out.push_str(&format!("pong (kitchen {})\n", s(&v["version"]))),
+        "slack.read_thread" => {
+            if let Some(blocks) = v["content"].as_array() {
+                for text in blocks.iter().filter_map(Value::as_str) {
+                    out.extend(text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')));
+                    out.push('\n');
+                }
+            }
+            match v["complete"].as_bool() {
+                Some(true) => {}
+                Some(false) => out.push_str("[Partial thread: more replies available]\n"),
+                None => out.push_str("[Thread completeness unknown]\n"),
+            }
+        }
         "system.identify" => {
             let ws = &v["caller"]["workspace"];
             let tab = &v["caller"]["tab"];
@@ -223,6 +236,12 @@ mod tests {
     fn generic_scalars() {
         assert_eq!(render("tab.send", &json!({"id": "x"})), "ok  id=x\n");
         assert_eq!(render("whatever", &Value::Null), "ok\n");
+    }
+
+    #[test]
+    fn slack_text_drops_terminal_controls_and_marks_partial_results() {
+        let v = json!({"content":["root\nreply", "\u{1b}[31msecond"], "complete":false});
+        assert_eq!(render("slack.read_thread", &v), "root\nreply\n[31msecond\n[Partial thread: more replies available]\n");
     }
 
     #[test]
