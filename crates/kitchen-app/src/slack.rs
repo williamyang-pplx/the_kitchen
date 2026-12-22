@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::plugins::jobs::{self, JobSpec};
-use crate::settings::Settings;
+use crate::engine::Engine;
+use crate::relay::host_still_used;
 
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^https://(?:perplexityai|perplexity\.enterprise)\.slack\.com/archives/([CGD][A-Z0-9]{8,19})/p([0-9]{10})([0-9]{6})/?(?:\?([a-zA-Z0-9_.%=&-]+))?$").unwrap()
@@ -38,9 +39,13 @@ fn thread(url: &str) -> Result<(&str, String)> {
     Ok((channel, parent.unwrap_or_else(|| format!("{}.{}", &parts[2], &parts[3]))))
 }
 
-pub fn read_thread(settings: &Settings, relay: Option<&str>, params: Value) -> Result<Value> {
-    let host = relay.unwrap_or("local");
-    ensure!(relay != Some("local") && settings.slack_read_hosts.iter().any(|h| h == host), "Slack reads are disabled for this host (slack_read_hosts on the Mac)");
+pub fn read_thread(engine: &Engine, relay: Option<&str>, params: Value) -> Result<Value> {
+    let settings = engine.settings();
+    ensure!(settings.slack_read_enabled, "Slack reads are disabled (slack_read_enabled on the Mac)");
+    // A relay can outlive its last workspace until the SSH connection drops.
+    if let Some(alias) = relay {
+        ensure!(host_still_used(engine, alias), "open a Kitchen workspace on this devbox to read Slack threads");
+    }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Request {
@@ -113,14 +118,22 @@ mod tests {
     }
 
     #[test]
-    fn host_access_comes_from_the_relay_not_the_request() {
-        let mut settings = Settings::default();
-        assert!(read_thread(&settings, None, json!({"url": URL})).unwrap_err().to_string().contains("disabled"));
-        settings.slack_read_hosts.push("local".into());
-        for relay in ["local", "other"] {
-            let err = read_thread(&settings, Some(relay), json!({"host":"local", "url":URL})).unwrap_err();
-            assert!(err.to_string().contains("disabled"));
-        }
+    fn remote_access_tracks_open_workspaces() {
+        use kitchen_core::db::{Db, WorkspaceRow};
+        let db = Db::open_in_memory().unwrap();
+        db.insert_workspace(&WorkspaceRow {
+            id: "w".into(), name: "repo".into(), host: "new-box".into(), repo_path: "/repo".into(),
+            github_slug: None, default_branch: None, position: 0, pinned: false, service: false,
+        }).unwrap();
+        let settings = toml::from_str("slack_read_enabled = true").unwrap();
+        let engine = Engine::with_settings(egui::Context::default(), db, settings, Default::default()).unwrap();
+        // An invalid link exercises authorization without starting Claude.
+        let check = |relay| read_thread(&engine, relay, json!({"url":"invalid"})).unwrap_err().to_string();
+        assert!(check(None).contains("permalink"));
+        assert!(check(Some("new-box")).contains("permalink"));
+        assert!(check(Some("other-box")).contains("open a Kitchen workspace"));
+        engine.close_workspace("w").unwrap();
+        assert!(check(Some("new-box")).contains("open a Kitchen workspace"));
     }
 
     #[test]

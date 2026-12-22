@@ -44,7 +44,7 @@ pub fn ensure_relay(engine: &Arc<Engine>, alias: &str) {
     let _ = std::thread::Builder::new().name(format!("relay-{alias}")).spawn(move || supervise(&engine, &alias));
 }
 
-fn host_still_used(engine: &Engine, alias: &str) -> bool {
+pub(crate) fn host_still_used(engine: &Engine, alias: &str) -> bool {
     engine.workspaces().iter().any(|w| w.row.host == alias)
 }
 

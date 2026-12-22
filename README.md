@@ -122,11 +122,11 @@ The result contains `channel_id`, `message_ts`, the original text blocks in
 `content`, and `complete` (false for partial results, null when unknown).
 
 Install the `read-slack-thread` skill from dotfiles and sign in to the official
-Slack plugin in Claude Code on the Mac. Access defaults to off. After workspace
-approval, add `slack_read_hosts = ["local", "my-devbox"]` at the top level of
-`~/.kitchen/settings.toml` on the Mac and restart the Kitchen. Include only
-approved hosts. Each entry enables every caller on that host's Kitchen socket.
-Use the exact SSH alias for a devbox. The relay sends the result, not credentials.
+Slack plugin in Claude Code on the Mac. Set `slack_read_enabled = true` at the
+top level of `~/.kitchen/settings.toml` on the Mac and restart the Kitchen.
+This enables the Mac socket and every devbox socket with an open Kitchen
+workspace, including future workspaces. Closing the last workspace on a
+devbox stops new reads from it. The relay sends the result, not credentials.
 
 ### Agent guide
 
