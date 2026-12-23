@@ -286,6 +286,46 @@ fn github_plugin_menu() {
     assert_eq!(e[5]["view"]["name"], "kitchen-pr-9");
     assert_eq!(e[0]["view"]["have"][0], serde_json::json!({ "rev": "refs/kitchen/pr/1", "commit": "h1" }), "rows skip the fetch when nothing moved");
 
+    // Only the tip has Trunk's check. The menu follows parents, not list or section order.
+    let linked = |n, base: &str, head: &str| {
+        let mut p = pr(n, base, head, "OPEN");
+        p["baseRefOid"] = format!("oid-{base}").into();
+        p["headRefOid"] = format!("oid-{head}").into();
+        p
+    };
+    let trunk = |target: &str, status: &str| serde_json::json!({ "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [{ "name": format!("Trunk Merge Queue ({target})"), "status": status }] } } } }] });
+    let root = linked(1, "main", "a");
+    let parent = linked(2, "a", "b");
+    let mut tip = linked(3, "b", "c");
+    let menu = |listed: serde_json::Value| {
+        let details = by_number(std::slice::from_ref(&parent));
+        to_json(m.get::<mlua::Function>("entries").unwrap().call(("t1", val(listed), val(serde_json::json!([linked(9, "b", "review")])), "c", "main", details)).unwrap())
+    };
+    let merging = |rows: &serde_json::Value| rows.as_array().unwrap().iter().filter(|r| r["state"] == "merging").map(|r| r["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    tip["commits"] = trunk("main", "IN_PROGRESS");
+    let rows = menu(serde_json::json!([tip, parent, root]));
+    assert_eq!(merging(&rows), ["#1 t1", "#2 t2", "#3 t3"]);
+    assert!(rows[1]["gates"].as_array().is_none_or(|g| g.is_empty()), "the parent inherits only the icon");
+    let fork = |tip: &serde_json::Value| menu(serde_json::json!([root, linked(4, "b", "sibling"), parent, tip, linked(5, "c", "higher")]));
+    tip["commits"] = trunk("a", "IN_PROGRESS");
+    assert_eq!(merging(&fork(&tip)), ["#2 t2", "#3 t3"], "stop before the target; skip siblings and children");
+    tip["commits"] = trunk("a", "COMPLETED");
+    assert!(merging(&fork(&tip)).is_empty(), "dequeued");
+    tip["mergeQueueEntry"] = serde_json::json!({ "state": "QUEUED" });
+    assert_eq!(merging(&fork(&tip)), ["#3 t3"], "GitHub queues one PR");
+    tip["mergeQueueEntry"] = serde_json::Value::Null;
+    tip["commits"] = trunk("missing", "IN_PROGRESS");
+    assert_eq!(merging(&fork(&tip)), ["#3 t3"], "unknown target");
+    tip["commits"] = trunk("main", "IN_PROGRESS");
+    for (field, value) in [("isDraft", true.into()), ("state", "CLOSED".into()), ("state", "MERGED".into()), ("headRefOid", serde_json::json!("other"))] {
+        let mut broken = root.clone();
+        broken[field] = value;
+        assert_eq!(merging(&menu(serde_json::json!([broken, parent, tip]))), ["#3 t3"], "broken link: {field}");
+    }
+    for broken in [serde_json::json!([parent, tip]), serde_json::json!([root, linked(4, "other", "a"), parent, tip]), serde_json::json!([linked(1, "c", "a"), parent, tip])] {
+        assert_eq!(merging(&menu(broken)), ["#3 t3"], "missing, ambiguous or cyclic parent");
+    }
+
     // The live row's worktree maps to its PR (⌘M posts there) until it leaves the branch.
     lua.load("kitchen.comments = { clear = function() end }").exec().unwrap();
     let remember: mlua::Function = m.get("remember_live").unwrap();

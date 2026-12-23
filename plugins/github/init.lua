@@ -364,6 +364,15 @@ local QUEUE_STATES = {
   UNMERGEABLE = "the queue can't merge it",
 }
 
+-- Trunk runs its queue check only on the submitted stack's tip.
+local function trunk_check(p)
+  for _, c in ipairs(contexts(p)) do
+    if is_queue_check(c) and c.status ~= "COMPLETED" then
+      return c.name
+    end
+  end
+end
+
 -- Whether open PR `p` (a GraphQL node) is in a merge queue, as its Checks
 -- row: { label, note }, or nil. GitHub's queue gives its state, its place
 -- ("#2 in the queue" while QUEUED), and in `note` who queued it and the
@@ -385,10 +394,9 @@ function M.merging(p)
     end
     return { label = "merging · " .. where, note = table.concat(note, " · ") }
   end
-  for _, c in ipairs(contexts(p)) do
-    if is_queue_check(c) and c.status ~= "COMPLETED" then
-      return { label = "merging · in the Trunk queue", note = c.name }
-    end
+  local check = trunk_check(p)
+  if check then
+    return { label = "merging · in the Trunk queue", note = check }
   end
   return nil
 end
@@ -568,6 +576,36 @@ local function row(tab, p, d, section, place, branch, dflt)
   }
 end
 
+-- Trunk queues a stack up to the branch named in its check. Only mark
+-- parents if the whole path to that branch is known, never a sibling.
+local function queued_parents(listed, heads)
+  local queued = {}
+  for _, tip in ipairs(listed) do
+    local check = tip.state == "OPEN" and not tip.isDraft and trunk_check(tip)
+    local target = check and check:match("^Trunk Merge Queue %((.+)%)$")
+    if target and tip.baseRefName ~= target then
+      local path, p = {}, tip
+      while p.baseRefName ~= target do
+        local parent = heads[p.baseRefName]
+        if type(parent) ~= "table" or parent.state ~= "OPEN" or parent.isDraft or path[parent.number] then
+          break
+        end
+        if p.baseRefOid and parent.headRefOid and p.baseRefOid ~= parent.headRefOid then
+          break
+        end
+        path[parent.number] = true
+        p = parent
+      end
+      if p.baseRefName == target then
+        for n in pairs(path) do
+          queued[n] = true
+        end
+      end
+    end
+  end
+  return queued
+end
+
 -- Menu entries: the stacks among `listed` (GraphQL nodes, in list order),
 -- then `reviewing`. A stack is the PRs linked base → head, bottom first,
 -- children in list order, under "<bottom base> ← <bottom head>"; stacks come
@@ -579,7 +617,8 @@ function M.entries(tab, listed, reviewing, branch, dflt, details)
   details = details or {}
   local heads, children, order = {}, {}, {}
   for i, p in ipairs(listed) do
-    heads[p.headRefName] = true
+    -- Duplicate heads still connect the section but can't identify a unique parent.
+    heads[p.headRefName] = heads[p.headRefName] and true or p
     children[p.baseRefName] = children[p.baseRefName] or {}
     table.insert(children[p.baseRefName], p)
     order[p.number] = i
@@ -620,11 +659,16 @@ function M.entries(tab, listed, reviewing, branch, dflt, details)
   table.sort(stacks, function(a, b)
     return first(a) < first(b)
   end)
+  local queued = queued_parents(listed, heads)
   local out = {}
   for _, stack in ipairs(stacks) do
     local section = stack[1].baseRefName .. " ← " .. stack[1].headRefName
     for i, p in ipairs(stack) do
-      table.insert(out, row(tab, p, details[p.number], section, i .. "/" .. #stack, branch, dflt))
+      local entry = row(tab, p, details[p.number], section, i .. "/" .. #stack, branch, dflt)
+      if queued[p.number] then
+        entry.state = "merging"
+      end
+      table.insert(out, entry)
     end
   end
   for _, p in ipairs(reviewing) do
