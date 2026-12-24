@@ -1377,7 +1377,7 @@ impl Engine {
     /// viewer's context), `prs` and `branch`. Whether some plugin listens (the
     /// menu then waits for an answer).
     pub fn ask_views(self: &Arc<Self>, tab_id: &str, viewer: serde_json::Value) -> bool {
-        if !self.plugins().is_some_and(|p| !p.listeners("views").is_empty()) {
+        if !self.plugins().is_some_and(|p| p.listens("views")) {
             return false;
         }
         let tab_id = tab_id.to_string();

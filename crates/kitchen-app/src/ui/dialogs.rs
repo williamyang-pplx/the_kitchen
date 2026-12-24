@@ -81,6 +81,10 @@ impl Dialog {
         Dialog::NewTab(NewTabDialog { text: String::new(), shell: false, main_checkout, first_frame: true })
     }
 
+    pub fn new_shell() -> Dialog {
+        Dialog::NewTab(NewTabDialog { text: String::new(), shell: true, main_checkout: false, first_frame: true })
+    }
+
     pub fn confirm_close(tab: &Tab) -> Dialog {
         Dialog::ConfirmClose { workspace: false, id: tab.row.id.clone(), name: tab.row.title.clone() }
     }
@@ -196,7 +200,7 @@ fn focus_select_all(ui: &egui::Ui, field: &egui::Response, text: &str) {
 
 impl NewWorkspace {
     fn ui(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>) -> DialogOutcome {
-        heading(ui, "New workspace", Some("A repository on this mac or on a devbox. Devbox setup pulls your dotfiles and links skills."));
+        heading(ui, "New workspace", Some("Choose a Git checkout. A remote workspace runs kitchenctl and connects to this Mac over SSH. Use a trusted Linux host."));
         let hosts = &self.hosts;
         let host = hosts.get(self.host_idx).cloned().unwrap_or(HostChoice { alias: "local".into(), devbox: false });
 
@@ -213,7 +217,7 @@ impl NewWorkspace {
         ui.add_space(theme::SPACE_M);
 
         field_label(ui, "Repository path");
-        let repo_resp = ui.add(field(&mut self.repo, if host.alias == "local" { "~/Documents/air" } else { "~/air" }));
+        let repo_resp = ui.add(field(&mut self.repo, if host.alias == "local" { "~/Documents/project" } else { "~/project" }));
         if self.first_frame {
             repo_resp.request_focus();
             self.first_frame = false;

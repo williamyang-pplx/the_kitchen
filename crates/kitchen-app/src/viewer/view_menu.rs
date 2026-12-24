@@ -82,8 +82,9 @@ impl Viewer {
         self.menu_asked = Some((Instant::now(), self.shown()));
         let menu = self.engine.views_of(&self.tab_id);
         let rows = self.view_menu_rows(menu.as_ref());
-        let mut picker = Picker::menu("PRs", rows.items, rows.sections);
-        picker.hint = "The PRs this tab's agent listed, one section per stack".into();
+        let review = self.asked.is_some() || menu.as_ref().is_some_and(|m| !m.is_empty());
+        let mut picker = Picker::menu(if review { "PRs" } else { "Views" }, rows.items, rows.sections);
+        picker.hint = if review { "The PRs this tab's agent listed, one section per stack" } else { "This tab’s worktree and comparison base" }.into();
         picker.loading_note = "loading PRs…".into();
         picker.loading = self.asked.is_some();
         picker.icons = rows.icons;

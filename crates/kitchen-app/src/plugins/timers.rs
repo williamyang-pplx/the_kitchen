@@ -111,6 +111,10 @@ fn next_due(spec: &TimerSpec, state: &TimerState) -> f64 {
 }
 
 impl Timers {
+    pub fn is_empty(&self) -> bool {
+        lock(&self.specs).is_empty()
+    }
+
     /// Add or replace `(spec.plugin, spec.name)`. `saved` seeds the state the
     /// first time this process sees the timer (it was persisted earlier).
     pub fn register(&self, spec: TimerSpec, saved: Option<TimerState>) {

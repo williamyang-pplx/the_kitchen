@@ -284,9 +284,9 @@ static GLOBAL: [ActionDef; 26] = [
     app("toggle_viewer", Action::ToggleViewer, "terminal ↔ viewer"),
     app("toggle_files", Action::ToggleFiles, "show / hide the viewer's file list"),
     app("open_plan", Action::OpenPlan, "plan"),
-    app("view_menu", Action::ViewMenu, "switch between the tab's PRs"),
+    app("view_menu", Action::ViewMenu, "show the worktree and available views"),
     app("dashboard", Action::Dashboard, "dashboard"),
-    app("palette", Action::Palette, "commands, or a PR link"),
+    app("palette", Action::Palette, "command palette"),
     app("shortcuts", Action::Shortcuts, "this list"),
     app("quit", Action::Quit, "quit"),
     def("close_tab_click", Cmd::Click(ClickCmd::CloseTab), "close a tab in the tab strip"),
@@ -294,7 +294,7 @@ static GLOBAL: [ActionDef; 26] = [
 
 static TERMINAL: [ActionDef; 4] = [
     app("new_tab", Action::NewTab, "new edit tab"),
-    app("new_main_checkout_tab", Action::NewMainCheckoutTab, "new read tab"),
+    app("new_main_checkout_tab", Action::NewMainCheckoutTab, "new main checkout tab"),
     app("close_tab", Action::CloseTab, "close tab"),
     def("open_link_click", Cmd::Click(ClickCmd::OpenLink), "open the path or URL under the pointer"),
 ];

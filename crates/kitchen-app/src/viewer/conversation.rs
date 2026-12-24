@@ -289,7 +289,7 @@ impl Viewer {
     pub(super) fn open_pr_box(&mut self, text: String) {
         let who = self.engine.plugins().map(|p| p.listeners("comment")).unwrap_or_default();
         if who.is_empty() {
-            self.status = Some(("no plugin takes comments (the github plugin does)".into(), false));
+            self.status = Some(("No plugin handles review comments.".into(), false));
             return;
         }
         if self.doc.lines.is_empty() {

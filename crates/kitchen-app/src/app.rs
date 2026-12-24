@@ -111,6 +111,9 @@ pub struct KitchenApp {
 enum PaletteItem {
     Command(String),
     ReloadPlugins,
+    NewWorkspace,
+    NewShell,
+    RetrySetup,
     Diagnostics,
     /// Make this harness the one new tabs run.
     DefaultHarness(&'static str),
@@ -402,7 +405,7 @@ impl KitchenApp {
             Action::Submit => self.side_command(PanelCmd::Submit),
             Action::ToggleDiff => self.side_command(PanelCmd::ToggleDiff),
             Action::Dashboard => {
-                if let Some(ws) = &ws {
+                if let Some(ws) = &ws && self.has_dashboard(&ws.row.id) {
                     self.toggle_dashboard(&ws.row.id);
                 }
             }
@@ -423,6 +426,10 @@ impl KitchenApp {
                 }
             }
         }
+    }
+
+    fn has_dashboard(&self, ws: &str) -> bool {
+        self.engine.plugins().is_some_and(|p| p.listens("dashboard") || !p.timers.is_empty() || p.dashboard.get(ws).is_some())
     }
 
     fn toggle_dashboard(&mut self, ws: &str) {
@@ -786,16 +793,30 @@ impl KitchenApp {
             }
         }
         let diag = [crate::viewer::vim::VimCmd::NextDiag, crate::viewer::vim::VimCmd::PrevDiag].map(|c| km.hint(Place::Vim, &Cmd::Vim(c), 1)).into_iter().filter(|k| !k.is_empty()).collect::<Vec<_>>().join(" / ");
-        items.push((PaletteItem::Diagnostics, ("viewer: diagnostics in this file".into(), diag)));
+        items.push((PaletteItem::NewWorkspace, ("workspace: open repository".into(), keybindings::hint(Place::Global, Action::NewWorkspace))));
+        if self.engine.selected_workspace().is_some() {
+            items.push((PaletteItem::NewShell, ("tab: new shell".into(), "new worktree without an agent".into())));
+            items.push((PaletteItem::RetrySetup, ("workspace: retry setup".into(), "check tools and refresh kitchenctl".into())));
+        }
+        if self.selected_tab_id().is_some() {
+            items.push((PaletteItem::Diagnostics, ("viewer: diagnostics in this file".into(), diag)));
+        }
         items.push((PaletteItem::ReloadPlugins, ("plugins: reload all".into(), format!("{}", kitchen_proto::state_dir().join("plugins").display()))));
         let default = self.engine.default_harness();
         let now = kitchen_harness::get(&default).map_or(default.clone(), |h| h.manifest.label.clone());
+        if default != "auto" {
+            items.push((PaletteItem::DefaultHarness("auto"), ("harness: detect agent or use a shell".into(), format!("now: {now}"))));
+        }
         for h in kitchen_harness::all().iter().filter(|h| h.name != default) {
             items.push((PaletteItem::DefaultHarness(h.name), (format!("harness: open new tabs with {}", h.manifest.label), format!("now: {now}"))));
         }
         let (kinds, labels): (Vec<PaletteItem>, Vec<(String, String)>) = items.into_iter().unzip();
         let mut picker = crate::viewer::picker::Picker::new("Commands", labels);
-        picker.hint = "Run a command, or paste a PR link".into();
+        picker.hint = if self.engine.plugins().is_some_and(|p| p.listens("open")) {
+            "Run a command, or paste a link"
+        } else {
+            "Run a command"
+        }.into();
         self.palette = Some((Palette::Commands(kinds), picker));
     }
 
@@ -833,6 +854,13 @@ impl KitchenApp {
                 };
                 match item {
                     Some(PaletteItem::Command(c)) => self.run_plugin_command(&c),
+                    Some(PaletteItem::NewWorkspace) => self.run_action(Action::NewWorkspace),
+                    Some(PaletteItem::NewShell) => self.dialog = Some(Dialog::new_shell()),
+                    Some(PaletteItem::RetrySetup) => {
+                        if let Some(ws) = self.engine.selected_workspace() {
+                            self.engine.spawn("workspace setup", move |e| e.bootstrap_workspace(&ws.row.id));
+                        }
+                    }
                     Some(PaletteItem::ReloadPlugins) => {
                         if let Some(p) = self.engine.plugins().cloned() {
                             match p.reload(None) {
@@ -968,7 +996,7 @@ impl KitchenApp {
                         }
                         ui.close();
                     }
-                    if ui.button("Re-run setup (dotfiles, skills, kitchenctl)").clicked_by(egui::PointerButton::Primary) {
+                    if ui.button("Re-run host setup").clicked_by(egui::PointerButton::Primary) {
                         let id = ws.row.id.clone();
                         self.engine.spawn("bootstrap", move |e| e.bootstrap_workspace(&id));
                         ui.close();
@@ -1086,7 +1114,7 @@ impl KitchenApp {
                 ui.add_space(theme::SPACE_S);
                 // Rightmost: the dashboard (⌘D).
                 let on = self.dashboard.contains(&ws.row.id);
-                if crate::dashboard_view::button(ui, on).clicked_by(egui::PointerButton::Primary) {
+                if self.has_dashboard(&ws.row.id) && crate::dashboard_view::button(ui, on).clicked_by(egui::PointerButton::Primary) {
                     self.toggle_dashboard(&ws.row.id);
                 }
                 for (kind, label, keys, action) in [
@@ -1116,7 +1144,7 @@ impl KitchenApp {
                         .auto_shrink([true, false])
                         .show(ui, |ui| ui.horizontal(|ui| self.tabs(ui, strip, ws)));
                     ui.add_space(theme::SPACE_XS);
-                    let tip = [("New edit tab", Action::NewTab), ("New read tab", Action::NewMainCheckoutTab)].map(|(what, a)| keybindings::with_key_spaced(what, Place::Terminal, a)).join("\n");
+                    let tip = [("New edit tab", Action::NewTab), ("Main checkout tab", Action::NewMainCheckoutTab)].map(|(what, a)| keybindings::with_key_spaced(what, Place::Terminal, a)).join("\n");
                     if icon_button(ui, strip, "+").on_hover_text(tip).clicked_by(egui::PointerButton::Primary) {
                         self.run_action(Action::NewTab);
                     }
@@ -1198,10 +1226,12 @@ impl KitchenApp {
             let (focus, hints): (&str, &[(Place, Action, &str)]) = match (self.focus(), self.side()) {
                 (Focus::Side, Some(SideKind::Viewer)) => ("VIEWER", &[(V, A::FilePicker, "find file"), (P, A::Comment, "comment"), (P, A::ToggleDiff, "diff"), (G, A::ToggleViewer, "terminal"), (G, A::Shortcuts, "shortcuts")]),
                 (Focus::Side, Some(SideKind::Plan)) => ("PLAN", &[(P, A::Comment, "comment"), (P, A::Submit, "submit"), (G, A::ToggleViewer, "viewer"), (G, A::Shortcuts, "shortcuts")]),
-                _ => ("TERMINAL", &[(T, A::NewTab, "new edit tab"), (T, A::NewMainCheckoutTab, "new read tab"), (G, A::ToggleViewer, "viewer"), (G, A::Palette, "commands"), (G, A::Shortcuts, "shortcuts")]),
+                _ => ("TERMINAL", &[(T, A::NewTab, "new edit tab"), (T, A::NewMainCheckoutTab, "main checkout"), (G, A::ToggleViewer, "viewer"), (G, A::Palette, "commands"), (G, A::Shortcuts, "shortcuts")]),
             };
             let km = keybindings::current();
-            let hints: Vec<(String, &str)> = hints.iter().map(|(p, a, what)| (km.hint(*p, &Cmd::App(*a), 1), *what)).collect();
+            let hints: Vec<(String, &str)> = hints.iter()
+                .filter(|(_, a, _)| !matches!(a, A::Comment) || focus != "VIEWER" || self.engine.plugins().is_some_and(|p| p.listens("comment")))
+                .map(|(p, a, what)| (km.hint(*p, &Cmd::App(*a), 1), *what)).collect();
             widgets::pill(ui, focus, theme::ACCENT);
             if let Some(t) = toast {
                 ui.add_space(theme::SPACE_XS);
@@ -1229,7 +1259,8 @@ impl KitchenApp {
             return;
         }
         let commands = self.engine.plugins().map(|p| p.registry()).unwrap_or_default();
-        let groups = shortcut_groups(&km, &commands);
+        let dashboard = self.engine.selected_workspace().is_some_and(|ws| self.has_dashboard(&ws.row.id));
+        let groups = shortcut_groups(&km, &commands, dashboard);
         // Three columns: each group goes to the shortest one so far.
         let mut cols: [Vec<usize>; 3] = Default::default();
         let mut heights = [0usize; 3];
@@ -1463,6 +1494,9 @@ impl eframe::App for KitchenApp {
         }
         let ws = self.engine.selected_workspace();
         let tab = ws.as_ref().and_then(|w| w.selected().cloned());
+        if let Some(w) = &ws && self.dashboard.contains(&w.row.id) && !self.has_dashboard(&w.row.id) {
+            self.dashboard.remove(&w.row.id);
+        }
         self.sync_dashboard(ws.as_ref().map(|w| w.row.id.as_str()));
         self.sync_conversation(tab.as_ref().map(|t| t.row.id.as_str()));
 
@@ -1505,12 +1539,12 @@ impl eframe::App for KitchenApp {
                 let body = ws.status.clone().unwrap_or_else(|| format!("{} · {}", ws.row.host, ws.row.repo_path));
                 let hints = [
                     (keybindings::hint(Place::Terminal, Action::NewTab), "New edit tab, in its own worktree and branch"),
-                    (keybindings::hint(Place::Terminal, Action::NewMainCheckoutTab), "New read tab, in the main checkout"),
-                    (keybindings::hint(Place::Global, Action::Palette), "Review a PR from its link"),
+                    (keybindings::hint(Place::Terminal, Action::NewMainCheckoutTab), "Open the existing checkout"),
+                    (keybindings::hint(Place::Global, Action::Palette), if self.engine.plugins().is_some_and(|p| p.listens("open")) { "Commands and links" } else { "Commands and shell tabs" }),
                 ];
                 widgets::empty_state(ui, &ws.row.name, Some(&body), &hints);
             }
-            (None, _) => widgets::empty_state(ui, "the kitchen", Some("A workspace is a repo on this mac or on a devbox."), &[(keybindings::hint(Place::Global, Action::NewWorkspace), "New workspace")]),
+            (None, _) => widgets::empty_state(ui, "the kitchen", Some("Open a Git repository on this Mac or a trusted Linux host over SSH."), &[(keybindings::hint(Place::Global, Action::NewWorkspace), "New workspace")]),
         });
         self.hide_unpainted_terminals();
         self.palette_ui(&ctx);
@@ -1646,7 +1680,7 @@ fn icon_button(ui: &mut Ui, strip: egui::Rect, glyph: &str) -> egui::Response {
 
 /// The ⌘/ list: per place, its bound actions (keys, what) in file order,
 /// then the plugin commands with keys. ⌘1 … ⌘8 are one row.
-fn shortcut_groups(km: &keybindings::Keymap, reg: &crate::plugins::Registry) -> Vec<(String, Vec<(String, String)>)> {
+fn shortcut_groups(km: &keybindings::Keymap, reg: &crate::plugins::Registry, dashboard: bool) -> Vec<(String, Vec<(String, String)>)> {
     let mut out = Vec::new();
     for place in Place::ALL {
         let mut rows: Vec<(String, String)> = Vec::new();
@@ -1656,6 +1690,8 @@ fn shortcut_groups(km: &keybindings::Keymap, reg: &crate::plugins::Registry) -> 
                 continue;
             }
             match def.cmd {
+                Cmd::App(Action::Dashboard) if !dashboard => {}
+                Cmd::App(Action::Comment) if !reg.listeners.iter().any(|(e, _)| e == "comment") => rows.push((keys, "comment on a plan".into())),
                 Cmd::App(Action::GoToTab(n)) if n > 1 => {}
                 Cmd::App(Action::GoToTab(1)) => {
                     let last = km.hint(place, &Cmd::App(Action::GoToTab(8)), 1);
@@ -1721,11 +1757,12 @@ mod tests {
     #[test]
     fn shortcuts_list_reads_the_keymap() {
         use crate::plugins::{ChordEntry, CommandEntry, Registry, When};
-        let rows = |km: &keybindings::Keymap, reg: &Registry, group: &str| shortcut_groups(km, reg).into_iter().find(|(t, _)| t == group).map(|(_, r)| r).unwrap_or_default();
+        let rows = |km: &keybindings::Keymap, reg: &Registry, group: &str| shortcut_groups(km, reg, false).into_iter().find(|(t, _)| t == group).map(|(_, r)| r).unwrap_or_default();
         let reg = Registry::default();
         let d = keybindings::Keymap::defaults();
         let everywhere = rows(&d, &reg, "Everywhere");
         assert!(everywhere.contains(&("⌘Q".into(), "quit".into())));
+        assert!(!everywhere.iter().any(|(_, label)| label.contains("dashboard") || label.contains("PR")));
         assert!(everywhere.contains(&("⌘1 … ⌘8".into(), "go to tab".into())));
         assert!(everywhere.contains(&("⌘9".into(), "last tab".into())));
         assert!(rows(&d, &reg, "Vim motions").contains(&("j  ↓".into(), "down".into())));

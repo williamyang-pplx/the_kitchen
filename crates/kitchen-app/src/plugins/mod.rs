@@ -611,6 +611,10 @@ impl PluginHost {
         }
     }
 
+    pub fn listens(&self, event: &str) -> bool {
+        self.registry().listeners.iter().any(|(e, _)| e == event)
+    }
+
     /// Plugins listening to `event`.
     pub fn listeners(&self, event: &str) -> Vec<String> {
         self.registry().listeners.iter().filter(|(e, _)| e == event).map(|(_, p)| p.clone()).collect()

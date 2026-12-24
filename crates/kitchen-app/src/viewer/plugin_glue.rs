@@ -398,7 +398,7 @@ impl Viewer {
         }
         let who = self.engine.plugins().map(|p| p.listeners("comment")).unwrap_or_default();
         if who.is_empty() {
-            self.status = Some(("no plugin takes comments (the github plugin does, for a PR shown with ⌘⇧P)".into(), false));
+            self.status = Some(("No plugin handles file comments. Plan comments are available in the plan viewer.".into(), false));
             return;
         }
         let (start, end) = self.vim.visual_lines().unwrap_or((self.vim.line, self.vim.line));
