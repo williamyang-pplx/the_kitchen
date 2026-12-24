@@ -59,6 +59,7 @@ pub fn read_thread(engine: &Engine, relay: Option<&str>, params: Value) -> Resul
     }
     let req: Request = serde_json::from_value(params).context("expected a Slack URL")?;
     let (channel, ts) = thread(&req.url)?;
+    ensure!(!settings.dotfiles_local.trim().is_empty(), "configure dotfiles_local for the Slack helpers");
     let plugin = Path::new(&settings.dotfiles_local).join("skills/helpers/read-slack-thread/mod");
     let stdout = run_slack_command(&plugin, "mcp__plugin_slack_slack__slack_read_thread", &format!("/kitchen-slack-read {channel} {ts}"))?;
     decode(&stdout, channel, &ts)
@@ -87,6 +88,7 @@ pub fn dm_self(engine: &Engine, relay: Option<&str>, params: Value) -> Result<Va
     }
     let draft: SelfDm = serde_json::from_value(params).context("expected only Slack draft text")?;
     let command = dm_command(user_id, &draft.text)?;
+    ensure!(!settings.dotfiles_local.trim().is_empty(), "configure dotfiles_local for the Slack helpers");
     let plugin = Path::new(&settings.dotfiles_local).join("skills/helpers/draft-slack-pr/mod");
     let stdout = run_slack_command(&plugin, "mcp__plugin_slack_slack__slack_send_message", &command)
         .context("Slack delivery unconfirmed; do not retry")?;

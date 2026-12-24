@@ -79,6 +79,9 @@ impl Settings {
             Ok(s) => s,
             Err(e) => return (Settings::default(), vec![format!("{}: {e}", path.display())]),
         };
+        if let Ok(path) = kitchen_core::host::Host::Local.expand_home(&settings.dotfiles_local) {
+            settings.dotfiles_local = path;
+        }
         let mut warnings = Vec::new();
         if let Err(e) = kitchen_harness::get_or_err(&settings.default_harness) {
             warnings.push(format!("{}: default_harness: {e}; using claude", path.display()));

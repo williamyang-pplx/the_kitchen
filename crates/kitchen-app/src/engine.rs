@@ -468,9 +468,8 @@ pub struct Engine {
     mirror_on: AtomicBool,
     /// Each host's tab mirror as last written there; an unchanged one is skipped.
     mirror_sent: Mutex<HashMap<Host, Vec<u8>>>,
-    /// Devboxes bootstrapped since the app started (their kitchenctl is this
-    /// build's), and the condvar tab starts wait on.
-    bootstrapped: (Mutex<HashSet<String>>, std::sync::Condvar),
+    /// A missing entry means setup is pending. Both success and failure wake new tabs.
+    bootstrapped: (Mutex<HashMap<Host, Result<kitchen_core::bootstrap::Tools, String>>>, std::sync::Condvar),
     /// The harness new tabs run: settings.toml's `default_harness`, switched
     /// live from ⌘⇧P or `kitchenctl harness use`.
     default_harness: Mutex<String>,
@@ -478,7 +477,7 @@ pub struct Engine {
     settings_path: std::path::PathBuf,
 }
 
-/// Longest a devbox tab waits for its host's bootstrap before it starts anyway.
+/// Longest a new SSH agent tab waits for the host's CLI installation.
 const BOOTSTRAP_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Engine {
@@ -731,29 +730,28 @@ impl Engine {
         Ok(row)
     }
 
-    /// Host setup that must happen before tabs are useful: dotfiles, skills,
-    /// kitchenctl, and the API relay for devboxes. Idempotent.
+    pub fn setup_host(self: &Arc<Self>, host: &Host) -> Result<()> {
+        let (done, cv) = &self.bootstrapped;
+        done.lock().unwrap().remove(host);
+        let result = kitchen_core::bootstrap::bootstrap_host(host, &self.settings.bootstrap_options());
+        done.lock().unwrap().insert(host.clone(), result.as_ref().map(|(tools, _)| tools.clone()).map_err(|e| format!("{e:#}")));
+        cv.notify_all();
+        let (_, warnings) = result?;
+        for warning in warnings {
+            self.toast_err(format!("{}: {warning}", host.label()));
+        }
+        if let Host::Ssh(alias) = host {
+            crate::relay::ensure_relay(self, alias);
+        }
+        Ok(())
+    }
+
     pub fn bootstrap_workspace(self: &Arc<Self>, ws_id: &str) -> Result<()> {
         let ws = self.workspace(ws_id).context("no such workspace")?;
-        self.set_ws_status(ws_id, Some("syncing dotfiles…"), None);
-        match kitchen_core::bootstrap::bootstrap_host(&ws.host(), &self.settings().bootstrap_options()) {
-            Ok(warnings) => {
-                for w in &warnings {
-                    self.toast_err(format!("{}: {w}", ws.row.name));
-                }
-                self.set_ws_status(ws_id, None, None);
-            }
-            Err(e) => {
-                self.set_ws_status(ws_id, None, Some(format!("{e:#}")));
-                return Err(e);
-            }
-        }
-        if let Host::Ssh(alias) = ws.host() {
-            let (done, cv) = &self.bootstrapped;
-            done.lock().unwrap().insert(alias.clone());
-            cv.notify_all();
-            crate::relay::ensure_relay(self, &alias);
-        }
+        self.set_ws_status(ws_id, Some("checking host tools…"), None);
+        let result = self.setup_host(&ws.host());
+        self.set_ws_status(ws_id, None, result.as_ref().err().map(|e| format!("{e:#}")));
+        result?;
         self.keep_spares_warm(ws_id);
         let host = ws.host();
         match Repo::new(&host, &ws.row.repo_path).tune() {
@@ -1124,7 +1122,7 @@ impl Engine {
                     Some(task) => Some(plan::planning_prompt(&h.invoke_skill("low-level-plan"), task, &plan::plan_file_for(worktree, &tab_id))),
                     None => prompt.map(String::from),
                 };
-                self.wait_bootstrapped(&host);
+                self.wait_bootstrapped(&host)?;
                 let (cmd, prompt_setup) = agent_command(&host, &row, "", first_message.as_deref());
                 setup = prompt_setup;
                 Some(cmd)
@@ -1745,18 +1743,24 @@ impl Engine {
             self.toast_err(format!("{}: no harness {name} in this build; started a shell", row.title));
         }
         let command = resume_command(host, row)?;
-        self.wait_bootstrapped(host);
+        if let Err(e) = self.wait_bootstrapped(host) {
+            self.toast_err(format!("{}: {e}; attaching without starting an agent", row.title));
+            return None;
+        }
         Some(command)
     }
 
-    /// Wait (at most [`BOOTSTRAP_WAIT`]) until this app run has bootstrapped
-    /// `host`, so a tab never types a `kitchenctl harness` command into an
-    /// older kitchenctl there. The mac needs no wait.
-    fn wait_bootstrapped(&self, host: &Host) {
-        let Host::Ssh(alias) = host else { return };
+    fn wait_bootstrapped(&self, host: &Host) -> Result<()> {
+        if host.is_local() {
+            return Ok(());
+        }
         let (done, cv) = &self.bootstrapped;
-        let guard = done.lock().unwrap();
-        let _ = cv.wait_timeout_while(guard, BOOTSTRAP_WAIT, |d| !d.contains(alias));
+        let (results, _) = cv.wait_timeout_while(done.lock().unwrap(), BOOTSTRAP_WAIT, |d| !d.contains_key(host)).unwrap();
+        match results.get(host) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(e)) => bail!("{}: {e}", host.label()),
+            None => bail!("{} setup timed out; retry workspace setup", host.label()),
+        }
     }
 
     /// The tab's agent reported its session (any harness's hooks): the one
@@ -2373,30 +2377,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(e.settings_path.parent().unwrap());
     }
 
-    /// A devbox tab waits for its host's bootstrap (its new kitchenctl), and
-    /// starts anyway once the wait runs out; the mac never waits.
+    /// An SSH agent waits for its matching CLI or an installation error; the Mac never waits.
     #[test]
     fn a_devbox_tab_waits_for_its_bootstrap() {
         let e = engine_with(&["w"]);
         let start = std::time::Instant::now();
-        e.wait_bootstrapped(&Host::Local);
+        e.wait_bootstrapped(&Host::Local).unwrap();
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
         let box_host = Host::Ssh("box".into());
         let e2 = e.clone();
         let waiter = std::thread::spawn(move || {
             let start = std::time::Instant::now();
-            e2.wait_bootstrapped(&Host::Ssh("box".into()));
+            e2.wait_bootstrapped(&Host::Ssh("box".into())).unwrap();
             start.elapsed()
         });
         std::thread::sleep(std::time::Duration::from_millis(100));
         {
             let (done, cv) = &e.bootstrapped;
-            done.lock().unwrap().insert("box".into());
+            done.lock().unwrap().insert(box_host.clone(), Ok(Default::default()));
             cv.notify_all();
         }
         assert!(waiter.join().unwrap() < BOOTSTRAP_WAIT, "woken by the bootstrap");
         let start = std::time::Instant::now();
-        e.wait_bootstrapped(&box_host);
+        e.wait_bootstrapped(&box_host).unwrap();
+        e.bootstrapped.0.lock().unwrap().insert(box_host.clone(), Err("install failed".into()));
+        assert!(e.wait_bootstrapped(&box_host).unwrap_err().to_string().contains("install failed"));
         assert!(start.elapsed() < std::time::Duration::from_secs(1), "already bootstrapped");
     }
 

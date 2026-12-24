@@ -1,9 +1,5 @@
-//! Host setup run when a workspace is created (and once per app start):
-//!
-//! * devbox: pull (or clone) the dotfiles repo from GitHub, relink skills,
-//!   import its `bazelrc`, install the `kitchenctl` binary, probe the tools
-//!   the kitchen needs;
-//! * mac: relink skills and import `bazelrc` from the local dotfiles checkout.
+//! Host setup when a workspace opens. Tool discovery and remote CLI installation
+//! work without provisioning. A configured checkout also refreshes personal tools.
 //!
 //! Skills are always symlinks into the dotfiles checkout, one per skill,
 //! mirroring the dotfiles `install.sh` layout (`skills/<category>/<skill>`).
@@ -21,25 +17,51 @@ pub struct Options {
     pub dotfiles_remote_dir: String,
 }
 
-/// Tools a workspace host must have. Missing ones are reported, never installed.
-const REQUIRED_TOOLS: &[&str] = &["git", "tmux"];
-const OPTIONAL_TOOLS: &[&str] = &["gh"];
+#[derive(Debug, Clone, Default)]
+pub struct Tools {
+    pub harnesses: Vec<String>,
+    pub tmux: bool,
+    pub git: bool,
+}
 
-/// Set up `host`; returns the warnings to show.
-pub fn bootstrap_host(host: &Host, opts: &Options) -> Result<Vec<String>> {
-    let mut warnings = Vec::new();
-    host.sh_ok("mkdir -p \"$HOME/.kitchen\" && chmod 700 \"$HOME/.kitchen\"", None)?;
-    let dotfiles = match host {
+fn provision(host: &Host, opts: &Options, warnings: &mut Vec<String>) -> Result<()> {
+    let dir = match host {
+        Host::Local if opts.dotfiles_local.trim().is_empty() => return Ok(()),
         Host::Local => opts.dotfiles_local.clone(),
+        Host::Ssh(_) if opts.dotfiles_remote_url.trim().is_empty() => return Ok(()),
         Host::Ssh(_) => {
             let dir = host.expand_home(&opts.dotfiles_remote_dir)?;
-            sync_dotfiles(host, &dir, &opts.dotfiles_remote_url, &mut warnings)?;
+            anyhow::ensure!(!dir.trim().is_empty(), "missing dotfiles_remote_dir");
+            sync_dotfiles(host, &dir, &opts.dotfiles_remote_url, warnings)?;
             dir
         }
     };
-    link_skills(host, &dotfiles, &mut warnings)?;
-    import_bazelrc(host, &dotfiles, &mut warnings)?;
-    probe_tools(host, &mut warnings)?;
+    anyhow::ensure!(host.is_dir(&dir), "no dotfiles checkout at {dir}");
+    link_skills(host, &dir, warnings)?;
+    if host.exists(&format!("{dir}/bazelrc")) {
+        import_bazelrc(host, &dir, warnings)?;
+    }
+    Ok(())
+}
+
+/// Provisioning is optional; a failed checkout must not disable the relay.
+pub fn bootstrap_host(host: &Host, opts: &Options) -> Result<(Tools, Vec<String>)> {
+    let mut warnings = Vec::new();
+    if host.is_local() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = kitchen_proto::state_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    } else {
+        host.sh_ok("mkdir -p \"$HOME/.kitchen\" && chmod 700 \"$HOME/.kitchen\"", None)?;
+    }
+    if let Err(e) = provision(host, opts, &mut warnings) {
+        warnings.push(format!("optional dotfiles setup: {e}"));
+    }
+    let tools = probe_tools(host)?;
+    if !tools.git || !tools.tmux {
+        warnings.push(format!("Install {} on {} to open tabs", if tools.git { "tmux" } else { "Git" }, host.label()));
+    }
     if host.is_local() {
         // An isolated test kitchen (KITCHEN_STATE_DIR) must not repoint the real install.
         if std::env::var_os("KITCHEN_STATE_DIR").is_none() {
@@ -47,10 +69,10 @@ pub fn bootstrap_host(host: &Host, opts: &Options) -> Result<Vec<String>> {
                 warnings.push(format!("kitchenctl not linked: {e:#}"));
             }
         }
-    } else if let Err(e) = install_cli(host) {
-        warnings.push(format!("kitchenctl not installed: {e:#}"));
+    } else {
+        install_cli(host).context("install remote kitchenctl; retry with workspace bootstrap")?;
     }
-    Ok(warnings)
+    Ok((tools, warnings))
 }
 
 /// Point `~/.local/bin/kitchenctl` at the kitchenctl built next to the app.
@@ -156,23 +178,19 @@ pub fn import_bazelrc(host: &Host, dotfiles: &str, warnings: &mut Vec<String>) -
     Ok(())
 }
 
-fn probe_tools(host: &Host, warnings: &mut Vec<String>) -> Result<()> {
-    let harnesses = kitchen_harness::all();
-    let all: Vec<&str> = REQUIRED_TOOLS.iter().chain(OPTIONAL_TOOLS).copied().chain(harnesses.iter().map(|h| h.manifest.binary.as_str())).collect();
-    let words: Vec<String> = all.iter().map(|t| shell_quote(t)).collect();
-    let script = format!("for t in {}; do command -v \"$t\" >/dev/null 2>&1 || echo \"MISSING $t\"; done; true", words.join(" "));
+/// Discover tools in one host round trip. An absent optional tool isn't an error.
+pub fn probe_tools(host: &Host) -> Result<Tools> {
+    let agents = kitchen_harness::all();
+    let binaries = agents.iter().map(|h| shell_quote(&h.manifest.binary)).collect::<Vec<_>>().join(" ");
+    let script = format!("git --version >/dev/null 2>&1 && echo git; tmux -V >/dev/null 2>&1 && echo tmux; \
+        for t in {binaries}; do command -v \"$t\" >/dev/null 2>&1 && echo \"$t\"; done; true");
     let out = host.sh_ok(&script, None)?;
-    for line in out.lines() {
-        if let Some(t) = line.strip_prefix("MISSING ") {
-            let hint = match harnesses.iter().find(|h| h.manifest.binary == t) {
-                Some(h) => format!("{} tabs won't start", h.manifest.label),
-                None if REQUIRED_TOOLS.contains(&t) => "required".into(),
-                None => "some features disabled".into(),
-            };
-            warnings.push(format!("{t} not found on {} ({hint})", host.label()));
-        }
-    }
-    Ok(())
+    let found = |name: &str| out.lines().any(|line| line == name);
+    Ok(Tools {
+        git: found("git"),
+        tmux: found("tmux"),
+        harnesses: agents.iter().filter(|h| found(&h.manifest.binary)).map(|h| h.name.to_string()).collect(),
+    })
 }
 
 fn collect_warnings(out: &str, warnings: &mut Vec<String>) {
@@ -228,15 +246,16 @@ pub fn cli_binary_candidates(triple: &str) -> Vec<std::path::PathBuf> {
 /// Copy the matching Linux `kitchenctl` to `~/.kitchen/bin` on a devbox and
 /// link it into `~/.local/bin`. Skips the upload when the hash matches.
 pub fn install_cli(host: &Host) -> Result<()> {
-    let arch = host.run_ok(&["uname", "-m"], None)?;
-    let triple = linux_triple(&arch).with_context(|| format!("unsupported devbox arch {}", arch.trim()))?;
+    let platform = host.run_ok(&["uname", "-sm"], None)?;
+    let arch = platform.trim().strip_prefix("Linux ").with_context(|| format!("unsupported SSH host {}; expected Linux", platform.trim()))?;
+    let triple = linux_triple(arch).with_context(|| format!("unsupported Linux architecture {arch}"))?;
     let local = cli_binary_candidates(triple)
         .into_iter()
         .find(|p| p.exists())
         .with_context(|| format!("no kitchenctl build for {triple}; run scripts/build-cli-linux.sh"))?;
     let bytes = std::fs::read(&local)?;
     let hash = blake3::hash(&bytes).to_hex().to_string();
-    let remote_hash = host.sh("cat \"$HOME/.kitchen/bin/kitchenctl.hash\" 2>/dev/null", None)?.stdout;
+    let remote_hash = host.sh("test -x \"$HOME/.kitchen/bin/kitchenctl\" && \"$HOME/.kitchen/bin/kitchenctl\" --version >/dev/null && cat \"$HOME/.kitchen/bin/kitchenctl.hash\" 2>/dev/null", None)?.stdout;
     if remote_hash.trim() == hash {
         return Ok(());
     }
@@ -244,7 +263,8 @@ pub fn install_cli(host: &Host) -> Result<()> {
         "set -e; mkdir -p \"$HOME/.kitchen/bin\" \"$HOME/.local/bin\"; \
          cat > \"$HOME/.kitchen/bin/kitchenctl.tmp\"; chmod +x \"$HOME/.kitchen/bin/kitchenctl.tmp\"; \
          mv \"$HOME/.kitchen/bin/kitchenctl.tmp\" \"$HOME/.kitchen/bin/kitchenctl\"; \
-         ln -sfn \"$HOME/.kitchen/bin/kitchenctl\" \"$HOME/.local/bin/kitchenctl\"; \
+         \"$HOME/.kitchen/bin/kitchenctl\" --version >/dev/null; \
+         if [ ! -e \"$HOME/.local/bin/kitchenctl\" ] || [ -L \"$HOME/.local/bin/kitchenctl\" ]; then ln -sfn \"$HOME/.kitchen/bin/kitchenctl\" \"$HOME/.local/bin/kitchenctl\"; fi; \
          printf %s {hash} > \"$HOME/.kitchen/bin/kitchenctl.hash\""
     );
     host.run_with_stdin(&["sh", "-c", &script], None, Some(&bytes))?.into_result("upload kitchenctl")?;
@@ -342,6 +362,16 @@ mod tests {
         assert!(rc.starts_with("startup --max_idle_secs=600\n"), "{rc}");
         assert_eq!(rc.matches("try-import /dot files/bazelrc\n").count(), 1, "{rc}");
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn disabled_provisioning_does_not_contact_the_host() {
+        let opts = Options { dotfiles_local: String::new(), dotfiles_remote_url: String::new(), dotfiles_remote_dir: "~/.dotfiles".into() };
+        let mut warnings = Vec::new();
+        for host in [Host::Local, Host::Ssh("unused.invalid".into())] {
+            provision(&host, &opts, &mut warnings).unwrap();
+        }
+        assert!(warnings.is_empty());
     }
 
     #[test]

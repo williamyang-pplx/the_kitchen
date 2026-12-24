@@ -91,13 +91,7 @@ fn main() -> eframe::Result {
 /// Background setup on launch: relink local skills, refresh every devbox
 /// (pull dotfiles, relink skills, update kitchenctl, start its relay).
 fn startup(engine: &Arc<engine::Engine>) {
-    engine.spawn("local setup", |e| {
-        let warnings = kitchen_core::bootstrap::bootstrap_host(&kitchen_core::host::Host::Local, &e.settings().bootstrap_options())?;
-        for w in warnings {
-            e.toast_err(format!("local setup: {w}"));
-        }
-        Ok(())
-    });
+    engine.spawn("local setup", |e| e.setup_host(&kitchen_core::host::Host::Local));
     engine.watch_agents();
     engine.start_tab_mirror();
     for ws in engine.workspaces() {
