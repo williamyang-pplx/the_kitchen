@@ -26,7 +26,7 @@ pub struct Settings {
     pub slack_read_enabled: bool,
     /// Enable self-DMs only when Claude Code's Slack member ID matches this pin.
     pub slack_self_user_id: Option<String>,
-    /// Model used for outline summaries (`claude -p --model <this>`).
+    /// Model used for outline summaries (`claude -p --model <this>`); empty keeps outlines local.
     pub summary_model: String,
     pub font_size: f32,
     /// Folders the viewer opens at when a tab has no changes (first that exists).

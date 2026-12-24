@@ -148,7 +148,7 @@ enum Msg {
     Base { path: String, data: BaseData },
     /// The text search's answer to nav query `token` (gd and gr).
     Grep { token: u64, locs: Vec<crate::plugins::Location>, capped: bool },
-    Summaries { path: String, map: HashMap<String, String>, error: Option<String> },
+    Summaries { path: String, version: String, map: HashMap<String, String>, error: Option<String> },
     /// Result of a freshness check of `path` (`None`: could not stat).
     Stat { path: String, meta: Option<String> },
     /// A `gd`/`gr` answer (`None`: the provider couldn't tell).
@@ -290,6 +290,8 @@ pub struct Viewer {
     picker: Option<(PickerKind, Picker)>,
     summaries: HashMap<String, HashMap<String, String>>,
     summary_pending: HashSet<String>,
+    /// Missing answers must not turn a repaint into another model call.
+    summary_failed: HashSet<String>,
     show_files: bool,
     status: Option<(String, bool)>,
     /// Paths being re-read because they changed on disk.
@@ -433,6 +435,7 @@ impl Viewer {
             picker: None,
             summaries: HashMap::new(),
             summary_pending: HashSet::new(),
+            summary_failed: HashSet::new(),
             show_files: true,
             status: None,
             reloading: HashSet::new(),
@@ -691,6 +694,10 @@ impl Viewer {
                                     p.file_loaded(self.file_key(&path), std::sync::Arc::from(data.text.as_str()), changed);
                                 }
                             }
+                            if !same {
+                                self.summaries.remove(&path);
+                                self.summary_failed.remove(&path);
+                            }
                             self.load_errors.remove(&path);
                             self.files.insert(path.clone(), data);
                         }
@@ -710,13 +717,19 @@ impl Viewer {
                 Msg::Grep { token, locs, capped } => self.finish_grep(token, locs, capped),
                 Msg::Nav { token, answer } => self.finish_nav(token, answer),
                 Msg::Answer(ans) => crate::ask_thread::finish(self.asks.iter_mut().map(|a| &mut a.thread), &mut self.offered, ans),
-                Msg::Summaries { path, map, error } => {
+                Msg::Summaries { path, version, map, error } => {
                     self.summary_pending.remove(&path);
+                    self.doc_key = None;
+                    if !self.files.get(&path).is_some_and(|f| f.version == version) {
+                        continue;
+                    }
                     if let Some(e) = error {
-                        self.status = Some((format!("summaries: {e}"), true));
+                        self.summary_failed.insert(path.clone());
+                        if self.outline && self.current.as_ref() == Some(&path) {
+                            self.status = Some((format!("summaries: {e}; reopen outline to retry"), true));
+                        }
                     }
                     self.summaries.entry(path).or_default().extend(map);
-                    self.doc_key = None;
                 }
                 Msg::Stat { path, meta } => {
                     self.stat_pending = false;
@@ -1294,7 +1307,7 @@ impl Viewer {
     /// the missing ones in the background.
     fn request_summaries(&mut self, path: &str) {
         let Some(file) = self.files.get(path) else { return };
-        if self.summary_pending.contains(path) {
+        if self.engine.settings().summary_model.trim().is_empty() || self.summary_pending.contains(path) || self.summary_failed.contains(path) {
             return;
         }
         let mut have = self.summaries.remove(path).unwrap_or_default();
@@ -1320,6 +1333,7 @@ impl Viewer {
             return;
         }
         missing.truncate(MAX_SUMMARY_SYMBOLS);
+        let version = file.version.clone();
         self.summary_pending.insert(path.to_string());
         self.doc_key = None;
         let (engine, tx, path_s, text, model) = (self.engine.clone(), self.tx.clone(), path.to_string(), file.text.clone(), self.engine.settings().summary_model.clone());
@@ -1333,11 +1347,12 @@ impl Viewer {
                             let _ = db.put_summary(&summaries::symbol_key(&path_s, s), &summaries::symbol_hash(&text, s), sum);
                         }
                     }
-                    (map, None)
+                    let incomplete = missing.iter().any(|s| !map.contains_key(&s.path()));
+                    (map, incomplete.then(|| "incomplete response".into()))
                 }
                 Err(e) => (HashMap::new(), Some(format!("{e:#}"))),
             };
-            let _ = tx.send(Msg::Summaries { path: path_s, map, error });
+            let _ = tx.send(Msg::Summaries { path: path_s, version, map, error });
             engine.ctx.request_repaint();
         });
     }
@@ -1374,6 +1389,9 @@ impl Viewer {
             PanelCmd::ToggleOutline if self.browsing || self.describing => self.status = Some(("open a file for its outline".into(), false)),
             PanelCmd::ToggleOutline => {
                 self.outline = !self.outline;
+                if self.outline && let Some(path) = &self.current {
+                    self.summary_failed.remove(path);
+                }
                 self.doc_key = None;
             }
             PanelCmd::Render => {
