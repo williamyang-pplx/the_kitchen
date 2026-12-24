@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS tabs (
     position     INTEGER NOT NULL,
     harness      TEXT,                        -- the agent the kitchen started in it (harnesses/<name>); NULL: none
     agent_session TEXT,                       -- that agent's latest session id, resumed if the tmux session dies
+    local_base    TEXT,
     created_at   INTEGER NOT NULL
 );
 
@@ -143,6 +144,8 @@ pub struct TabRow {
     pub harness: Option<String>,
     /// The agent's session, as its harness last reported it.
     pub agent_session: Option<String>,
+    /// Fixed starting commit or empty tree for tabs without a remote base.
+    pub local_base: Option<String>,
 }
 
 impl TabRow {
@@ -213,6 +216,7 @@ fn tab_from(r: &Row) -> rusqlite::Result<TabRow> {
         position: r.get(6)?,
         harness: r.get(7)?,
         agent_session: r.get(8)?,
+        local_base: r.get(9)?,
     })
 }
 
@@ -232,7 +236,7 @@ fn plan_comment_from(r: &Row) -> rusqlite::Result<PlanComment> {
 }
 
 const WS_COLS: &str = "id, name, host, repo_path, github_slug, default_branch, position, pinned, service";
-const TAB_COLS: &str = "id, workspace_id, title, worktree, branch, tmux_session, position, harness, agent_session";
+const TAB_COLS: &str = "id, workspace_id, title, worktree, branch, tmux_session, position, harness, agent_session, local_base";
 const PC_COLS: &str = "id, tab_id, line, end_line, quote, body, plan_path, state, created_at, resolved_at";
 
 /// Columns added after a table first shipped, which `CREATE TABLE IF NOT
@@ -259,6 +263,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("workspaces", "pinned", "INTEGER NOT NULL DEFAULT 0"),
         ("workspaces", "service", "INTEGER NOT NULL DEFAULT 0"),
         ("tabs", "agent_session", "TEXT"),
+        ("tabs", "local_base", "TEXT"),
         ("plan_comments", "plan_path", "TEXT"),
     ];
     for (table, column, decl) in added {
@@ -344,8 +349,8 @@ impl Db {
 
     pub fn insert_tab(&self, t: &TabRow) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO tabs (id, workspace_id, title, worktree, branch, tmux_session, position, harness, agent_session, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO tabs (id, workspace_id, title, worktree, branch, tmux_session, position, harness, agent_session, local_base, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 t.id,
                 t.workspace_id,
@@ -356,6 +361,7 @@ impl Db {
                 t.position,
                 t.harness,
                 t.agent_session,
+                t.local_base,
                 now()
             ],
         )?;
@@ -546,6 +552,7 @@ mod tests {
             position: 1,
             harness: Some("opencode".into()),
             agent_session: None,
+            local_base: None,
         };
         db.insert_tab(&tab).unwrap();
         assert_eq!(db.tabs("a").unwrap(), vec![tab.clone()]);
@@ -663,6 +670,7 @@ mod tests {
             position: 1,
             harness: Some("claude".into()),
             agent_session: None,
+            local_base: None,
         })
         .unwrap();
         let id = db.add_plan_comment("t", "/w/p.md", 4, None, "## F1", "rename this").unwrap();

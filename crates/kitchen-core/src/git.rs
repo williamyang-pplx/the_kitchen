@@ -110,8 +110,20 @@ impl<'a> Repo<'a> {
         format!("{}/{}-{}", self.parent_dir(), self.repo_name(), slug)
     }
 
-    pub fn is_repo(&self) -> bool {
-        self.git(&["rev-parse", "--git-dir"]).is_ok()
+    /// Resolve a subdirectory or symlink on the host, keeping a linked checkout as the workspace root.
+    pub fn root(&self) -> Result<String> {
+        Ok(self.git(&["rev-parse", "--show-toplevel"])?.trim_end().to_string())
+    }
+
+    /// Freeze a local tab's starting point, including an unborn or detached HEAD.
+    pub fn local_base(&self) -> Result<String> {
+        let base = self.host.sh_ok("git rev-parse --verify -q HEAD || { git symbolic-ref -q HEAD >/dev/null && git hash-object -t tree --stdin </dev/null; }", Some(self.path))?;
+        Ok(base.trim().to_string())
+    }
+
+    pub fn exclude_metadata(&self) -> Result<()> {
+        self.host.sh_ok(&exclude_snippet(&shell_quote(self.path)), None)?;
+        Ok(())
     }
 
     /// `owner/name` for a GitHub origin, if origin is on GitHub.
@@ -134,17 +146,6 @@ impl<'a> Repo<'a> {
         bail!("cannot determine default branch of {}", self.path)
     }
 
-    /// The branch the main checkout is on, even before its first commit
-    /// (what a repo with nothing on origin will push as its default).
-    pub fn head_branch(&self) -> Result<String> {
-        let b = self.git(&["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
-        let b = b.trim();
-        if b.is_empty() {
-            bail!("cannot determine default branch of {}: nothing on origin, and HEAD is detached", self.path)
-        }
-        Ok(b.to_string())
-    }
-
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {
         Ok(parse_worktree_porcelain(&self.git(&["worktree", "list", "--porcelain"])?))
     }
@@ -161,7 +162,10 @@ impl<'a> Repo<'a> {
     /// overwrite local changes. Also says whether HEAD moved (a new worktree
     /// counts as moved).
     pub fn checkout_worktree(&self, path: &str, to: Checkout, fetch: &[String]) -> Result<(Worktree, bool)> {
-        let out = self.host.sh_ok(&self.checkout_script(path, to, fetch, &[]), None)?;
+        let out = self.host.sh(&self.checkout_script(path, to, fetch, &[]), None)?.into_result("open Git checkout")?;
+        if out.lines().any(|l| l == "KT_OFFLINE") {
+            log::warn!("{}: fetch failed; using local branch without updating", self.repo_name());
+        }
         Ok((parse_report(&out)?, out.lines().any(|l| l == "KT_MOVED=1")))
     }
 
@@ -183,10 +187,15 @@ impl<'a> Repo<'a> {
 
     fn checkout_script(&self, path: &str, to: Checkout, fetch: &[String], have: &[(String, String)]) -> String {
         let r = shell_quote(self.path);
-        let fetch = match (fetch.is_empty(), have.is_empty()) {
-            (true, _) => String::new(),
-            (false, true) => format!("{} || exit 11\n", fetch_cmd(&r, fetch)),
-            (false, false) => {
+        let fetch = match (fetch.is_empty(), have.is_empty(), to) {
+            (true, _, _) => String::new(),
+            (false, true, Checkout::Branch(branch)) => {
+                format!("if git -C {r} show-ref --verify --quiet {local} && ! git -C {r} rev-parse --verify -q {upstream} >/dev/null; then :; \
+                         elif ! GIT_TERMINAL_PROMPT=0 {cmd}; then git -C {r} show-ref --verify --quiet {local} || exit 11; echo KT_OFFLINE; offline=1; fi\n",
+                    local = shell_quote(&format!("refs/heads/{branch}")), upstream = shell_quote(&format!("{branch}@{{upstream}}")), cmd = fetch_cmd(&r, fetch))
+            }
+            (false, true, _) => format!("{} || exit 11\n", fetch_cmd(&r, fetch)),
+            (false, false, _) => {
                 let checks: Vec<String> = have
                     .iter()
                     .map(|(rev, commit)| format!("[ \"$(git -C {r} rev-parse --verify --quiet {})\" = {} ]", shell_quote(&format!("{rev}^{{commit}}")), shell_quote(commit)))
@@ -211,7 +220,7 @@ if [ -e "$P" ]; then
   git -C "$P" rev-parse --show-toplevel >/dev/null 2>&1 || {{ echo "$P exists but is not a git worktree" >&2; exit 12; }}
   cur=$(git -C "$P" symbolic-ref --quiet --short HEAD)
   if [ "$cur" = "$b" ]; then
-    if git -C "$P" rev-parse --verify --quiet '@{{u}}' >/dev/null; then git -C "$P" merge --quiet --ff-only '@{{u}}' || exit 13; fi
+    if [ -z "$offline" ] && git -C "$P" rev-parse --verify --quiet '@{{u}}' >/dev/null; then git -C "$P" merge --quiet --ff-only '@{{u}}' || exit 13; fi
   elif [ -z "$cur" ]; then
     co "$P" || exit 13
   else
@@ -272,7 +281,8 @@ while [ -e {parent}/{name}-"$s" ] || git -C {r} rev-parse --verify --quiet "refs
 done
 P={parent}/{name}-"$s"
 {take_spare}
-if git -C {r} rev-parse --verify --quiet refs/remotes/origin/{b} >/dev/null; then START=refs/remotes/origin/{b}
+if [ {b} = HEAD ]; then START=$(git -C {r} rev-parse --verify --quiet HEAD)
+elif git -C {r} rev-parse --verify --quiet refs/remotes/origin/{b} >/dev/null; then START=refs/remotes/origin/{b}
 elif git -C {r} rev-parse --verify --quiet refs/heads/{b} >/dev/null; then START=refs/heads/{b}
 else START=; fi
 spare_checkout() {{
@@ -434,7 +444,7 @@ true"#
     /// [`UNTRACKED_EVERY`].
     pub fn listing(&self, dir: &str, base_ref: &str, memo: &mut ListingMemo) -> Result<Listing> {
         let started = Instant::now();
-        let out = self.host.sh_ok(&listing_script(dir, base_ref, memo), None).with_context(|| format!("list files in {dir}"))?;
+        let out = self.host.sh(&listing_script(dir, base_ref, memo), None)?.into_result(&format!("compare {dir} against {base_ref}"))?;
         read_listing(&out, memo, started)
     }
 
@@ -490,15 +500,16 @@ fn listing_script(dir: &str, base_ref: &str, memo: &ListingMemo) -> String {
     // the stamp, and the next listing reads it again.
     format!(
         "cd {d} || exit 3\n\
-         head=$(git rev-parse HEAD); printf '%s\\036' \"$head\"\n\
+         head=$(git rev-parse --verify -q HEAD); printf '%s\\036' \"$head\"\n\
          idx=$(git rev-parse --git-path index)\n\
          stamp=$({{ stat -c '%s %y %i' -- \"$idx\" || stat -f '%z %Fm %i' -- \"$idx\"; }} 2>/dev/null | tr -d '\\n')\n\
          printf '%s\\036' \"$stamp\"\n\
          if [ -n \"$stamp\" ] && [ \"$stamp\" = {prev_stamp} ]; then printf '%s' {prev_index}; \
          else git ls-files --cached -z | cksum | tr -d '\\n'; fi; printf '\\036'\n\
-         base=$(git merge-base HEAD {b} 2>/dev/null) || base={b}\n\
+         if [ -z \"$head\" ] && [ {b} = HEAD ]; then base=$(git hash-object -t tree --stdin </dev/null) || exit 4; \
+         else base=$(git merge-base HEAD {b} 2>/dev/null) || base={b}; fi\n\
          printf '%s\\036' \"$base\"\n\
-         git diff -M --raw --numstat -z \"$base\"; printf '\\036'\n\
+         git diff -M --raw --numstat -z \"$base\" -- || exit 5; printf '\\036'\n\
          if [ {scan} = 1 ] || {moved}; then \
          printf y; git ls-files --others --exclude-standard -z; fi\n",
         scan = scan as u8,
@@ -1024,16 +1035,17 @@ mod tests {
             let path = root.join(name).display().to_string();
             let repo = Repo::new(&Host::Local, &path);
             assert!(repo.default_branch().is_err(), "{name}: nothing on origin");
-            let base = repo.head_branch().unwrap();
-            assert_eq!(base, if name == "solo" { "trunk" } else { "main" });
-            let wt = repo.create_edit_worktree(&base, "william/", "first").unwrap();
+            let wt = repo.create_edit_worktree("HEAD", "william/", "first").unwrap();
             assert!(wt.path.ends_with(&format!("/{name}-first")), "{}", wt.path);
             assert_eq!(wt.branch.as_deref(), Some("william/first"));
             assert_eq!(wt.head, "", "no commit yet");
             std::fs::write(format!("{}/new.txt", wt.path), "x\n").unwrap();
-            let l = repo.listing(&wt.path, &format!("origin/{base}"), &mut ListingMemo::default()).unwrap();
+            let empty = repo.local_base().unwrap();
+            let l = repo.listing(&wt.path, &empty, &mut ListingMemo::default()).unwrap();
             let changed: Vec<&str> = l.changed.iter().map(|c| c.path.as_str()).collect();
             assert_eq!(changed, vec!["new.txt"], "{name}: untracked files show as added");
+            sh(std::path::Path::new(&wt.path), "git add new.txt");
+            assert_eq!(repo.listing(&wt.path, &empty, &mut ListingMemo::default()).unwrap().changed.len(), 1);
         }
 
         // Committed but never pushed: off the local branch.
@@ -1044,6 +1056,20 @@ mod tests {
         let wt = repo.create_edit_worktree("trunk", "william/", "second").unwrap();
         assert_eq!(wt.head.len(), 40);
         assert!(exists(&format!("{}/a.txt", wt.path)));
+    }
+
+    #[test]
+    fn local_checkout_and_committed_diff_without_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        sh(tmp.path(), "git init -q -b trunk 'my repo' && cd 'my repo' && mkdir src && git config user.name t && git config user.email t@t && echo hello > a && git add . && git commit -qm start && git branch topic");
+        let dir = tmp.path().join("my repo").canonicalize().unwrap().display().to_string();
+        let repo = Repo::new(&Host::Local, &dir);
+        assert_eq!(Repo::new(&Host::Local, &format!("{dir}/src")).root().unwrap(), dir);
+        let base = repo.local_base().unwrap();
+        let (wt, _) = repo.checkout_worktree(&repo.sibling_path("topic"), Checkout::Branch("topic"), &[branch_refspec("topic")]).unwrap();
+        sh(std::path::Path::new(&wt.path), "echo edit > a && git commit -qam edit");
+        assert_eq!(repo.listing(&wt.path, &base, &mut ListingMemo::default()).unwrap().changed[0].path, "a");
+        assert!(repo.listing(&wt.path, "origin/main", &mut ListingMemo::default()).is_err());
     }
 
     /// Existing branches and PR heads, fetched and checked out in one trip,

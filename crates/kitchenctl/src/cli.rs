@@ -594,7 +594,13 @@ impl Cli {
             Command::Workspace(c) => match c {
                 WorkspaceCmd::List => api("workspace.list", json!({})),
                 WorkspaceCmd::Current => api("workspace.current", json!({})),
-                WorkspaceCmd::New { repo, host, name, service } => api("workspace.create", json!({"repo": repo, "host": host, "name": name, "service": service})),
+                WorkspaceCmd::New { repo, host, name, service } => {
+                    let mut path = PathBuf::from(repo);
+                    if matches!(host.trim(), "" | "local" | "localhost") && path.is_relative() && !path.starts_with("~") && !repo.is_empty() {
+                        path = std::env::current_dir()?.join(path);
+                    }
+                    api("workspace.create", json!({"repo": path, "host": host, "name": name, "service": service}))
+                }
                 WorkspaceCmd::Select { workspace } => api("workspace.select", json!({"workspace": workspace})),
                 WorkspaceCmd::Next => api("workspace.next", json!({})),
                 WorkspaceCmd::Prev => api("workspace.prev", json!({})),

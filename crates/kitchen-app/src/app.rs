@@ -1742,7 +1742,7 @@ mod tests {
     #[test]
     fn marks() {
         let tab = |state: Option<AgentState>, unread: bool| Tab {
-            row: kitchen_core::db::TabRow { id: "t".into(), workspace_id: "w".into(), title: "t".into(), worktree: "/w".into(), branch: None, tmux_session: "t".into(), position: 0, harness: Some("claude".into()), agent_session: None },
+            row: kitchen_core::db::TabRow { id: "t".into(), workspace_id: "w".into(), title: "t".into(), worktree: "/w".into(), branch: None, tmux_session: "t".into(), position: 0, harness: Some("claude".into()), agent_session: None, local_base: None },
             unread,
             agent_state: state.map(|s| (s, Instant::now())),
         };

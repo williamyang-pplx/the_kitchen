@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn an_agent_tab_forks_its_session_and_a_tabless_ask_starts_fresh() {
-        let tab = TabRow { id: "t".into(), workspace_id: "w".into(), title: "t".into(), worktree: "/w t".into(), branch: None, tmux_session: "t".into(), position: 0, harness: Some("claude".into()), agent_session: Some("0b7e-41".into()) };
+        let tab = TabRow { id: "t".into(), workspace_id: "w".into(), title: "t".into(), worktree: "/w t".into(), branch: None, tmux_session: "t".into(), position: 0, harness: Some("claude".into()), local_base: None, agent_session: Some("0b7e-41".into()) };
         let a = Asker::for_tab(Host::Local, Some(&tab), "/pr", &settings());
         assert_eq!((a.harness.as_str(), a.cwd.as_str(), a.worktree.as_deref(), a.session.as_deref()), ("claude", "/pr", Some("/w t"), Some("0b7e-41")));
         let first = a.script(false, false);

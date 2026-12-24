@@ -121,10 +121,6 @@ impl Workspace {
         self.selected_tab.as_deref().and_then(|id| self.tab(id)).or(self.tabs.first())
     }
 
-    /// Rev its tabs' changes are shown against.
-    pub fn diff_base(&self) -> String {
-        diff_base_of(&self.row)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -140,19 +136,26 @@ pub struct Tab {
 impl Tab {
     /// What the tab's viewer shows until one is picked: its worktree vs the diff base.
     pub fn own_view(&self, ws: &Workspace) -> Shown {
-        (self.row.worktree.clone(), ws.diff_base())
+        (self.row.worktree.clone(), self.diff_base(ws))
+    }
+
+    pub fn diff_base(&self, ws: &Workspace) -> String {
+        diff_base_of(&ws.row, &self.row)
     }
 
     /// The tab runs in the workspace's main checkout (⌘I), not a worktree of
-    /// its own. (Stored paths may be resolved, e.g. /private/tmp, so compare
-    /// the names: worktrees are `<repo>-<name>` siblings.)
+    /// its own. Accept both macOS spellings of /private/tmp.
     pub fn in_main_checkout(&self, ws: &Workspace) -> bool {
-        self.row.worktree.trim_end_matches('/').rsplit('/').next() == Some(ws.repo_name())
+        fn canonical(p: &str) -> &str {
+            let path = p.trim_end_matches('/');
+            path.strip_prefix("/private/").unwrap_or_else(|| path.trim_start_matches('/'))
+        }
+        canonical(&self.row.worktree) == canonical(&ws.row.repo_path)
     }
 }
 
-fn diff_base_of(ws: &WorkspaceRow) -> String {
-    format!("origin/{}", ws.default_branch.as_deref().unwrap_or("main"))
+fn diff_base_of(ws: &WorkspaceRow, tab: &TabRow) -> String {
+    tab.local_base.clone().or_else(|| ws.default_branch.as_ref().map(|b| format!("origin/{b}"))).unwrap_or_else(|| "HEAD".into())
 }
 
 /// Environment of a tab's shell (same for a new and a re-created session).
@@ -160,7 +163,7 @@ fn tab_env(ws: &WorkspaceRow, tab: &TabRow, host: &Host) -> Vec<(String, String)
     let mut env = vec![
         (kitchen_proto::ENV_WORKSPACE.to_string(), ws.id.clone()),
         (kitchen_proto::ENV_TAB.to_string(), tab.id.clone()),
-        (kitchen_proto::ENV_DIFF_BASE.to_string(), diff_base_of(ws)),
+        (kitchen_proto::ENV_DIFF_BASE.to_string(), diff_base_of(ws, tab)),
     ];
     env.extend(local_socket_env(host));
     // A test kitchen's tabs keep their harness folders and asks in its state dir.
@@ -681,11 +684,9 @@ impl Engine {
     pub fn create_workspace(self: &Arc<Self>, name: &str, host: &str, repo_path: &str, service: bool) -> Result<WorkspaceRow> {
         let h = Host::parse(host);
         let repo_path = h.expand_home(repo_path.trim())?;
-        let repo_path = repo_path.trim_end_matches('/').to_string();
+        ensure!(repo_path.starts_with('/'), "use an absolute repository path or ~/… on {}", h.label());
+        let repo_path = Repo::new(&h, &repo_path).root().with_context(|| format!("cannot open {repo_path} on {} as a Git checkout", h.label()))?;
         let repo = Repo::new(&h, &repo_path);
-        if !repo.is_repo() {
-            bail!("{repo_path} on {} is not a git repository", h.label());
-        }
         let github_slug = repo.github_slug();
         let default_branch = repo.default_branch().ok();
         let name = if name.trim().is_empty() {
@@ -1054,10 +1055,19 @@ impl Engine {
             // opening ⌘T fetches), so they never wait on the network.
             // Existing branches are fetched in the same host round trip as
             // their checkout.
+            let mut local_base = if ws.row.default_branch.is_none() {
+                Some(match repo.default_branch() {
+                    Ok(branch) => format!("origin/{branch}"),
+                    Err(_) => repo.local_base()?,
+                })
+            } else {
+                None
+            };
             let (wt, title) = match &target {
                 None if opts.main_checkout => {
-                    // (git lists the main checkout first)
-                    let main = repo.worktrees()?.into_iter().next().context("the repo has no main checkout")?;
+                    repo.exclude_metadata()?;
+                    let main = repo.worktrees()?.into_iter().find(|w| w.path == ws.row.repo_path)
+                        .context("workspace checkout no longer exists")?;
                     (main, label.unwrap_or(ws.repo_name()).to_string())
                 }
                 Some((to, path)) => {
@@ -1068,21 +1078,22 @@ impl Engine {
                     (checked?.0, branch.unwrap_or_default().to_string())
                 }
                 None => {
-                    // (nothing on origin yet, e.g. an empty repo: the main
-                    // checkout's branch, not cached, so a later push is seen)
-                    let base = match &ws.row.default_branch {
-                        Some(b) => b.clone(),
-                        None => repo.default_branch().or_else(|_| repo.head_branch())?,
-                    };
+                    let base = ws.row.default_branch.as_deref()
+                        .or_else(|| local_base.as_deref()?.strip_prefix("origin/"))
+                        .unwrap_or("HEAD");
                     let first = opts.title.as_deref().or(label).map(String::from).unwrap_or_else(|| format!("tab-{tab_id}"));
                     let first = first.lines().next().unwrap_or_default().to_string();
                     let mut slug = slugify(&first, 40);
                     if slug.is_empty() {
                         slug = format!("tab-{tab_id}");
                     }
-                    let wt = repo.create_edit_worktree(&base, &settings.branch_prefix, &slug);
+                    let wt = repo.create_edit_worktree(base, &settings.branch_prefix, &slug);
                     self.refill_spare(ws_id, false);
-                    (wt?, first)
+                    let wt = wt?;
+                    if base == "HEAD" && !wt.head.is_empty() {
+                        local_base = Some(wt.head.clone());
+                    }
+                    (wt, first)
                 }
             };
             let title = opts.title.clone().unwrap_or(title);
@@ -1098,6 +1109,7 @@ impl Engine {
                 position: ws.tabs.iter().map(|t| t.row.position).max().unwrap_or(0) + 1,
                 harness: harness.clone(),
                 agent_session: None,
+                local_base,
             };
             let worktree = &row.worktree;
             let env = tab_env(&ws.row, &row, &host);
@@ -1214,7 +1226,7 @@ impl Engine {
             }
             None => tab.row.worktree.clone(),
         };
-        Some((worktree, v.at.base.clone().unwrap_or_else(|| ws.diff_base())))
+        Some((worktree, v.at.base.clone().unwrap_or_else(|| tab.diff_base(&ws))))
     }
 
     /// A spare refill is running (tests wait for it before cleaning up).
@@ -1538,6 +1550,9 @@ impl Engine {
         if !host.is_dir(&row.worktree) {
             bail!("the worktree of {} is gone ({})", row.title, row.worktree);
         }
+        if row.worktree == ws.row.repo_path {
+            Repo::new(&host, &row.worktree).exclude_metadata()?;
+        }
         let command = self.revive_command(&host, &row);
         let env = tab_env(&ws.row, &row, &host);
         self.set_pending(ws_id, PendingTab { id: row.id.clone(), title: row.title.clone(), focus: true });
@@ -1714,6 +1729,9 @@ impl Engine {
         }
         let (ws, tab) = self.find_tab(tab_id).context("no such tab")?;
         let host = ws.host();
+        if tab.in_main_checkout(&ws) && host.is_dir(&tab.row.worktree) {
+            Repo::new(&host, &tab.row.worktree).exclude_metadata()?;
+        }
         let env = tab_env(&ws.row, &tab.row, &host);
         let command = self.revive_command(&host, &tab.row);
         Tmux::new(&host).ensure_session(&tab.row.tmux_session, &tab.row.worktree, &env, command.as_deref())
@@ -2258,6 +2276,7 @@ mod tests {
             position,
             harness: Some("claude".into()),
             agent_session: None,
+            local_base: None,
         };
         for (i, id) in ["a", "b", "c"].iter().enumerate() {
             e.restore_tab(tab(id, "w", i as i64)).unwrap();
@@ -2293,7 +2312,7 @@ mod tests {
     fn move_tabs() {
         let e = engine_with(&["w"]);
         for (i, id) in ["a", "b", "c", "d"].iter().enumerate() {
-            let row = TabRow { id: id.to_string(), workspace_id: "w".into(), title: id.to_string(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-move-{id}"), position: i as i64, harness: None, agent_session: None };
+            let row = TabRow { id: id.to_string(), workspace_id: "w".into(), title: id.to_string(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-move-{id}"), position: i as i64, harness: None, agent_session: None, local_base: None };
             e.restore_tab(row).unwrap();
         }
         let tabs = |e: &Engine| e.workspace("w").unwrap().tabs.iter().map(|t| t.row.id.clone()).collect::<Vec<_>>();
@@ -2322,6 +2341,7 @@ mod tests {
             position: 0,
             harness: Some("claude".into()),
             agent_session: None,
+            local_base: None,
         };
         e.restore_tab(row.clone()).unwrap();
         let command = |e: &Engine| resume_command(&Host::Local, &e.find_tab("a").unwrap().1.row).unwrap();
@@ -2394,6 +2414,7 @@ mod tests {
             position: 0,
             harness: Some("claude".into()),
             agent_session: None,
+            local_base: None,
         };
         let (cmd, setup) = agent_command(&Host::Local, &row, "", None);
         assert!(cmd.ends_with(" harness start claude") && setup.is_none(), "{cmd}");
@@ -2419,6 +2440,7 @@ mod tests {
             position: 0,
             harness: Some("claude".into()),
             agent_session: None,
+            local_base: None,
         };
         let note = handoff_note(&from);
         assert!(note.contains("worktree /r-plan, branch william/plan") && note.contains("/r-plan/.kitchen/tabs/p1/plan.md"), "{note}");
@@ -2439,12 +2461,14 @@ mod tests {
                 position: 0,
                 harness: Some("claude".into()),
                 agent_session: None,
+                local_base: None,
             },
             unread: false,
             agent_state: None,
         };
         // (the repo is /r)
         assert!(tab("/r").in_main_checkout(&ws) && tab("/private/r/").in_main_checkout(&ws));
+        assert!(!tab("/other/r").in_main_checkout(&ws));
         assert!(!tab("/r-fix").in_main_checkout(&ws));
     }
 
@@ -2454,7 +2478,7 @@ mod tests {
     fn mark_read() {
         let e = engine_with(&["w", "v"]);
         for (id, ws) in [("a", "w"), ("b", "w"), ("x", "v")] {
-            let row = TabRow { id: id.into(), workspace_id: ws.into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-read-{id}"), position: 0, harness: Some("claude".into()), agent_session: None };
+            let row = TabRow { id: id.into(), workspace_id: ws.into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-read-{id}"), position: 0, harness: Some("claude".into()), agent_session: None, local_base: None };
             e.restore_tab(row).unwrap();
             e.db().add_notification(Some(ws), Some(id), "done", "").unwrap();
         }
@@ -2479,7 +2503,7 @@ mod tests {
         let e = engine_with(&["w"]);
         for id in ["a", "b"] {
             // (restoring selects the tab: b ends up selected, a not)
-            e.restore_tab(TabRow { id: id.into(), workspace_id: "w".into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-state-{id}"), position: 0, harness: Some("claude".into()), agent_session: None }).unwrap();
+            e.restore_tab(TabRow { id: id.into(), workspace_id: "w".into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-state-{id}"), position: 0, harness: Some("claude".into()), agent_session: None, local_base: None }).unwrap();
         }
         let banners = |e: &Engine| e.db().notifications(false, 50).unwrap().len();
         let state = |e: &Engine| e.workspace("w").unwrap().tab("a").unwrap().agent_state.map(|(s, _)| s);
@@ -2507,7 +2531,7 @@ mod tests {
     fn watcher_settles_silently() {
         let e = engine_with(&["w"]);
         for id in ["a", "b"] {
-            e.restore_tab(TabRow { id: id.into(), workspace_id: "w".into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-quiet-{id}"), position: 0, harness: Some("claude".into()), agent_session: None }).unwrap();
+            e.restore_tab(TabRow { id: id.into(), workspace_id: "w".into(), title: id.into(), worktree: format!("/r-{id}"), branch: None, tmux_session: format!("kt-test-quiet-{id}"), position: 0, harness: Some("claude".into()), agent_session: None, local_base: None }).unwrap();
         }
         let agent = |e: &Engine| e.workspace("w").unwrap().tab("a").unwrap().agent_state;
         let banners = |e: &Engine| e.db().notifications(false, 50).unwrap().len();

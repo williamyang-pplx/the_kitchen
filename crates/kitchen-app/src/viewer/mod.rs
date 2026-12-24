@@ -351,7 +351,7 @@ impl Viewer {
     /// A viewer of the tab's own worktree (the app goes through `listed` and its cache).
     #[cfg(test)]
     pub fn new(engine: &Arc<Engine>, ws: &crate::engine::Workspace, tab: &crate::engine::Tab) -> Self {
-        Self::listed(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), ws.diff_base(), None)
+        Self::listed(engine, ws.host(), &tab.row.id, tab.row.worktree.clone(), tab.diff_base(ws), None)
     }
 
     /// A viewer for tab `tab_id` on any worktree of its host (a PR's,
