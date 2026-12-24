@@ -48,6 +48,7 @@ pub struct Repo<'a> {
     pub host: &'a Host,
     /// Absolute path of the main checkout.
     pub path: &'a str,
+    use_spares: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +81,16 @@ pub struct ChangedFile {
 
 impl<'a> Repo<'a> {
     pub fn new(host: &'a Host, path: &'a str) -> Self {
-        Self { host, path }
+        Self { host, path, use_spares: false }
+    }
+
+    pub fn with_spares(mut self, enabled: bool) -> Self {
+        self.use_spares = enabled;
+        self
+    }
+
+    fn active_spares(&self) -> Vec<String> {
+        if self.use_spares { self.spare_paths() } else { Vec::new() }
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
@@ -255,7 +265,7 @@ fi"#,
 [ "$before" = "$(git -C "$P" rev-parse HEAD)" ] && echo KT_MOVED=0 || echo KT_MOVED=1
 {report}"#,
             p = shell_quote(path),
-            take_spare = take_spare_snippet(&r, &self.spare_paths()),
+            take_spare = take_spare_snippet(&r, &self.active_spares()),
             exclude = exclude_snippet("\"$P\""),
             report = report_snippet("\"$P\""),
         )
@@ -306,7 +316,7 @@ fi
 {exclude}
 echo "KT_TAKEN=$TAKEN"
 {report}"#,
-            take_spare = take_spare_snippet(&r, &self.spare_paths()),
+            take_spare = take_spare_snippet(&r, &self.active_spares()),
             exclude = exclude_snippet("\"$P\""),
             report = report_snippet("\"$P\""),
         );
@@ -337,8 +347,11 @@ echo "KT_TAKEN=$TAKEN"
     /// hang the caller's refresh forever.
     /// Slow on big repos and niced; run it in the background, one at a time.
     pub fn ensure_spare_worktree(&self, base: &str, fetch: bool) -> Result<()> {
+        if !self.use_spares && !fetch {
+            return Ok(());
+        }
         let (r, b) = (shell_quote(self.path), shell_quote(base));
-        let spares: Vec<String> = self.spare_paths().iter().map(|p| shell_quote(p)).collect();
+        let spares: Vec<String> = self.active_spares().iter().map(|p| shell_quote(p)).collect();
         let fetch = if fetch {
             format!(
                 "f() {{ GIT_TERMINAL_PROMPT=0 {NICE} git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 {}; }}\nf || {{ sleep 1; f; }} || echo KT_FETCH_FAILED\n",
@@ -353,10 +366,13 @@ for SP in {spares}; do
   if [ ! -e "$SP/.git" ]; then
     [ -e "$SP" ] && continue
     # (--force: the folder may be gone while git still has it registered)
-    {NICE} git -C {r} worktree add --force --quiet --detach "$SP" origin/{b} || err=13
+    {NICE} git -C {r} worktree add --force --quiet --detach "$SP" origin/{b} && \
+      A=$(git -C "$SP" rev-parse --absolute-git-dir) && printf '%s\n' "$SP" > "$A/kitchen-spare" || err=13
     continue
   fi
-  A="$(git -C "$SP" rev-parse --absolute-git-dir)"
+  A=$(git -C "$SP" rev-parse --absolute-git-dir) || continue
+  [ "$(cat "$A/kitchen-spare" 2>/dev/null)" = "$SP" ] || continue
+  [ "$(git -C "$SP" rev-parse --path-format=absolute --git-common-dir)" = "$(git -C {r} rev-parse --path-format=absolute --git-common-dir)" ] || continue
   # A lock of ours outlived its refresh (the app quit mid-way).
   [ "$(cat "$A/locked" 2>/dev/null)" = {reason} ] && git -C {r} worktree unlock "$SP"
   git -C "$SP" symbolic-ref -q HEAD >/dev/null && continue
@@ -568,10 +584,31 @@ pub fn exclude_snippet(dir: &str) -> String {
 /// spares, and one with an `index.lock` (a git killed mid-way) is left to
 /// the next refresh. `repo` is quoted.
 fn take_spare_snippet(repo: &str, spares: &[String]) -> String {
+    if spares.is_empty() {
+        return "TAKEN=; take_spare() { return 1; }; give_back() { :; }".into();
+    }
     let spares: Vec<String> = spares.iter().map(|p| shell_quote(p)).collect();
     format!(
         r#"TAKEN=
-take_spare() {{ for SP in {}; do [ -e "$SP/.git" ] || continue; git -C "$SP" symbolic-ref -q HEAD >/dev/null && continue; [ -e "$(git -C "$SP" rev-parse --absolute-git-dir)/index.lock" ] && continue; git -C {repo} worktree move "$SP" "$1" 2>/dev/null && TAKEN=$SP && return 0; done; return 1; }}
+take_spare() {{
+  for SP in {}; do
+    [ -e "$SP/.git" ] || continue
+    git -C "$SP" symbolic-ref -q HEAD >/dev/null && continue
+    A=$(git -C "$SP" rev-parse --absolute-git-dir) || continue
+    [ -e "$A/index.lock" ] && continue
+    # Older installations predate the marker. Only reuse a clean checkout
+    # of the remote default, and never force cleanup on an unmarked path.
+    if [ "$(cat "$A/kitchen-spare" 2>/dev/null)" != "$SP" ]; then
+      old=$(git -C "$SP" rev-parse --verify HEAD) || continue
+      default=$(git -C {repo} rev-parse --verify refs/remotes/origin/HEAD) || continue
+      git -C {repo} merge-base --is-ancestor "$old" "$default" || continue
+      dirty=$(git -C "$SP" status --porcelain --ignored) || continue
+      [ -z "$dirty" ] || continue
+    fi
+    git -C {repo} worktree move "$SP" "$1" 2>/dev/null && TAKEN=$SP && return 0
+  done
+  return 1
+}}
 give_back() {{ [ -n "$TAKEN" ] && git -C {repo} worktree move "$1" "$TAKEN" 2>/dev/null; TAKEN=; true; }}"#,
         spares.join(" ")
     )
@@ -915,7 +952,7 @@ mod tests {
         );
         let host = Host::Local;
         let repo_path = root.join("repo").display().to_string();
-        let repo = Repo::new(&host, &repo_path);
+        let repo = Repo::new(&host, &repo_path).with_spares(true);
         sh(root, "git -C repo fetch -q --prune origin");
         assert_eq!(repo.default_branch().unwrap(), "main");
 
@@ -924,10 +961,15 @@ mod tests {
 
         // Spares: two, detached at origin/main. New tabs take them in turn
         // (slug collisions get -2, .kitchen/ excluded), then check out fresh.
-        repo.ensure_spare_worktree("main", false).unwrap();
+        Repo::new(&host, &repo_path).ensure_spare_worktree("main", true).unwrap();
         let spares = repo.spare_paths();
+        assert!(spares.iter().all(|s| !exists(s)), "fetch without spares");
+        repo.ensure_spare_worktree("main", false).unwrap();
         assert_eq!(spares.len(), SPARE_COUNT);
         assert!(spares.iter().all(|s| exists(&format!("{s}/c.txt"))));
+        let cold = Repo::new(&host, &repo_path);
+        cold.create_edit_worktree("main", "", "normal").unwrap();
+        assert!(spares.iter().all(|s| exists(s)), "disabled spares cannot be taken over");
         let a = repo.create_edit_worktree("main", "william/", "fast").unwrap();
         assert!(!exists(&spares[0]) && exists(&spares[1]), "first spare moved into the tab");
         assert!(exists(&format!("{}/c.txt", a.path)));
@@ -1090,7 +1132,7 @@ mod tests {
         );
         let host = Host::Local;
         let repo_path = root.join("repo").display().to_string();
-        let repo = Repo::new(&host, &repo_path);
+        let repo = Repo::new(&host, &repo_path).with_spares(true);
         let rev = |r: &str| repo.git(&["rev-parse", r]).unwrap().trim().to_string();
         let origin = |r: &str| Repo::new(&host, &root.join("origin").display().to_string()).git(&["rev-parse", r]).unwrap().trim().to_string();
         let det = repo.sibling_path("kitchen-pr-7");
@@ -1231,7 +1273,7 @@ mod tests {
         );
         let host = Host::Local;
         let repo_path = root.join("repo").display().to_string();
-        let repo = Repo::new(&host, &repo_path);
+        let repo = Repo::new(&host, &repo_path).with_spares(true);
         let read = |p: &str| std::fs::read_to_string(p).unwrap();
 
         // A branch only on origin: fetched, takes over a spare, writable.

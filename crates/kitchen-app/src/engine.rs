@@ -806,6 +806,9 @@ impl Engine {
         self.set_ws_status(ws_id, None, result.as_ref().err().map(|e| format!("{e:#}")));
         result?;
         self.keep_spares_warm(ws_id);
+        if !self.settings.large_repo_optimizations {
+            return Ok(());
+        }
         let host = ws.host();
         match Repo::new(&host, &ws.row.repo_path).tune() {
             Ok(done) => done.iter().for_each(|d| log::info!("{}: {d}", ws.row.name)),
@@ -822,6 +825,9 @@ impl Engine {
     /// time; a request during one makes it run once more when it is done (a
     /// spare may have been taken meanwhile), fetching if any request asked to.
     pub fn refill_spare(self: &Arc<Self>, ws_id: &str, fetch: bool) {
+        if !fetch && !self.settings.large_repo_optimizations {
+            return;
+        }
         let Some(ws) = self.workspace(ws_id) else { return };
         let key = format!("spares:{}:{}", ws.row.host, ws.row.repo_path);
         // Two flags: one plain "again" would lose a fetch asked for while a
@@ -843,10 +849,9 @@ impl Engine {
             .spawn(move || {
                 let _guard = OpeningGuard { engine: &me, key };
                 let host = ws.host();
-                let repo = Repo::new(&host, &ws.row.repo_path);
-                // (no cached default branch: without one the spares would never move)
+                let repo = Repo::new(&host, &ws.row.repo_path).with_spares(me.settings.large_repo_optimizations);
+                // Local-only workspaces have nothing to fetch.
                 let Some(base) = ws.row.default_branch.clone().or_else(|| repo.default_branch().ok()) else {
-                    log::warn!("{}: spare worktrees: no default branch", ws.row.name);
                     return;
                 };
                 let mut fetch = fetch;
@@ -886,11 +891,12 @@ impl Engine {
                     me.refill_spare(&ws_id, true);
                     // A partial clone gains a pack per fetch and on-demand
                     // download; roll them up, or every git command slows down.
-                    let host = ws.host();
-                    match Repo::new(&host, &ws.row.repo_path).compact_packs() {
-                        Ok(Some(done)) => log::info!("{}: {done}", ws.row.name),
-                        Ok(None) => {}
-                        Err(e) => log::warn!("{}: compacting packs: {e:#}", ws.row.name),
+                    if me.settings.large_repo_optimizations {
+                        match Repo::new(&ws.host(), &ws.row.repo_path).compact_packs() {
+                            Ok(Some(done)) => log::info!("{}: {done}", ws.row.name),
+                            Ok(None) => {}
+                            Err(e) => log::warn!("{}: compacting packs: {e:#}", ws.row.name),
+                        }
                     }
                     std::thread::sleep(SPARE_REFRESH);
                 }
@@ -1043,7 +1049,7 @@ impl Engine {
     pub fn create_tab(self: &Arc<Self>, ws_id: &str, opts: NewTab) -> Result<TabRow> {
         let ws = self.workspace(ws_id).context("no such workspace")?;
         let host = ws.host();
-        let repo = Repo::new(&host, &ws.row.repo_path);
+        let repo = Repo::new(&host, &ws.row.repo_path).with_spares(self.settings.large_repo_optimizations);
         let branch = opts.branch.as_deref().filter(|b| !b.is_empty());
         if opts.main_checkout && branch.is_some() {
             bail!("a main-checkout tab can't check out a branch");
@@ -1252,7 +1258,7 @@ impl Engine {
     /// (re-fetched) branch, keep the session, and refresh the viewer if HEAD
     /// moved.
     fn reopen_tab(self: &Arc<Self>, ws: &Workspace, tab: &Tab, to: Checkout, fetch: &[String], opts: &NewTab) -> Result<TabRow> {
-        let (wt, moved) = Repo::new(&ws.host(), &ws.row.repo_path).checkout_worktree(&tab.row.worktree, to, fetch)?;
+        let (wt, moved) = Repo::new(&ws.host(), &ws.row.repo_path).with_spares(self.settings.large_repo_optimizations).checkout_worktree(&tab.row.worktree, to, fetch)?;
         self.refill_spare(&ws.row.id, false);
         if moved {
             self.push_ui(UiCommand::ReloadViewer { tab_id: tab.row.id.clone(), worktree: tab.row.worktree.clone() });
@@ -1359,7 +1365,7 @@ impl Engine {
         let _guard = OpeningGuard { engine: self, key };
         let host = ws.host();
         let have: Vec<(String, String)> = at.have.iter().map(|h| (h.rev.clone(), h.commit.clone())).collect();
-        let checked = Repo::new(&host, &ws.row.repo_path).checkout_and_list(path, Checkout::Detached(rev), &at.fetch, &have, base, ListingMemo::tracked_only());
+        let checked = Repo::new(&host, &ws.row.repo_path).with_spares(self.settings.large_repo_optimizations).checkout_and_list(path, Checkout::Detached(rev), &at.fetch, &have, base, ListingMemo::tracked_only());
         // The checkout may have taken over a spare (even if it failed after).
         self.refill_spare(&ws.row.id, false);
         let (_, moved, listing, memo) = checked?;

@@ -12,6 +12,8 @@ use serde::Deserialize;
 pub struct Settings {
     /// Prefix for branches created by new tabs.
     pub branch_prefix: String,
+    /// Pre-create two worktrees, tune Git and compact small partial-clone packs.
+    pub large_repo_optimizations: bool,
     /// Harness new tabs start (`harnesses/<name>`; the planning prompt is
     /// appended), unless `--harness` says otherwise.
     pub default_harness: String,
@@ -49,6 +51,7 @@ impl Default for Settings {
         let home = std::env::var("HOME").unwrap_or_default();
         Self {
             branch_prefix: "william/".into(),
+            large_repo_optimizations: true,
             default_harness: "claude".into(),
             planning_skill: "low-level-plan".into(),
             harnesses: HashMap::new(),
