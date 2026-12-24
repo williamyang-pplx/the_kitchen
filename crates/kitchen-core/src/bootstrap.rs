@@ -129,8 +129,8 @@ pub fn link_skills(host: &Host, dotfiles: &str, warnings: &mut Vec<String>) -> R
     let script = format!(
         r#"set -u
 DOT={dot}
-[ -d "$DOT/skills" ] || {{ echo "WARN no skills directory in $DOT"; exit 0; }}
 for root in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.config/opencode/skills"; do
+  [ -d "$DOT/skills" ] || break
   mkdir -p "$root"
   for src in "$DOT"/skills/*/*/; do
     src="${{src%/}}"
@@ -192,7 +192,7 @@ pub fn probe_tools(host: &Host) -> Result<Tools> {
     let agents = kitchen_harness::all();
     let binaries = agents.iter().map(|h| shell_quote(&h.manifest.binary)).collect::<Vec<_>>().join(" ");
     let script = format!("git --version >/dev/null 2>&1 && echo git; tmux -V >/dev/null 2>&1 && echo tmux; \
-        for t in {binaries}; do command -v \"$t\" >/dev/null 2>&1 && echo \"$t\"; done; true");
+        for t in {binaries}; do if command -v \"$t\" >/dev/null 2>&1 || [ -x \"$HOME/.local/bin/$t\" ]; then echo \"$t\"; fi; done; true");
     let out = host.sh_ok(&script, None)?;
     let found = |name: &str| out.lines().any(|line| line == name);
     Ok(Tools {
@@ -243,6 +243,10 @@ pub fn cli_binary_candidates(triple: &str) -> Vec<std::path::PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             v.push(dir.join(format!("kitchenctl-{triple}")));
+            // A packaged Mac-only app must not pick up an old build from the source tree.
+            if dir.ends_with("Contents/MacOS") {
+                return v;
+            }
         }
     }
     v.push(kitchen_proto::state_dir().join("dist").join(format!("kitchenctl-{triple}")));
@@ -261,7 +265,7 @@ pub fn install_cli(host: &Host) -> Result<()> {
     let local = cli_binary_candidates(triple)
         .into_iter()
         .find(|p| p.exists())
-        .with_context(|| format!("no kitchenctl build for {triple}; run scripts/build-cli-linux.sh"))?;
+        .with_context(|| format!("no kitchenctl build for {triple}; reinstall with scripts/install.sh --linux"))?;
     let bytes = std::fs::read(&local)?;
     let hash = blake3::hash(&bytes).to_hex().to_string();
     let remote_hash = host.sh("test -x \"$HOME/.kitchen/bin/kitchenctl\" && \"$HOME/.kitchen/bin/kitchenctl\" --version >/dev/null && cat \"$HOME/.kitchen/bin/kitchenctl.hash\" 2>/dev/null", None)?.stdout;

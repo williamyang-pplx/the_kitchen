@@ -8,6 +8,14 @@ cargo test --workspace
 
 Run them before you merge into `main`.
 
+## Clean install and custom workflows
+
+Build both binaries with `cargo build -p kitchen-app -p kitchenctl`, then run
+`python3 scripts/test-clean-install.py [screenshot-directory]`. This starts
+hidden instances with a temporary home, socket and tmux server. It exercises
+local Git, shell fallback, plugin discovery, agent handoffs and optional setup
+with local test executables. It makes no AI or Slack requests.
+
 ## UI changes: use a hidden test kitchen
 
 To check a UI change, run a kitchen built from your checkout and look at
@@ -35,13 +43,16 @@ PNG to see the result.
   (William's live `~/.kitchen/kitchen.sock`), and it wins over
   `KITCHEN_STATE_DIR`. Set both, for the app and for `kitchenctl`, and unset
   the tab's `KITCHEN_*` ids. If you don't, `kitchenctl` drives the live app.
+- **Use a separate home and tmux directory.** Set `HOME` and `TMUX_TMPDIR`
+  after building. Unset `TMUX` and `TMUX_PANE`. This isolates tool discovery,
+  host setup and tmux from the normal install.
 - **Use a throwaway clone.** `tab new` makes worktrees next to the
   workspace's repo (`<repo>-<slug>`, `<repo>-kitchen-spare*`). Give the test
   kitchen a `git clone` in a temp dir, never a real checkout.
 - **Copy only harmless plugins** into the test state dir (`markdown`,
   `dashboard`, `todo`). Never copy `bazel-cache` or `prune-worktrees`: they
   delete real files.
-- **Clean up.** Tabs are sessions on the shared `tmux -L kitchen` server.
+- **Clean up.** Tabs are sessions on the test `tmux -L kitchen` server.
   Kill only the test workspace's `kt_<workspace id>_*` sessions, then the app.
 
 ### Recipe
@@ -50,6 +61,9 @@ PNG to see the result.
 cargo build -p kitchen-app -p kitchenctl
 T=$(mktemp -d /tmp/ktest-XXXX)
 unset KITCHEN_WORKSPACE_ID KITCHEN_TAB_ID KITCHEN_PLAN_FILE KITCHEN_PRS_FILE KITCHEN_DIFF_BASE
+unset TMUX TMUX_PANE
+export HOME=$T/home TMUX_TMPDIR=$T
+mkdir -p "$HOME"
 export KITCHEN_HIDDEN=1 KITCHEN_STATE_DIR=$T/state KITCHEN_SOCKET_PATH=$T/state/kitchen.sock
 mkdir -p "$KITCHEN_STATE_DIR/plugins"
 cp -R plugins/markdown "$KITCHEN_STATE_DIR/plugins/"

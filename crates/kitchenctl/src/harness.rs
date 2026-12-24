@@ -147,6 +147,10 @@ fn script(dir: &Path, name: &str) -> Result<Command> {
             path.push(":");
             path.push(old);
         }
+        if let Some(home) = std::env::var_os("HOME") {
+            path.push(":");
+            path.push(PathBuf::from(home).join(".local/bin"));
+        }
         c.env("PATH", path);
     }
     Ok(c)

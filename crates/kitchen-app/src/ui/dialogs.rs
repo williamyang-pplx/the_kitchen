@@ -356,7 +356,12 @@ impl NewTabDialog {
                 ui.selectable_value(&mut self.shell, false, &agent.manifest.label);
                 ui.selectable_value(&mut self.shell, true, "Shell");
             } else {
-                ui.label(if engine.host_tools(&host).is_some() { "Shell · no agent detected" } else { "Checking available tools…" });
+                if engine.host_tools(&host).is_some() {
+                    ui.label("Shell · no agent detected");
+                } else {
+                    ui.selectable_value(&mut self.shell, false, "Automatic");
+                    ui.selectable_value(&mut self.shell, true, "Shell");
+                }
             }
         });
         let no_agent = self.shell;

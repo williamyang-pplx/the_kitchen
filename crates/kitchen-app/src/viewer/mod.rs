@@ -1311,6 +1311,7 @@ impl Viewer {
             return;
         }
         let mut have = self.summaries.remove(path).unwrap_or_default();
+        let previous = have.len();
         let mut missing = Vec::new();
         {
             let db = self.engine.db();
@@ -1327,6 +1328,10 @@ impl Viewer {
                     _ => missing.push(s.clone()),
                 }
             }
+        }
+        if have.len() > previous {
+            // The outline was built before reading cached answers.
+            self.doc_key = None;
         }
         self.summaries.insert(path.to_string(), have);
         if missing.is_empty() {
@@ -1391,6 +1396,9 @@ impl Viewer {
                 self.outline = !self.outline;
                 if self.outline && let Some(path) = &self.current {
                     self.summary_failed.remove(path);
+                }
+                if self.status.as_ref().is_some_and(|(message, _)| message.starts_with("summaries:")) {
+                    self.status = None;
                 }
                 self.doc_key = None;
             }
@@ -2495,7 +2503,7 @@ mod tests {
     /// worktree is unchanged, and folds new files into the file list.
     #[test]
     fn live_changes_single_listing() {
-        let h = Harness::new(TestRepo::new("mkdir aster && echo a > aster/a.rs"));
+        let h = Harness::with_dirs(TestRepo::new("mkdir aster && echo a > aster/a.rs"), vec!["aster".into()]);
         let mut v = h.viewer();
         let settle = |v: &mut Viewer| {
             h.settle(v, &|v| v.files_state.is_some() && !v.changes_pending);
@@ -2539,7 +2547,7 @@ mod tests {
 
     #[test]
     fn file_list_keyboard() {
-        let h = Harness::new(TestRepo::new("mkdir -p aster/a aster/b && echo 1 > aster/a/x.py && echo 2 > aster/b/y.py && echo 3 > aster/top.py"));
+        let h = Harness::with_dirs(TestRepo::new("mkdir -p aster/a aster/b && echo 1 > aster/a/x.py && echo 2 > aster/b/y.py && echo 3 > aster/top.py"), vec!["aster".into()]);
         let mut v = h.viewer();
         h.settle(&mut v, &|v| v.files_state.is_some());
         h.frame(&mut v);
@@ -2566,7 +2574,7 @@ mod tests {
 
     #[test]
     fn list_keys_follow_the_keymap() {
-        let h = Harness::new(TestRepo::new("mkdir -p aster/a aster/b && echo 1 > aster/a/x.py && echo 3 > aster/top.py"));
+        let h = Harness::with_dirs(TestRepo::new("mkdir -p aster/a aster/b && echo 1 > aster/a/x.py && echo 3 > aster/top.py"), vec!["aster".into()]);
         let km = crate::keybindings::Keymap::with_user("[file_list]\ndown = [\"n\"]\ntop = [\"<Home>\", \"tt\"]\n");
         crate::keybindings::with_keymap(km, || {
             let mut v = h.viewer();

@@ -72,6 +72,10 @@ pub fn remove_siblings(engine: &Engine, repo: &TestRepo) {
 /// An engine with one workspace `w` on `host` at `wt`, with a tab per id
 /// in `tabs` (all on `wt`).
 pub fn engine(host: &str, wt: &str, tabs: &[&str]) -> (egui::Context, Arc<Engine>) {
+    engine_with_dirs(host, wt, tabs, Vec::new())
+}
+
+fn engine_with_dirs(host: &str, wt: &str, tabs: &[&str], viewer_default_dirs: Vec<String>) -> (egui::Context, Arc<Engine>) {
     use kitchen_core::db::{Db, TabRow, WorkspaceRow};
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);
@@ -82,7 +86,8 @@ pub fn engine(host: &str, wt: &str, tabs: &[&str]) -> (egui::Context, Arc<Engine
         let tab = TabRow { id: id.to_string(), workspace_id: "w".into(), title: id.to_string(), worktree: wt.into(), branch: None, tmux_session: id.to_string(), position: i as i64, harness: Some("claude".into()), agent_session: None, local_base: None };
         db.insert_tab(&tab).unwrap();
     }
-    let engine = Engine::new(ctx.clone(), db).unwrap();
+    let settings = crate::settings::Settings { viewer_default_dirs, ..Default::default() };
+    let engine = Engine::with_settings(ctx.clone(), db, settings, Default::default()).unwrap();
     (ctx, engine)
 }
 
@@ -97,7 +102,11 @@ pub struct Harness {
 
 impl Harness {
     pub fn new(repo: TestRepo) -> Harness {
-        let (ctx, engine) = engine("local", &repo.path(), &["t"]);
+        Self::with_dirs(repo, vec![])
+    }
+
+    pub fn with_dirs(repo: TestRepo, dirs: Vec<String>) -> Harness {
+        let (ctx, engine) = engine_with_dirs("local", &repo.path(), &["t"], dirs);
         Harness { ctx, engine, repo, screen: std::cell::Cell::new(egui::vec2(900.0, 700.0)) }
     }
 

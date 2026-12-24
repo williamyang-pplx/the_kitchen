@@ -6,7 +6,7 @@
 # The test kitchen runs hidden (KITCHEN_HIDDEN=1, see docs/testing.md), so
 # nothing shows on screen. It gets its own state dir and socket, so it never talks to
 # the real app (a kitchen tab exports KITCHEN_SOCKET_PATH, which would win
-# over KITCHEN_STATE_DIR). Its tabs live on the shared `tmux -L kitchen`
+# over KITCHEN_STATE_DIR). Its tabs live on an isolated `tmux -L kitchen`
 # server; the script ends them when it exits.
 set -euo pipefail
 
@@ -26,8 +26,10 @@ K=$ROOT/target/debug/kitchenctl
 # Throwaway clones, so worktrees land in $TMP.
 git clone -q "$ROOT" "$TMP/the_kitchen"
 git clone -q "$ROOT" "$TMP/dotfiles"
-# Plugins that only read: dashboard fills the dashboard, markdown renders .md.
-for p in dashboard markdown todo; do cp -R "$ROOT/plugins/$p" "$KITCHEN_STATE_DIR/plugins/"; done
+# Exercise the clean install first. Add read-only examples after the first shots.
+export HOME="$TMP/home" TMUX_TMPDIR="$TMP" PATH="$ROOT/target/debug:$PATH"
+mkdir -p "$HOME"
+unset TMUX TMUX_PANE
 
 "$ROOT/target/debug/kitchen-app" >"$TMP/app.log" 2>&1 &
 APP=$!
@@ -50,7 +52,12 @@ keys() { "$K" rpc debug.keys "{\"keys\":\"$1\"}" >/dev/null; sleep "${2:-0.6}"; 
 shot() { sleep "${2:-1.5}"; "$K" debug screenshot "$OUT/$1.png" >/dev/null; echo "$OUT/$1.png"; }
 ws_id() { "$K" --json workspace new --repo "$1" --name "$2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
 
+shot 00-welcome
+[ "$("$K" --json plugin list)" = '[]' ] && [ ! -e "$HOME/.bazelrc" ] || { echo 'unexpected clean-install setup' >&2; exit 1; }
 WS_IDS+=("$(ws_id "$TMP/the_kitchen" "the kitchen")")
+shot 00-workspace
+for p in dashboard markdown todo; do cp -R "$ROOT/plugins/$p" "$KITCHEN_STATE_DIR/plugins/"; done
+"$K" plugin reload >/dev/null
 WS_IDS+=("$(ws_id "$TMP/dotfiles" "Dev Ops")")
 "$K" workspace select 1 >/dev/null
 "$K" tab new --title "markdown rendering plugin" --no-agent >/dev/null

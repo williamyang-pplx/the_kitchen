@@ -120,7 +120,6 @@ impl Workspace {
     pub fn selected(&self) -> Option<&Tab> {
         self.selected_tab.as_deref().and_then(|id| self.tab(id)).or(self.tabs.first())
     }
-
 }
 
 #[derive(Debug, Clone)]
@@ -444,6 +443,8 @@ impl Drop for OpeningGuard<'_> {
     }
 }
 
+type SetupResult = Result<kitchen_core::bootstrap::Tools, String>;
+
 pub struct Engine {
     pub ctx: egui::Context,
     db: Mutex<Db>,
@@ -468,8 +469,8 @@ pub struct Engine {
     mirror_on: AtomicBool,
     /// Each host's tab mirror as last written there; an unchanged one is skipped.
     mirror_sent: Mutex<HashMap<Host, Vec<u8>>>,
-    /// A missing entry means setup is pending. Both success and failure wake new tabs.
-    bootstrapped: (Mutex<HashMap<Host, Result<kitchen_core::bootstrap::Tools, String>>>, std::sync::Condvar),
+    /// Entries are absent before setup, None while running, then the shared result.
+    bootstrapped: (Mutex<HashMap<Host, Option<SetupResult>>>, std::sync::Condvar),
     /// The harness new tabs run: settings.toml's `default_harness`, switched
     /// live from ⌘⇧P or `kitchenctl harness use`.
     default_harness: Mutex<String>,
@@ -549,7 +550,7 @@ impl Engine {
     }
 
     pub fn host_tools(&self, host: &Host) -> Option<kitchen_core::bootstrap::Tools> {
-        self.bootstrapped.0.lock().unwrap().get(host).and_then(|v| v.as_ref().ok()).cloned()
+        self.bootstrapped.0.lock().unwrap().get(host)?.as_ref()?.as_ref().ok().cloned()
     }
 
     /// Auto is a preference for new tabs only. An explicit choice never changes on its own.
@@ -574,7 +575,10 @@ impl Engine {
             _ => {
                 let tools = kitchen_core::bootstrap::probe_tools(host)?;
                 if host.is_local() {
-                    self.bootstrapped.0.lock().unwrap().insert(host.clone(), Ok(tools.clone()));
+                    let mut results = self.bootstrapped.0.lock().unwrap();
+                    if !matches!(results.get(host), Some(None)) {
+                        results.insert(host.clone(), Some(Ok(tools.clone())));
+                    }
                 }
                 tools
             }
@@ -591,8 +595,8 @@ impl Engine {
             let h = kitchen_harness::get_or_err(&preferred)?;
             if !tools.harnesses.contains(&preferred) {
                 // An agent installed by a shell version manager may be available only interactively.
-                let probe = format!("command -v {} >/dev/null", shell_quote(&h.manifest.binary));
-                let found = host.sh(&format!("\"${{SHELL:-/bin/sh}}\" -ic {}", shell_quote(&probe)), None)?.ok();
+                let probe = format!("command -v {} >/dev/null && echo KITCHEN_FOUND", shell_quote(&h.manifest.binary));
+                let found = host.sh(&format!("\"${{SHELL:-/bin/sh}}\" -ic {}", shell_quote(&probe)), None)?.stdout.lines().any(|l| l == "KITCHEN_FOUND");
                 ensure!(found, "{} not found on {}; choose another agent or open a shell", h.manifest.label, host.label());
             }
             Some(preferred)
@@ -785,9 +789,14 @@ impl Engine {
 
     pub fn setup_host(self: &Arc<Self>, host: &Host) -> Result<()> {
         let (done, cv) = &self.bootstrapped;
-        done.lock().unwrap().remove(host);
+        // Multiple workspaces can open on one host at startup. Only one may
+        // update the shared CLI, dotfiles and guide at a time.
+        let previous = done.lock().unwrap().insert(host.clone(), None);
+        if matches!(previous, Some(None)) {
+            return self.await_setup(host);
+        }
         let result = kitchen_core::bootstrap::bootstrap_host(host, &self.settings.bootstrap_options());
-        done.lock().unwrap().insert(host.clone(), result.as_ref().map(|(tools, _)| tools.clone()).map_err(|e| format!("{e:#}")));
+        done.lock().unwrap().insert(host.clone(), Some(result.as_ref().map(|(tools, _)| tools.clone()).map_err(|e| format!("{e:#}"))));
         cv.notify_all();
         let (_, warnings) = result?;
         for warning in warnings {
@@ -1086,6 +1095,7 @@ impl Engine {
                 let dir_name = |p: &str| p.trim_end_matches('/').rsplit('/').next().map(str::to_string);
                 let open = ws.tabs.iter().find(|t| dir_name(&t.row.worktree) == dir_name(path) || t.row.branch.as_deref() == branch);
                 if let Some(tab) = open {
+                    ensure!(tab.row.has_agent() || (prompt.is_none() && opts.task.is_none()), "Branch already open in shell tab {}; no agent received the message", tab.row.id);
                     return self.reopen_tab(&ws, tab, *to, &fetch, &opts);
                 }
                 Some(guard)
@@ -1815,9 +1825,13 @@ impl Engine {
         if host.is_local() {
             return Ok(());
         }
+        self.await_setup(host)
+    }
+
+    fn await_setup(&self, host: &Host) -> Result<()> {
         let (done, cv) = &self.bootstrapped;
-        let (results, _) = cv.wait_timeout_while(done.lock().unwrap(), BOOTSTRAP_WAIT, |d| !d.contains_key(host)).unwrap();
-        match results.get(host) {
+        let (results, _) = cv.wait_timeout_while(done.lock().unwrap(), BOOTSTRAP_WAIT, |d| !matches!(d.get(host), Some(Some(_)))).unwrap();
+        match results.get(host).and_then(Option::as_ref) {
             Some(Ok(_)) => Ok(()),
             Some(Err(e)) => bail!("{}: {e}", host.label()),
             None => bail!("{} setup timed out; retry workspace setup", host.label()),
@@ -2336,12 +2350,12 @@ mod tests {
         *engine.default_harness.lock().unwrap() = "auto".into();
         let host = Host::Ssh("fixture".into());
         let mut tools = kitchen_core::bootstrap::Tools { git: true, tmux: true, harnesses: vec![] };
-        engine.bootstrapped.0.lock().unwrap().insert(host.clone(), Ok(tools.clone()));
+        engine.bootstrapped.0.lock().unwrap().insert(host.clone(), Some(Ok(tools.clone())));
         assert_eq!(engine.preflight(&host, &NewTab::default()).unwrap(), None);
         let handoff = NewTab { prompt: Some("do work".into()), focus: Some(false), ..Default::default() };
         assert!(engine.preflight(&host, &handoff).is_err());
         tools.harnesses.push("opencode".into());
-        engine.bootstrapped.0.lock().unwrap().insert(host.clone(), Ok(tools));
+        engine.bootstrapped.0.lock().unwrap().insert(host.clone(), Some(Ok(tools)));
         assert_eq!(engine.preflight(&host, &handoff).unwrap().as_deref(), Some("opencode"));
         assert_eq!(engine.ask_settings(&host).default_harness, "opencode");
         assert_eq!(engine.preflight(&host, &NewTab { no_agent: true, ..Default::default() }).unwrap(), None);
@@ -2450,7 +2464,7 @@ mod tests {
     #[test]
     fn switching_the_global_harness_applies_at_once_and_is_saved() {
         let e = engine_with(&["w"]);
-        assert_eq!(e.default_harness(), "claude");
+        assert_eq!(e.default_harness(), "auto");
         e.set_default_harness("opencode").unwrap();
         assert_eq!(e.default_harness(), "opencode");
         assert_eq!(Settings::load(&e.settings_path).0.default_harness, "opencode");
@@ -2477,13 +2491,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         {
             let (done, cv) = &e.bootstrapped;
-            done.lock().unwrap().insert(box_host.clone(), Ok(Default::default()));
+            done.lock().unwrap().insert(box_host.clone(), Some(Ok(Default::default())));
             cv.notify_all();
         }
         assert!(waiter.join().unwrap() < BOOTSTRAP_WAIT, "woken by the bootstrap");
         let start = std::time::Instant::now();
         e.wait_bootstrapped(&box_host).unwrap();
-        e.bootstrapped.0.lock().unwrap().insert(box_host.clone(), Err("install failed".into()));
+        e.bootstrapped.0.lock().unwrap().insert(box_host.clone(), Some(Err("install failed".into())));
         assert!(e.wait_bootstrapped(&box_host).unwrap_err().to_string().contains("install failed"));
         assert!(start.elapsed() < std::time::Duration::from_secs(1), "already bootstrapped");
     }

@@ -7,6 +7,11 @@ Why it works this way: [Design notes](#design-notes).
 
 ## Quick start
 
+Fresh installs have an empty `~/.kitchen/plugins/`. From the source checkout,
+install just one example with `cp -R plugins/markdown ~/.kitchen/plugins/`
+if that name is free. Or create the two files below. Only install plugins you
+trust: they can run programs locally and on remote hosts.
+
 ```
 ~/.kitchen/plugins/hello/plugin.toml
 ~/.kitchen/plugins/hello/init.lua
@@ -23,7 +28,7 @@ greeting = "hi"
 
 ```lua
 kitchen.command("greet", function(ctx)
-  kitchen.notify(kitchen.config.greeting .. " from " .. (ctx.viewer.path or "?"))
+  kitchen.notify(kitchen.config.greeting .. " from " .. (ctx.viewer and ctx.viewer.path or ctx.worktree or "Kitchen"))
 end, { desc = "say hi" })
 kitchen.keymap("cmd+shift+y", "hello.greet")        -- anywhere
 kitchen.keymap("viewer", "<leader>g", "hello.greet") -- viewer normal mode: <leader>g
@@ -81,7 +86,9 @@ agi. The plugin starts it in tmux when `/health` doesn't answer. On the Mac
 and each other running devbox with a workspace, the plugin keeps a
 `devbox forward <box> <port>` in tmux and a copy of the gateway's token. The
 forwards are ssh connections into the box, so they also keep it from pausing
-for idleness. `install.sh` links `ruff`, `python`, `todo`, `github`,
+for idleness. Only `scripts/install.sh --with-plugins` links the full set,
+including automatic worktree deletion and login synchronization. It preserves
+existing plugins and respects `.skip-<name>` files. It links `ruff`, `python`, `todo`, `github`,
 `markdown`, `prune-worktrees`, `bazel-cache`, `dashboard`, `download`,
 `mcp-token-sync`, `cli-token-sync`, `teammates`, `llm-gateway` and
 `computer-dispatch` into `~/.kitchen/plugins/`.

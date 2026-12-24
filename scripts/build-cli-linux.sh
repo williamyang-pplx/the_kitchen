@@ -19,6 +19,6 @@ arches=("${@:-x86_64 aarch64}")
 for arch in ${arches[@]}; do
   triple="$arch-unknown-linux-musl"
   rustup target list --installed | grep -qx "$triple" || rustup target add "$triple"
-  cargo zigbuild --release -p kitchenctl --target "$triple"
+  cargo zigbuild --locked --release -p kitchenctl --target "$triple"
   echo "built target/$triple/release/kitchenctl"
 done

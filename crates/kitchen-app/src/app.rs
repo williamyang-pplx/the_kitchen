@@ -807,8 +807,14 @@ impl KitchenApp {
         if default != "auto" {
             items.push((PaletteItem::DefaultHarness("auto"), ("harness: detect agent or use a shell".into(), format!("now: {now}"))));
         }
+        let tools = self.engine.selected_workspace().and_then(|w| self.engine.host_tools(&w.host()));
         for h in kitchen_harness::all().iter().filter(|h| h.name != default) {
-            items.push((PaletteItem::DefaultHarness(h.name), (format!("harness: open new tabs with {}", h.manifest.label), format!("now: {now}"))));
+            let detail = if tools.as_ref().is_some_and(|t| !t.harnesses.iter().any(|n| n == h.name)) {
+                "not detected on this host".into()
+            } else {
+                format!("now: {now}")
+            };
+            items.push((PaletteItem::DefaultHarness(h.name), (format!("harness: open new tabs with {}", h.manifest.label), detail)));
         }
         let (kinds, labels): (Vec<PaletteItem>, Vec<(String, String)>) = items.into_iter().unzip();
         let mut picker = crate::viewer::picker::Picker::new("Commands", labels);
@@ -1191,7 +1197,7 @@ impl KitchenApp {
         }
         for p in &ws.pending {
             let title: String = p.title.chars().take(32).collect();
-            let resp = tab_button(ui, strip, &p.id, None, &format!("⋯ {title}"), None, p.focus, None).on_hover_text("fetching origin and preparing the worktree…");
+            let resp = tab_button(ui, strip, &p.id, None, &format!("⋯ {title}"), None, p.focus, None).on_hover_text("preparing the terminal…");
             reveal(&resp, &p.id);
         }
         // Drag-to-reorder, scrolling while the pointer nears either end.
@@ -1528,7 +1534,7 @@ impl eframe::App for KitchenApp {
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG)).show(ui, |ui| match (&ws, &tab) {
             (Some(ws), _) if creating.is_some() => {
                 let p = creating.as_ref().unwrap();
-                let body = format!("on {} · fetching origin, preparing the worktree, starting tmux", ws.row.host);
+                let body = format!("on {} · checking tools and preparing the terminal", ws.row.host);
                 widgets::empty_state(ui, &format!("Creating “{}”", p.title), Some(&body), &[]);
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }

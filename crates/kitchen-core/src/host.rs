@@ -229,12 +229,20 @@ pub fn ssh_tty_args() -> Vec<String> {
 
 fn ssh_args_with_control(name: &str) -> Vec<String> {
     let dir = ssh_control_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    // macOS allows 103 bytes for a Unix socket path. OpenSSH expands %C
+    // to 40 bytes and appends a random 17-byte suffix while creating it.
+    // Fall back to ordinary SSH rather than repeatedly failing to attach.
+    let fits = dir.as_os_str().len() + 1 + name.trim_start_matches("%C").len() + 40 + 17 <= 103;
+    let control = if fits && std::fs::create_dir_all(&dir).is_ok() {
+        format!("ControlPath={}/{name}", dir.display())
+    } else {
+        "ControlPath=none".into()
+    };
     vec![
         "-o".into(),
         "ControlMaster=auto".into(),
         "-o".into(),
-        format!("ControlPath={}/{name}", dir.display()),
+        control,
         "-o".into(),
         "ControlPersist=30m".into(),
         "-o".into(),

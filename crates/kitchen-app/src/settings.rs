@@ -48,21 +48,20 @@ pub struct HarnessSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_default();
         Self {
-            branch_prefix: "william/".into(),
-            large_repo_optimizations: true,
-            default_harness: "claude".into(),
-            planning_skill: "low-level-plan".into(),
+            branch_prefix: String::new(),
+            large_repo_optimizations: false,
+            default_harness: "auto".into(),
+            planning_skill: String::new(),
             harnesses: HashMap::new(),
-            dotfiles_local: format!("{home}/Documents/dotfiles"),
-            dotfiles_remote_url: "https://github.com/williamyang-pplx/dotfiles".into(),
+            dotfiles_local: String::new(),
+            dotfiles_remote_url: String::new(),
             dotfiles_remote_dir: "~/.dotfiles".into(),
             slack_read_enabled: false,
             slack_self_user_id: None,
-            summary_model: "haiku".into(),
+            summary_model: String::new(),
             font_size: 13.0,
-            viewer_default_dirs: vec!["aster".into()],
+            viewer_default_dirs: Vec::new(),
             relative_line_numbers: true,
         }
     }
@@ -90,7 +89,7 @@ impl Settings {
         }
         let mut warnings = Vec::new();
         if settings.default_harness != "auto" && let Err(e) = kitchen_harness::get_or_err(&settings.default_harness) {
-            warnings.push(format!("{}: default_harness: {e}; using claude", path.display()));
+            warnings.push(format!("{}: default_harness: {e}; using auto", path.display()));
             settings.default_harness = Settings::default().default_harness;
         }
         (settings, warnings)
@@ -153,7 +152,9 @@ mod tests {
     fn no_file_keeps_the_defaults() {
         let (s, w) = load(None);
         assert!(w.is_empty());
-        assert_eq!((s.default_harness.as_str(), s.font_size), ("claude", 13.0));
+        assert_eq!((s.default_harness.as_str(), s.font_size), ("auto", 13.0));
+        assert!(s.dotfiles_local.is_empty() && s.dotfiles_remote_url.is_empty() && !s.large_repo_optimizations);
+        assert!(s.branch_prefix.is_empty() && s.planning_skill.is_empty() && s.summary_model.is_empty() && s.viewer_default_dirs.is_empty());
         assert_eq!(s.ask().models["claude"], "sonnet");
     }
 
@@ -161,7 +162,7 @@ mod tests {
     fn the_file_overrides_the_defaults() {
         let (s, w) = load(Some("font_size = 15.0\nbranch_prefix = \"wy/\"\n\n[harnesses.claude]\nask_model = \"opus\"\n"));
         assert!(w.is_empty(), "{w:?}");
-        assert_eq!((s.font_size, s.branch_prefix.as_str(), s.default_harness.as_str()), (15.0, "wy/", "claude"));
+        assert_eq!((s.font_size, s.branch_prefix.as_str(), s.default_harness.as_str()), (15.0, "wy/", "auto"));
         assert_eq!(s.ask().models["claude"], "opus");
     }
 
@@ -190,9 +191,9 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_default_harness_falls_back_to_claude() {
+    fn an_unknown_default_harness_falls_back_to_auto() {
         let (s, w) = load(Some("default_harness = \"nope\"\n"));
-        assert_eq!(s.default_harness, "claude");
+        assert_eq!(s.default_harness, "auto");
         assert!(w[0].contains("no harness nope"), "{w:?}");
     }
 }

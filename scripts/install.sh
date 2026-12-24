@@ -6,36 +6,51 @@
 #   * ~/.local/bin/kitchenctl -> the bundle's kitchenctl
 #   * quits the running app and opens the new build (tmux sessions survive)
 #
-#   scripts/install.sh               # everything
-#   scripts/install.sh --no-linux    # skip the devbox cross-build
-#   scripts/install.sh --no-bundle   # just build + link kitchenctl
+#   scripts/install.sh                  # local; keep Linux support on upgrades
+#   scripts/install.sh --linux          # include both Linux CLIs
+#   scripts/install.sh --no-linux       # Mac only
+#   scripts/install.sh --with-plugins   # opt in to all repository plugins
+#   scripts/install.sh --no-bundle      # just build + link kitchenctl
+#   scripts/install.sh --no-restart     # package without closing or opening the app
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$(pwd)"
 
-linux=1
+app="$HOME/Applications/The Kitchen.app"
+macos="$app/Contents/MacOS"
+linux=0
+for cli in "$macos"/kitchenctl-*-unknown-linux-musl; do
+  if [ -f "$cli" ]; then linux=1; fi
+done
+plugins=0
+restart=1
 bundle=1
 for arg in "$@"; do
   case "$arg" in
+    --linux) linux=1 ;;
     --no-linux) linux=0 ;;
+    --with-plugins) plugins=1 ;;
+    --no-restart) restart=0 ;;
     --no-bundle) bundle=0 ;;
     *) echo "unknown option $arg" >&2; exit 2 ;;
   esac
 done
 
-cargo build --release -p kitchen-app -p kitchenctl
+cargo build --locked --release -p kitchen-app -p kitchenctl
 [ "$linux" = 1 ] && scripts/build-cli-linux.sh
 
 bin_dir="$root/target/release"
 if [ "$bundle" = 1 ]; then
-  app="$HOME/Applications/The Kitchen.app"
-  macos="$app/Contents/MacOS"
   mkdir -p "$macos" "$app/Contents/Resources"
   cp "$bin_dir/kitchen-app" "$bin_dir/kitchenctl" "$macos/"
   cp assets/kitchen.icns "$app/Contents/Resources/kitchen.icns"
   # The app uploads these to devboxes (see kitchen_core::bootstrap::cli_binary_candidates).
   for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-    [ -f "target/$triple/release/kitchenctl" ] && cp "target/$triple/release/kitchenctl" "$macos/kitchenctl-$triple"
+    if [ "$linux" = 1 ]; then
+      cp "target/$triple/release/kitchenctl" "$macos/kitchenctl-$triple"
+    else
+      rm -f "$macos/kitchenctl-$triple"
+    fi
   done
   version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
   cat > "$app/Contents/Info.plist" <<PLIST
@@ -82,14 +97,16 @@ fi
 # already has a plugin by that name (or removed the link on purpose: .skip-<name>).
 plugins_dir="${KITCHEN_STATE_DIR:-$HOME/.kitchen}/plugins"
 mkdir -p "$plugins_dir"
-for p in ruff todo python github markdown prune-worktrees dashboard bazel-cache download mcp-token-sync cli-token-sync teammates llm-gateway computer-dispatch; do
-  if [ ! -e "$plugins_dir/$p" ] && [ ! -e "$plugins_dir/.skip-$p" ]; then
-    ln -s "$root/plugins/$p" "$plugins_dir/$p"
-    echo "plugin: linked $plugins_dir/$p"
-  fi
-done
+if [ "$plugins" = 1 ]; then
+  for p in ruff todo python github markdown prune-worktrees dashboard bazel-cache download mcp-token-sync cli-token-sync teammates llm-gateway computer-dispatch; do
+    if [ ! -e "$plugins_dir/$p" ] && [ ! -L "$plugins_dir/$p" ] && [ ! -e "$plugins_dir/.skip-$p" ]; then
+      ln -s "$root/plugins/$p" "$plugins_dir/$p"
+      echo "plugin: linked $plugins_dir/$p"
+    fi
+  done
+fi
 
-if [ "$bundle" = 1 ]; then
+if [ "$bundle" = 1 ] && [ "$restart" = 1 ]; then
   # Quit the installed app (dev builds from `cargo run` are left alone), wait
   # up to 10 s for it to exit, then open the new build.
   exe="$macos/kitchen-app"

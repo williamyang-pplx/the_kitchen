@@ -27,7 +27,11 @@ mod web;
 use std::sync::Arc;
 
 fn main() -> eframe::Result {
-    kitchen_core::host::augment_local_path();
+    // Hidden test instances inherit their launcher's isolated toolchain. In
+    // particular, do not discover the user's real agents behind test stubs.
+    if !hidden::active() {
+        kitchen_core::host::augment_local_path();
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).format_timestamp_millis().init();
     let db_path = kitchen_proto::state_dir().join("kitchen.db");
     let hidden = hidden::active();
@@ -88,8 +92,7 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Background setup on launch: relink local skills, refresh every devbox
-/// (pull dotfiles, relink skills, update kitchenctl, start its relay).
+/// Discover local tools and refresh the CLI and relay on each SSH host.
 fn startup(engine: &Arc<engine::Engine>) {
     engine.spawn("local setup", |e| e.setup_host(&kitchen_core::host::Host::Local));
     engine.watch_agents();

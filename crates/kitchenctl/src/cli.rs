@@ -163,9 +163,9 @@ pub enum WorkspaceCmd {
     List,
     /// Print the caller's (or selected) workspace.
     Current,
-    /// Create a workspace for a repo on this mac or a devbox.
-    #[command(after_help = "Examples:\n  kitchenctl workspace new --repo ~/Documents/air\n  \
-        kitchenctl workspace new --host oval-bear-fern --repo ~/air --name \"air @ devbox\"")]
+    /// Open a Git checkout on this Mac or a trusted Linux SSH host.
+    #[command(after_help = "Examples:\n  kitchenctl workspace new --repo .\n  \
+        kitchenctl workspace new --host my-server --repo '~/project' --name \"remote project\"")]
     New {
         /// Repository path on the host (`~` expands on that host).
         #[arg(long)]
@@ -192,7 +192,7 @@ pub enum WorkspaceCmd {
         target: WsTarget,
     },
     /// Move a workspace into Services, the sidebar's bottom section for devboxes that serve the kitchen (`--off`: back out).
-    #[command(after_help = "Examples:\n  kitchenctl workspace service -w llm-api-wire\n  kitchenctl workspace service -w llm-api-wire --off")]
+    #[command(after_help = "Examples:\n  kitchenctl workspace service -w my-server\n  kitchenctl workspace service -w my-server --off")]
     Service {
         /// Move it back to the plain workspaces.
         #[arg(long)]
@@ -210,7 +210,7 @@ pub enum WorkspaceCmd {
         #[arg(long, conflicts_with = "workspace")]
         all: bool,
     },
-    /// Re-run host setup: pull dotfiles, link skills, install kitchenctl, start the relay.
+    /// Recheck host tools, refresh optional dotfiles and install the remote CLI and relay.
     Bootstrap {
         #[command(flatten)]
         target: WsTarget,
@@ -225,13 +225,13 @@ pub enum TabCmd {
         #[command(flatten)]
         target: WsTarget,
     },
-    /// Open a tab in its own worktree, on a new branch off the latest origin
+    /// Open an isolated worktree from the remote default or local checkout,
     /// or on --branch (or a read tab with --read); with --task the agent starts
     /// planning (optionally using planning_skill), with --prompt it starts on that message.
     #[command(after_help = "Examples:\n  kitchenctl tab new --task \"AI-9586: retry judge calls\"\n  \
         kitchenctl tab new --title \"retry judge calls\" --prompt-file part-2.md --no-focus\n  \
         kitchenctl tab new --read --prompt \"Why does the relay drop on sleep?\"\n  \
-        kitchenctl tab new --branch william/old-work\n  kitchenctl tab new --no-agent")]
+        kitchenctl tab new --branch feature/old-work\n  kitchenctl tab new --no-agent")]
     New {
         /// Task/ticket text; the agent starts the planning phase with it.
         #[arg(long, group = "first_message")]
@@ -260,7 +260,7 @@ pub enum TabCmd {
         /// Harness to run in this tab (`claude`, `opencode`, …). Default: the one new tabs run (`kitchenctl harness list`).
         #[arg(long, conflicts_with_all = ["command", "no_agent"])]
         harness: Option<String>,
-        /// A read tab: the workspace's main checkout, no worktree or branch (like ⌘I).
+        /// Use the workspace checkout directly (⌘I); this does not restrict writes.
         #[arg(long, visible_alias = "read", conflicts_with = "branch")]
         main_checkout: bool,
         /// Don't switch the window to the new tab.
@@ -347,7 +347,7 @@ pub enum DecorCmd {
         path: String,
         #[arg(long)]
         ns: String,
-        /// JSON list, or `-` for stdin.
+        /// Inline JSON list, path to a JSON file, or `-` for stdin.
         #[arg(long)]
         items: String,
         /// `diagnostics` (default) or `highlights`.
@@ -416,7 +416,7 @@ pub enum ViewerCmd {
     /// Load a PR into the tab's viewer, as pasting its link into ⌘⇧P does.
     /// Returns once the link is handed to the plugins; the github plugin then
     /// checks out the PR's head in <repo>-kitchen-pr-<N> and shows its diff.
-    #[command(after_help = "Examples:\n  kitchenctl viewer open-pr https://github.com/ppl-ai/air/pull/14211\n  kitchenctl viewer open-pr ppl-ai/air#14211 --tab 2")]
+    #[command(after_help = "Examples:\n  kitchenctl viewer open-pr https://github.com/owner/project/pull/14211\n  kitchenctl viewer open-pr owner/project#14211 --tab 2")]
     OpenPr {
         /// A PR link: a github.com URL, or owner/repo#N. The PR must be in the tab's repo.
         link: String,
@@ -673,7 +673,8 @@ impl Cli {
             },
             Command::Decor(c) => match c {
                 DecorCmd::Set { path, ns, items, kind, version, host, worktree } => {
-                    let items: Value = serde_json::from_str(&read_text(items, stdin)?).context("--items must be JSON")?;
+                    let text = if items.trim_start().starts_with('[') { items.clone() } else { read_text(items, stdin)? };
+                    let items: Value = serde_json::from_str(&text).context("--items must be JSON")?;
                     api("decor.set", json!({"path": path, "ns": ns, "items": items, "kind": kind, "version": version, "host": host, "worktree": worktree}))
                 }
                 DecorCmd::Clear { path, ns, kind, host, worktree } => {

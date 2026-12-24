@@ -1,27 +1,49 @@
 # the kitchen
 
-A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
-(eframe/egui + alacritty_terminal).
+A macOS workspace manager for parallel terminal and coding-agent sessions.
+Each tab can use its own Git worktree. Written in Rust (eframe/egui + alacritty_terminal).
 
-- **Workspaces** in a vertical sidebar. Each is a repo on this mac or on a
-  Perplexity devbox (any ssh alias). Setting up a devbox workspace pulls the
-  latest dotfiles from `github.com/williamyang-pplx/dotfiles`, links skills
-  from it, points `~/.bazelrc` at its `bazelrc` (the shared Bazel remote
-  cache, on the mac too), and installs `kitchenctl`. Drag workspaces to reorder them;
+## Start here
+
+Install recent Rust, Apple's command-line tools, Git and tmux. A repository
+without a first commit needs Git 2.42 or newer for an isolated edit tab.
+
+```sh
+scripts/install.sh              # build the Mac app and CLI, then launch
+# In a Git checkout, if ~/.local/bin is on PATH:
+kitchenctl workspace new --repo .
+kitchenctl tab new --no-agent
+```
+
+Or press **⌘N** to open a checkout, **⌘T** for a new worktree or **⌘I** to
+work in the selected checkout. Both can run a shell. Press **⌘.** to see
+changes and **⌘/** for shortcuts. Closing a tab keeps its branch and files.
+
+No config file, plugin, GitHub account or AI subscription is required. If
+installed, Claude Code or OpenCode can run in a tab. Configure the agent on
+that host first. `kitchenctl harness list` shows which tools Kitchen detected.
+See [settings and upgrades](docs/harnesses.md#settingstoml) before upgrading
+an existing customized installation.
+
+## Features
+
+- **Workspaces** in a vertical sidebar. Each is a repo on this Mac or on a
+  trusted Linux host (SSH alias). Remote workspaces require a build with `--linux`.
+  Drag workspaces to reorder them;
   right-click → Pin to top keeps one above the rest, and → Move to services
   puts a devbox that serves the kitchen (an inference gateway, say) in the
   Services section at the bottom (`kitchenctl workspace service -w W`).
-- **Tabs**: one PR each, in a fresh worktree + branch cut from
-  `origin/<default>` as last fetched (a background fetch every 5 minutes and
-  when ⌘T opens, so ⌘T never waits on the network). Given a task, the agent starts with `/low-level-plan` and
-  writes a plan you comment on inline (⌘⇧I). ⌘⇧A there asks the planning agent
+- **Tabs**: new edit branches start at the last fetched `origin/<default>`
+  (background fetch every five minutes and on ⌘T) or the local checkout if
+  there is no remote base. With `--task`, the agent writes a plan you can
+  comment on inline (⌘⇧I). Set `planning_skill` to use a custom skill. ⌘⇧A there asks the planning agent
   about the plan's lines.
-- **PR review**: paste a PR link (`https://github.com/<org>/<repo>/pull/<n>`,
+- **PR review** (optional `github` plugin and authenticated `gh` on the Mac): paste a PR link (`https://github.com/<org>/<repo>/pull/<n>`,
   any suffix, or `<org>/<repo>#<n>`) into ⌘⇧P and the tab's viewer shows that
   PR's diff against its base (as on GitHub), checked out beside the repo in
   `<repo>-kitchen-pr-<n>`. Each PR viewed gets a ⌘⇧P entry (`github.pr_<n>`);
   `github.own_changes` goes back to the tab's own changes.
-- **A tab's PRs**: the tab's agent lists the PRs it opened in
+- **A tab's PRs** (optional `github` plugin): the tab's agent lists the PRs it opened in
   `.kitchen/tabs/<tab>/prs` (`$KITCHEN_PRS_FILE`, one number or link per
   line). ⌥S (or ⌘S) shows them in a menu, one section per stack, then the PRs opened
   here with ⌘⇧P, then the tab's own worktree; j/k and Enter show one. A PR
@@ -77,14 +99,14 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
   there) that asks in the same thread; Claude Code's forks are kept in `~/.claude/projects/-kitchen-asks/`. Esc in the
   field closes it and ⌘⇧A on the asked lines opens it again; Esc on them
   closes the thread. Tabs without changes open on a folder view
-  (`aster/`, set by `viewer_default_dirs`). Vim
+  (the repository root unless you set `viewer_default_dirs`). Vim
   navigation (`-` up a folder, Enter opens), an fzf-style ⌘P file finder (in the viewer)
   (space-separated terms, smart case), diff/plain mode, jump-to-definition and an
-  outline mode with model-written summaries.
+  local outline mode. Set `summary_model` to send source to Claude Code on the Mac for summaries.
 - **Plugins** (neovim-style Lua in `~/.kitchen/plugins/`): commands, keys,
   viewer diagnostics/highlights, `gd`/`gr` providers, and jobs or
   long-running processes (language servers) on the tab's devbox. ⌘⇧P is the
-  command palette. The bundled plugins and the API: [docs/plugins.md](docs/plugins.md).
+  command palette. The plugin folder starts empty. [Install one example or write your own](docs/plugins.md).
 - **Dashboard** (⌘D, or the grid at the right end of the tab strip): each
   plugin timer's runs (last fired, next due, stats), and the workspace's
   worktrees, disk and RAM on its host, from the `dashboard` plugin.
@@ -94,17 +116,23 @@ A cmux-style macOS workspace manager for agent-driven PR work, written in Rust
 ## Build and run
 
 ```bash
-scripts/install.sh              # release build, ~/Applications/The Kitchen.app (restarted),
-                                # ~/.local/bin/kitchenctl, Linux kitchenctl for devboxes
-scripts/install.sh --no-linux   # skip the devbox cross-build
-cargo run -p kitchen-app        # development
+scripts/install.sh              # ~/Applications/The Kitchen.app and ~/.local/bin/kitchenctl
+scripts/install.sh --linux      # include Linux x86-64 and ARM64 CLIs (cargo-zigbuild + Zig)
+scripts/install.sh --no-linux   # Mac only, even on an upgrade from a Linux-enabled bundle
+scripts/install.sh --no-restart # package without quitting or opening the app
+cargo build -p kitchen-app -p kitchenctl  # development; run target/debug/kitchen-app
 scripts/build-cli-linux.sh      # just the devbox binaries (needs cargo-zigbuild + zig)
 scripts/screenshots.sh [DIR]    # PNGs of every view, from a hidden, isolated test kitchen
 ```
 
-Needs `git`, `tmux` and the harness's binary (`claude`, or `opencode`) on
-each host. New tabs run one harness, Claude Code or OpenCode: switch it with
-the ⌘⇧P command "harness: open new tabs with …" or `kitchenctl harness use
+Upgrades rebuild Linux support when the previous bundle contains it. Use SSH
+only with trusted machines: the remote `kitchenctl` relay can control the Mac
+app. Configure noninteractive SSH first, then run `kitchenctl workspace new
+--host my-server --repo '~/project'`. Each host needs Git and tmux. If setup
+fails, use `kitchenctl workspace bootstrap` after fixing the reported error.
+
+To choose a specific agent, use the
+⌘⇧P command "harness: open new tabs with …" or `kitchenctl harness use
 opencode`, which saves `default_harness` in `~/.kitchen/settings.toml`
 ([docs/harnesses.md](docs/harnesses.md)). State is
 in `~/.kitchen` (`KITCHEN_STATE_DIR` overrides it for an isolated test
@@ -114,7 +142,12 @@ kitchen; `KITCHEN_HIDDEN=1` keeps a test kitchen off the screen, see
 a tab's session comes back in its worktree with its agent resuming the
 conversation it was in.
 
-### Read a Slack thread
+### Optional Perplexity Slack integration
+
+Both commands below require `dotfiles_local` to point to the Mac checkout
+containing the helper modules. They are disabled on fresh installs.
+
+#### Read a Slack thread
 
 Run `kitchenctl slack read-thread '<permalink>' --json` with a Perplexity Slack
 message or reply link. Claude Code on the Mac calls the official Slack plugin.
@@ -128,7 +161,7 @@ This enables the Mac socket and every devbox socket with an open Kitchen
 workspace, including future workspaces. Closing the last workspace on a
 devbox stops new reads from it. The relay sends the result, not credentials.
 
-### Send a Slack draft to yourself
+#### Send a Slack draft to yourself
 
 Pipe the draft to `kitchenctl slack dm-self --json`. The command accepts only
 message text on stdin and returns the DM `permalink` on confirmation.

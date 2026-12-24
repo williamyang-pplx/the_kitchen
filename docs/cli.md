@@ -1,7 +1,7 @@
 # kitchenctl reference
 
 `kitchenctl` controls the kitchen from a shell. It is the public interface
-for agents: anything William does with the keyboard, an agent can do here.
+for agents: anything the user does with the keyboard, an agent can do here.
 Every command has `--help` with examples; `kitchenctl guide` prints the agent
 guide.
 
@@ -63,9 +63,9 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `workspace service [-w W] [--off]` | `workspace.set_service` | move a workspace into Services, the sidebar's bottom section for devboxes that serve the kitchen; `--off` moves it back |
 | `workspace close W` | `workspace.close` | ends tmux sessions; repo + worktrees stay |
 | `workspace read [-w W \| --all]` | `workspace.mark_read` | clears the yellow unread dots; marks the tabs' notifications read |
-| `workspace bootstrap [-w W]` | `workspace.bootstrap` | pull dotfiles, relink skills, install kitchenctl, start relay |
+| `workspace bootstrap [-w W]` | `workspace.bootstrap` | refresh tool detection and optional dotfiles; install kitchenctl and start the SSH relay on remote hosts |
 | `tab list [-w W]` | `tab.list` | with each tab's agent state |
-| `tab new [--task T\|--task-file F\|--prompt T\|--prompt-file F] [--branch B\|--read] [--title T] [--command C] [--no-agent] [--harness H] [--no-focus] [-w W]` | `tab.create` | own worktree + new branch off fresh origin, or `--branch` (fetched; a tab on it is reused), or `--read` (`--main-checkout`): the main checkout; `--task` starts the low-level-plan skill, `--prompt` starts the agent on that message (from a kitchen tab, with a note naming the calling tab); the agent is the harness new tabs run, or `--harness` |
+| `tab new [--task T\|--task-file F\|--prompt T\|--prompt-file F] [--branch B\|--read] [--title T] [--command C] [--no-agent] [--harness H] [--no-focus] [-w W]` | `tab.create` | new worktree from the remote default or local HEAD; `--branch` reuses an existing checkout; `--read` shares the workspace checkout. `--task` starts planning, `--prompt` passes a message directly. Both need an agent. A receipt confirms tab creation; check `tab read-screen` for agent startup errors |
 | `tab select T [-w W]` | `tab.select` | ⌘1…⌘8, ⌘9 last tab |
 | `tab rename TITLE [-t T]` | `tab.rename` | |
 | `tab close [-t T]` | `tab.close` | ends the tmux session; worktree stays |
@@ -80,15 +80,15 @@ request (the message says why; `--json` prints nothing on stdout then).
 | `plugin logs NAME [-n N]` | — | the last N lines (default 40) of `~/.kitchen/logs/plugins/NAME.log`; no app needed |
 | `plugin timers` | `plugin.timers` | plugin timers (`kitchen.every`): interval, runs, last fired, next due, last error and stats |
 | `viewer open [PATH] [--line N] [--diff] [-t T]` | `viewer.open` | |
-| `viewer open-pr LINK [-t T]` | `viewer.open_pr` | loads a PR (URL or `owner/repo#N`) into the tab's viewer, as pasting it into ⌘⇧P does; the PR must be in the tab's repo |
+| `viewer open-pr LINK [-t T]` | `viewer.open_pr` | requires a link handler such as the optional GitHub plugin; loads a PR (URL or `owner/repo#N`) into the tab's viewer, as pasting it into ⌘⇧P does; the PR must be in the tab's repo |
 | `decor set PATH --ns NS --items JSON\|- [--kind K] [--version V] [--host H] [--worktree W]` | `decor.set` | replace namespace `ext.NS`'s diagnostics (or `--kind highlights`) for a file; `--version` hides them once the file changes |
 | `decor clear [PATH] --ns NS [--kind K] [--host H] [--worktree W]` | `decor.clear` | for one file, or everywhere |
-| `plan path` / `open` / `ready` | `plan.path` / `.open` / `.ready` | `ready` reloads the reviewer and notifies William |
+| `plan path` / `open` / `ready` | `plan.path` / `.open` / `.ready` | `ready` reloads the reviewer and notifies the user |
 | `plan comments [--all]` | `plan.comments` | open (and sent) comments; `--all` includes resolved |
 | `plan resolve ID` | `plan.resolve` | |
 | `agent state working\|idle\|needs-you` | `tab.agent_state` | the caller tab's agent state; idle and needs-you raise "agent finished" / "agent needs you" |
 | `agent session ID` | `tab.agent_session` | the caller tab's agent session, which a revived tab resumes |
-| `harness list` | `harness.list` | the harnesses ([harnesses.md](harnesses.md)); `*` marks the one new tabs run |
+| `harness list` | `harness.list` | the harnesses ([harnesses.md](harnesses.md)); `*` marks the default; `installed` reports host detection (null while pending). `harness use auto` resets the choice |
 | `harness use NAME` | `harness.use` | make new tabs run NAME, as the ⌘⇧P command does; saved as `default_harness` in `~/.kitchen/settings.toml` |
 | `notify --title T [--body B] [-t T]` | `notify` | badge + macOS banner; harness hooks report `agent state` instead |
 | `notifications [--unread] [--limit N]` | `notification.list` | |
