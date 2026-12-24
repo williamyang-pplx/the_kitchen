@@ -43,7 +43,7 @@ impl AskSettings {
     pub fn answerer(&self, tab: Option<&TabRow>, agent: &str) -> String {
         match self.harness_for(tab) {
             (_, true) => agent.to_string(),
-            (h, false) => self.models.get(&h).cloned().unwrap_or(h),
+            (h, false) => self.models.get(&h).filter(|m| !m.is_empty()).cloned().unwrap_or(h),
         }
     }
 }

@@ -83,7 +83,7 @@ impl Settings {
             settings.dotfiles_local = path;
         }
         let mut warnings = Vec::new();
-        if let Err(e) = kitchen_harness::get_or_err(&settings.default_harness) {
+        if settings.default_harness != "auto" && let Err(e) = kitchen_harness::get_or_err(&settings.default_harness) {
             warnings.push(format!("{}: default_harness: {e}; using claude", path.display()));
             settings.default_harness = Settings::default().default_harness;
         }

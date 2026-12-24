@@ -315,8 +315,14 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
                       "branch": row.branch, "tmux_session": row.tmux_session, "plan_file": row.plan_file()}))
         }
         "harness.list" => {
-            let default = engine.default_harness();
-            let list: Vec<_> = kitchen_harness::all().iter().map(|h| json!({"name": h.name, "label": h.manifest.label, "default": h.name == default})).collect();
+            let host = caller.workspace_id.as_deref().and_then(|id| engine.workspace(id)).or_else(|| engine.selected_workspace())
+                .map(|w| w.host()).unwrap_or(kitchen_core::host::Host::Local);
+            let default = engine.preferred_harness(&host);
+            let tools = engine.host_tools(&host);
+            let list: Vec<_> = kitchen_harness::all().iter().map(|h| json!({
+                "name": h.name, "label": h.manifest.label, "default": Some(h.name) == default.as_deref(),
+                "installed": tools.as_ref().map(|t| t.harnesses.iter().any(|name| name == h.name)),
+            })).collect();
             Ok(json!(list))
         }
         "harness.use" => {
@@ -326,8 +332,8 @@ pub fn dispatch(engine: &Arc<Engine>, method: &str, params: Value, caller: &Call
             }
             let a: P = p(params)?;
             engine.set_default_harness(&a.name)?;
-            let h = kitchen_harness::get_or_err(&a.name)?;
-            Ok(json!({"name": h.name, "label": h.manifest.label}))
+            let label = kitchen_harness::get(&a.name).map_or("the detected agent or shell", |h| h.manifest.label.as_str());
+            Ok(json!({"name": a.name, "label": label}))
         }
         "tab.agent_session" => {
             #[derive(Deserialize)]

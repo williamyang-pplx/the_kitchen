@@ -21,7 +21,8 @@ fn fake_bin(root: &Path) -> (PathBuf, PathBuf) {
     let logger = format!("for a in \"$@\"; do printf '%s\\036' \"$a\"; done >> '{log}'\nprintf -- '--\\036' >> '{log}'\n", log = log.display());
     let scripts = [
         ("opencode", format!("#!/bin/sh\nprintf 'cli=%s\\036' \"$OPENCODE_CLI_CONFIG_CONTENT\" >> '{}'\nprintf 'config=%s\\036' \"$OPENCODE_CONFIG_CONTENT\" >> '{}'\n{logger}echo '{{\"type\":\"text\",\"sessionID\":\"ses_fork\",\"part\":{{\"text\":\"answer\"}}}}'\n", log.display(), log.display())),
-        ("kitchenctl", format!("#!/bin/sh\n{logger}eval \"$FAKE_KITCHENCTL\"\n")),
+        // The answer helper runs concurrently with opencode in a pipeline.
+        ("kitchenctl", format!("#!/bin/sh\nif [ \"$1\" != __opencode-answer ]; then\n{logger}fi\neval \"$FAKE_KITCHENCTL\"\n")),
     ];
     for (name, body) in scripts {
         std::fs::write(bin.join(name), body).unwrap();

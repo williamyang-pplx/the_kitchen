@@ -114,7 +114,8 @@ pub fn render(method: &str, v: &Value) -> String {
         "harness.list" => {
             for h in v.as_array().into_iter().flatten() {
                 let mark = if h["default"].as_bool() == Some(true) { "*" } else { " " };
-                out.push_str(&format!("{mark} {}  {}\n", s(&h["name"]), s(&h["label"])));
+                let note = if h["installed"] == false { " (not detected)" } else { "" };
+                out.push_str(&format!("{mark} {}  {}{note}\n", s(&h["name"]), s(&h["label"])));
             }
         }
         "harness.use" => out.push_str(&format!("new tabs run {}\n", s(&v["label"]))),

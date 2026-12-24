@@ -59,6 +59,7 @@ pub struct Rename {
 /// for a tab in the main checkout.
 pub struct NewTabDialog {
     text: String,
+    shell: bool,
     main_checkout: bool,
     first_frame: bool,
 }
@@ -77,7 +78,7 @@ impl Dialog {
     }
 
     pub fn new_tab(main_checkout: bool) -> Dialog {
-        Dialog::NewTab(NewTabDialog { text: String::new(), main_checkout, first_frame: true })
+        Dialog::NewTab(NewTabDialog { text: String::new(), shell: false, main_checkout, first_frame: true })
     }
 
     pub fn confirm_close(tab: &Tab) -> Dialog {
@@ -336,24 +337,29 @@ impl Rename {
 
 impl NewTabDialog {
     fn ui(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>) -> DialogOutcome {
-        let default = engine.default_harness();
-        let agent = kitchen_harness::get(&default).map_or(default.as_str(), |h| h.manifest.label.as_str()).to_string();
-        let sub = if self.main_checkout {
-            format!("{agent} running in the main checkout, with no worktree or branch of its own.")
-        } else {
-            format!("Its own worktree and branch off the latest origin, with {agent} running in it.")
-        };
-        heading(ui, if self.main_checkout { "New read tab" } else { "New edit tab" }, Some(&sub));
+        let host = engine.selected_workspace().map(|w| w.host()).unwrap_or(kitchen_core::host::Host::Local);
+        let agent = engine.preferred_harness(&host).and_then(|name| kitchen_harness::get(&name));
+        let sub = if self.main_checkout { "Uses the existing checkout. Changes affect that folder." } else { "Creates a separate worktree and branch." };
+        heading(ui, if self.main_checkout { "Main checkout tab" } else { "New edit tab" }, Some(sub));
         let resp = ui.add(field(&mut self.text, "tab name"));
         if self.first_frame {
             focus_select_all(ui, &resp, &self.text);
             self.first_frame = false;
         }
         let text = self.text.trim().to_string();
+        ui.horizontal(|ui| {
+            if let Some(agent) = agent {
+                ui.selectable_value(&mut self.shell, false, &agent.manifest.label);
+                ui.selectable_value(&mut self.shell, true, "Shell");
+            } else {
+                ui.label(if engine.host_tools(&host).is_some() { "Shell · no agent detected" } else { "Checking available tools…" });
+            }
+        });
+        let no_agent = self.shell;
         let main_checkout = self.main_checkout;
         buttons(ui, "Create", true, || {
             if let Some(ws) = engine.selected_workspace() {
-                let opts = NewTab { title: Some(text).filter(|t| !t.is_empty()), main_checkout, ..Default::default() };
+                let opts = NewTab { title: Some(text).filter(|t| !t.is_empty()), main_checkout, no_agent, ..Default::default() };
                 let id = ws.row.id.clone();
                 engine.spawn("new tab", move |e| e.create_tab(&id, opts).map(|_| ()));
             }

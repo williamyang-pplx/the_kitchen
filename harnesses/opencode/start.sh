@@ -27,7 +27,6 @@ if [ -n "$id" ]; then
   set -- "$@" --session "$id"
   if [ -n "$KITCHEN_PROMPT_FILE" ]; then
     first=$(cat "$KITCHEN_PROMPT_FILE")
-    rm -f "$KITCHEN_PROMPT_FILE"
     set -- "$@" --prompt "$first"
   fi
 else
@@ -37,4 +36,9 @@ else
 fi
 # Keep OpenCode from reopening other sessions in the same folder.
 export OPENCODE_CLI_CONFIG_CONTENT="{\"tabs\":{\"mode\":\"off\"},\"plugins\":[$plugins]}"
-exec opencode "$@"
+if [ -n "$id" ] && [ -n "$KITCHEN_PROMPT_FILE" ]; then
+  opencode "$@"
+  rm -f "$KITCHEN_PROMPT_FILE"
+else
+  exec opencode "$@"
+fi

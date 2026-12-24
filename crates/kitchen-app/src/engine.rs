@@ -548,19 +548,72 @@ impl Engine {
         self.default_harness.lock().unwrap().clone()
     }
 
+    pub fn host_tools(&self, host: &Host) -> Option<kitchen_core::bootstrap::Tools> {
+        self.bootstrapped.0.lock().unwrap().get(host).and_then(|v| v.as_ref().ok()).cloned()
+    }
+
+    /// Auto is a preference for new tabs only. An explicit choice never changes on its own.
+    pub fn preferred_harness(&self, host: &Host) -> Option<String> {
+        let preferred = self.default_harness();
+        if preferred == "auto" {
+            self.host_tools(host)?.harnesses.into_iter().next()
+        } else {
+            Some(preferred)
+        }
+    }
+
+    /// Recheck locally (a user may just have installed tmux). On SSH reuse setup's
+    /// result rather than paying a round trip for every new tab.
+    fn preflight(&self, host: &Host, opts: &NewTab) -> Result<Option<String>> {
+        let agent = !opts.no_agent && opts.command.is_none();
+        if agent {
+            self.wait_bootstrapped(host)?;
+        }
+        let tools = match self.host_tools(host) {
+            Some(t) if !host.is_local() && t.git && t.tmux => t,
+            _ => {
+                let tools = kitchen_core::bootstrap::probe_tools(host)?;
+                if host.is_local() {
+                    self.bootstrapped.0.lock().unwrap().insert(host.clone(), Ok(tools.clone()));
+                }
+                tools
+            }
+        };
+        ensure!(tools.git, "Install Git on {} before opening a tab", host.label());
+        ensure!(tools.tmux, "Install tmux on {} before opening a tab", host.label());
+        if !agent {
+            return Ok(None);
+        }
+        let preferred = opts.harness.clone().unwrap_or_else(|| self.default_harness());
+        let selected = if preferred == "auto" && opts.harness.is_none() {
+            tools.harnesses.first().cloned()
+        } else {
+            let h = kitchen_harness::get_or_err(&preferred)?;
+            if !tools.harnesses.contains(&preferred) {
+                // An agent installed by a shell version manager may be available only interactively.
+                let probe = format!("command -v {} >/dev/null", shell_quote(&h.manifest.binary));
+                let found = host.sh(&format!("\"${{SHELL:-/bin/sh}}\" -ic {}", shell_quote(&probe)), None)?.ok();
+                ensure!(found, "{} not found on {}; choose another agent or open a shell", h.manifest.label, host.label());
+            }
+            Some(preferred)
+        };
+        ensure!(selected.is_some() || (opts.prompt.is_none() && opts.task.is_none()), "A prompt or task needs an installed agent on {}", host.label());
+        Ok(selected)
+    }
+
     /// Make new tabs run harness `name`: saved in settings.toml, applied at once.
     pub fn set_default_harness(&self, name: &str) -> Result<()> {
-        let h = kitchen_harness::get_or_err(name)?;
-        Settings::write_default_harness(&self.settings_path, h.name)?;
-        *self.default_harness.lock().unwrap() = h.name.to_string();
-        self.toast(format!("New tabs run {}", h.manifest.label));
+        let label = if name == "auto" { "the detected agent or shell" } else { &kitchen_harness::get_or_err(name)?.manifest.label };
+        Settings::write_default_harness(&self.settings_path, name)?;
+        *self.default_harness.lock().unwrap() = name.to_string();
+        self.toast(format!("New tabs run {label}"));
         self.repaint();
         Ok(())
     }
 
     /// Who answers ⌘⇧A questions, with the harness new tabs run as the default.
-    pub fn ask_settings(&self) -> kitchen_core::ask::AskSettings {
-        kitchen_core::ask::AskSettings { default_harness: self.default_harness(), ..self.settings.ask() }
+    pub fn ask_settings(&self, host: &Host) -> kitchen_core::ask::AskSettings {
+        kitchen_core::ask::AskSettings { default_harness: self.preferred_harness(host).unwrap_or_default(), ..self.settings.ask() }
     }
 
     fn repaint(&self) {
@@ -1003,11 +1056,7 @@ impl Engine {
         if opts.harness.is_some() && !agent {
             bail!("--harness conflicts with --command and --no-agent");
         }
-        // The harness the tab's agent runs (checked before any worktree is made).
-        let harness = match agent {
-            true => Some(kitchen_harness::get_or_err(&opts.harness.clone().unwrap_or_else(|| self.default_harness()))?.name.to_string()),
-            false => None,
-        };
+        ensure!(agent || opts.task.is_none(), "a task needs an agent");
         // What names the tab when no title is given.
         let label = opts.task.as_deref().or(prompt).and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()));
         // Where a branch goes: a worktree named after it. `kitchen-*` names
@@ -1048,6 +1097,7 @@ impl Engine {
             .unwrap_or_else(|| "new tab".into());
         self.set_pending(ws_id, PendingTab { id: tab_id.clone(), title: pending_title, focus });
         let result = (|| -> Result<TabRow> {
+            let harness = self.preflight(&host, &opts)?;
             // New-branch tabs start from origin/<default> as the spare warmer
             // last fetched it (at most SPARE_REFRESH old, usually fresher:
             // opening ⌘T fetches), so they never wait on the network.
@@ -1105,29 +1155,30 @@ impl Engine {
                 branch: wt.branch,
                 tmux_session: session,
                 position: ws.tabs.iter().map(|t| t.row.position).max().unwrap_or(0) + 1,
-                harness: harness.clone(),
+                harness,
                 agent_session: None,
                 local_base,
             };
             let worktree = &row.worktree;
             let env = tab_env(&ws.row, &row, &host);
             let mut setup = None;
-            let command = if opts.no_agent {
-                None
-            } else if let Some(c) = opts.command.clone() {
-                Some(c)
-            } else {
-                let h = kitchen_harness::get_or_err(row.harness.as_deref().expect("an agent tab"))?;
+            let command = if let Some(name) = row.harness.as_deref() {
+                let h = kitchen_harness::get_or_err(name)?;
                 let first_message = match opts.task.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                     Some(task) => Some(plan::planning_prompt(&h.invoke_skill("low-level-plan"), task, &plan::plan_file_for(worktree, &tab_id))),
                     None => prompt.map(String::from),
                 };
-                self.wait_bootstrapped(&host)?;
                 let (cmd, prompt_setup) = agent_command(&host, &row, "", first_message.as_deref());
                 setup = prompt_setup;
                 Some(cmd)
+            } else {
+                opts.command.clone()
             };
-            Tmux::new(&host).new_session_with_setup(&row.tmux_session, worktree, &env, command.as_deref(), setup.as_deref())?;
+            Tmux::new(&host).new_session_with_setup(&row.tmux_session, worktree, &env, command.as_deref(), setup.as_deref())
+                .with_context(|| match row.branch.as_deref().filter(|_| !opts.main_checkout) {
+                    Some(branch) => format!("Checkout kept at {worktree}; reopen with kitchenctl tab new --branch {}", shell_quote(branch)),
+                    None => format!("Could not open a terminal in {worktree}"),
+                })?;
             self.fresh_sessions.lock().unwrap().insert(tab_id.clone());
             self.db().insert_tab(&row)?;
             Ok(row)
@@ -1969,8 +2020,13 @@ impl Engine {
         if open.is_empty() {
             bail!("no open plan comments to send");
         }
+        let (ws, tab) = self.find_tab(tab_id).context("no such tab")?;
+        ensure!(tab.row.has_agent(), "This is a shell tab. Plan comments remain saved locally.");
+        let host = ws.host();
+        let tmux = Tmux::new(&host);
+        ensure!(tmux.agent_running(&tab.row.tmux_session)?, "The agent isn't running. Plan comments remain saved locally.");
         let msg = plan::feedback_message(plan_path, &open);
-        self.send_text(tab_id, &msg, true)?;
+        tmux.send_text(&tab.row.tmux_session, &msg, true)?;
         let db = self.db();
         for c in &open {
             db.set_plan_comment_state(c.id, "sent")?;
@@ -2264,6 +2320,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn auto_uses_the_hosts_agent_but_never_discards_a_handoff() {
+        let engine = engine_with(&["w"]);
+        *engine.default_harness.lock().unwrap() = "auto".into();
+        let host = Host::Ssh("fixture".into());
+        let mut tools = kitchen_core::bootstrap::Tools { git: true, tmux: true, harnesses: vec![] };
+        engine.bootstrapped.0.lock().unwrap().insert(host.clone(), Ok(tools.clone()));
+        assert_eq!(engine.preflight(&host, &NewTab::default()).unwrap(), None);
+        let handoff = NewTab { prompt: Some("do work".into()), focus: Some(false), ..Default::default() };
+        assert!(engine.preflight(&host, &handoff).is_err());
+        tools.harnesses.push("opencode".into());
+        engine.bootstrapped.0.lock().unwrap().insert(host.clone(), Ok(tools));
+        assert_eq!(engine.preflight(&host, &handoff).unwrap().as_deref(), Some("opencode"));
+        assert_eq!(engine.ask_settings(&host).default_harness, "opencode");
+        assert_eq!(engine.preflight(&host, &NewTab { no_agent: true, ..Default::default() }).unwrap(), None);
+    }
+
     /// A closed tab comes back in its old place; one whose worktree a tab
     /// has open again is skipped (unless it is a read tab); other workspaces'
     /// closed tabs stay put.
@@ -2371,7 +2444,7 @@ mod tests {
         e.set_default_harness("opencode").unwrap();
         assert_eq!(e.default_harness(), "opencode");
         assert_eq!(Settings::load(&e.settings_path).0.default_harness, "opencode");
-        assert_eq!(e.ask_settings().default_harness, "opencode");
+        assert_eq!(e.ask_settings(&Host::Local).default_harness, "opencode");
         assert!(e.set_default_harness("nope").is_err());
         assert_eq!(e.default_harness(), "opencode");
         let _ = std::fs::remove_dir_all(e.settings_path.parent().unwrap());

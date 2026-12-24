@@ -252,10 +252,10 @@ pub enum TabCmd {
         #[arg(long)]
         title: Option<String>,
         /// Command typed into the new shell instead of the default agent.
-        #[arg(long, conflicts_with_all = ["prompt", "prompt_file"])]
+        #[arg(long, conflicts_with_all = ["prompt", "prompt_file", "task", "task_file"])]
         command: Option<String>,
         /// Start a plain shell, no agent.
-        #[arg(long, conflicts_with_all = ["prompt", "prompt_file"])]
+        #[arg(long, conflicts_with_all = ["prompt", "prompt_file", "task", "task_file"])]
         no_agent: bool,
         /// Harness to run in this tab (`claude`, `opencode`, …). Default: the one new tabs run (`kitchenctl harness list`).
         #[arg(long, conflicts_with_all = ["command", "no_agent"])]

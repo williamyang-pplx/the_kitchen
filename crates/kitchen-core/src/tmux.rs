@@ -54,7 +54,7 @@ impl<'a> Tmux<'a> {
         if let Some(setup) = setup {
             script = format!("{setup} || exit 21\n{script}");
         }
-        self.host.sh_ok(&script, None).map(|_| ())
+        self.host.sh(&script, None)?.into_result("start tmux session").map(|_| ())
     }
 
     /// Make sure session `name` exists, recreating it in `cwd` when it died
@@ -98,6 +98,19 @@ impl<'a> Tmux<'a> {
     /// Send tmux key names (`Enter`, `C-c`, `Escape`, `Up`, ...).
     pub fn send_keys(&self, name: &str, keys: &[&str]) -> Result<()> {
         self.run_call(&send_keys_call(name, keys)).map(|_| ())
+    }
+
+    /// Check the foreground pane before submitting plan feedback. Older
+    /// sessions predate the marker, so only accept known agents there.
+    pub fn agent_running(&self, session: &str) -> Result<bool> {
+        let pane = self.host.run_ok(&[TMUX[0], TMUX[1], TMUX[2], "display-message", "-p", "-t", session,
+            "#{@kitchen_agent}:#{pane_current_command}"], None)?;
+        let (state, cmd) = pane.trim().split_once(':').unwrap_or_default();
+        Ok(match state {
+            "running" => !matches!(cmd.trim_start_matches('-'), "sh" | "bash" | "zsh" | "fish" | "dash" | "nu" | ""),
+            "" => matches!(cmd, "claude" | "opencode" | "node" | "bun"),
+            _ => false,
+        })
     }
 
     /// Visible screen (and optionally `scrollback` lines of history) as text.

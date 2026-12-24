@@ -4,7 +4,6 @@
 
 use std::ffi::OsString;
 use std::io::Write as _;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -12,7 +11,15 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::cli::HarnessCmd;
 
-/// Run it; `start` exec's start.sh and returns only on failure.
+/// Mark only this pane, so plan feedback never targets a shell after an agent exits.
+fn mark_pane(state: &str) {
+    if let Some(pane) = std::env::var_os("TMUX_PANE") {
+        let _ = Command::new("tmux").args(["set-option", "-p", "-t"]).arg(pane)
+            .args(["@kitchen_agent", state]).stderr(Stdio::null()).status();
+    }
+}
+
+/// Run the harness in the foreground and report startup failures to the tab.
 pub fn run(cmd: &HarnessCmd) -> Result<ExitCode> {
     let name = match cmd {
         HarnessCmd::Start { harness, .. } | HarnessCmd::Ask { harness, .. } => harness,
@@ -29,7 +36,19 @@ pub fn run(cmd: &HarnessCmd) -> Result<ExitCode> {
             set_or_remove(&mut c, "KITCHEN_RESUME", resume.as_deref());
             set_or_remove(&mut c, "KITCHEN_CONTINUE", continue_newest.then_some("1"));
             set_or_remove(&mut c, "KITCHEN_PROMPT_FILE", prompt_file.as_deref());
-            Err(c.exec()).context("start.sh")
+            mark_pane("running");
+            let result = c.status();
+            mark_pane("exited");
+            let status = result.context("start.sh")?;
+            if !status.success() {
+                let mut body = format!("{} exited ({status})", h.manifest.label);
+                if let Some(path) = prompt_file.as_ref().map(Path::new).filter(|p| p.exists()) {
+                    body.push_str(&format!(". Prompt saved at {}", path.display()));
+                }
+                eprintln!("{body}");
+                let _ = crate::client::call(&kitchen_proto::default_socket_path(), "notify", serde_json::json!({"title":"Agent stopped", "body":body}));
+            }
+            Ok(ExitCode::from(status.code().and_then(|n| u8::try_from(n).ok()).unwrap_or(1)))
         }
         HarnessCmd::List | HarnessCmd::Use { .. } => unreachable!("handled above"),
         HarnessCmd::Ask { thread, worktree, session, model, follow_up, close, .. } => {

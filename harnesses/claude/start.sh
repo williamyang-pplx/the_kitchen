@@ -17,7 +17,9 @@ elif [ -n "$KITCHEN_CONTINUE" ]; then
 fi
 if [ -n "$KITCHEN_PROMPT_FILE" ]; then
   first=$(cat "$KITCHEN_PROMPT_FILE")
-  rm -f "$KITCHEN_PROMPT_FILE"
   set -- "$@" "$first"
+  claude "$@"
+  rm -f "$KITCHEN_PROMPT_FILE"
+else
+  exec claude "$@"
 fi
-exec claude "$@"
