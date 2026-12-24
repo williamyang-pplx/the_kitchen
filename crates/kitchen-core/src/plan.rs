@@ -1,7 +1,7 @@
 //! The planning phase of a tab.
 //!
-//! Before implementing, the tab's agent runs the `low-level-plan` skill and
-//! writes the plan to a markdown file in the worktree. William comments on
+//! Before implementing, the tab's agent writes its plan (optionally using
+//! a configured skill) to a markdown file in the worktree. The user comments on
 //! it inline in the plan reviewer; the comments go back to the agent as one
 //! message, the agent revises the file, and the loop repeats.
 
@@ -67,19 +67,18 @@ pub fn shows_on(c: &PlanComment, plan: &PlanDoc) -> bool {
         && !(c.state == "resolved" && c.resolved_at.is_some_and(|t| plan.modified > t))
 }
 
-/// Instructions typed into a fresh tab's agent to start planning: the
-/// low-level-plan skill, invoked the harness's way (`invoke` is e.g.
-/// "/low-level-plan "), then the kitchen workflow.
+/// `invoke` is empty for a plain planning request, or the harness's skill prefix and name.
 pub fn planning_prompt(invoke: &str, task: &str, plan_file: &str) -> String {
+    let start = if invoke.is_empty() { "Plan this task: " } else { invoke };
     format!(
-        "{invoke}{task}\n\n\
-         Kitchen workflow: this tab is a dedicated worktree for one PR. First produce the \
-         low-level plan (no implementation yet). Write the complete plan as markdown to \
+        "{start}{task}\n\n\
+         Kitchen workflow: analyze the relevant code and propose changes and tests. \
+         Do not implement yet. Write the complete plan as Markdown to \
          {plan_file} (create the directory if needed) and keep that file updated after every \
-         revision — William reviews it in the kitchen plan viewer and leaves inline comments. \
+         revision — the user reviews it in the kitchen plan viewer and leaves inline comments. \
          When you finish a revision run `kitchenctl plan ready`. When comments arrive, read them \
          with `kitchenctl plan comments`, revise {plan_file}, then mark each handled comment with \
-         `kitchenctl plan resolve <id>`. Do not implement until William approves the plan."
+         `kitchenctl plan resolve <id>`. Do not implement until the user approves the plan."
     )
 }
 
@@ -114,7 +113,7 @@ pub fn reanchor(comments: &[PlanComment], text: &str) -> Vec<(i64, i64)> {
 /// One message carrying every open comment, sent to the tab's agent.
 pub fn feedback_message(plan_file: &str, comments: &[&PlanComment]) -> String {
     let mut s = format!(
-        "William left {} comment(s) on the plan in {plan_file}. Revise the plan to address each one, \
+        "The user left {} comment(s) on the plan in {plan_file}. Revise the plan to address each one, \
          keep item IDs stable, rewrite the file, then run `kitchenctl plan resolve <id>` for each \
          comment you addressed and `kitchenctl plan ready` when done.\n",
         comments.len()
@@ -153,6 +152,16 @@ mod tests {
         let text = "# Plan\nnew line\n## F1\nbody\n## F2\n";
         let comments = vec![pc(1, 2, "## F1"), pc(2, 1, "# Plan"), pc(3, 3, "gone")];
         assert_eq!(reanchor(&comments, text), vec![(1, 3)]);
+    }
+
+    #[test]
+    fn plan_with_or_without_a_skill() {
+        for (invoke, start) in [("", "Plan this task: "), ("/design ", "/design "), ("Use the skill design ", "Use the skill design ")] {
+            let message = planning_prompt(invoke, "fix startup", "/project/plan.md");
+            assert!(message.starts_with(&format!("{start}fix startup\n")));
+            assert!(message.contains("/project/plan.md") && message.contains("kitchenctl plan ready"));
+            assert!(!message.contains("William") && !message.contains("low-level-plan"));
+        }
     }
 
     #[test]

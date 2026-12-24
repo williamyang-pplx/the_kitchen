@@ -1165,7 +1165,11 @@ impl Engine {
             let command = if let Some(name) = row.harness.as_deref() {
                 let h = kitchen_harness::get_or_err(name)?;
                 let first_message = match opts.task.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                    Some(task) => Some(plan::planning_prompt(&h.invoke_skill("low-level-plan"), task, &plan::plan_file_for(worktree, &tab_id))),
+                    Some(task) => {
+                        let skill = settings.planning_skill.trim();
+                        let invoke = if skill.is_empty() { String::new() } else { h.invoke_skill(skill) };
+                        Some(plan::planning_prompt(&invoke, task, &row.plan_file()))
+                    }
                     None => prompt.map(String::from),
                 };
                 let (cmd, prompt_setup) = agent_command(&host, &row, "", first_message.as_deref());

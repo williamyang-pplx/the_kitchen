@@ -15,6 +15,8 @@ pub struct Settings {
     /// Harness new tabs start (`harnesses/<name>`; the planning prompt is
     /// appended), unless `--harness` says otherwise.
     pub default_harness: String,
+    /// Optional harness skill to prepend to --task. Empty uses the built-in prompt.
+    pub planning_skill: String,
     /// Per-harness settings (`[harnesses.<name>]`).
     pub harnesses: HashMap<String, HarnessSettings>,
     /// Local dotfiles checkout; skills are symlinked from here.
@@ -48,6 +50,7 @@ impl Default for Settings {
         Self {
             branch_prefix: "william/".into(),
             default_harness: "claude".into(),
+            planning_skill: "low-level-plan".into(),
             harnesses: HashMap::new(),
             dotfiles_local: format!("{home}/Documents/dotfiles"),
             dotfiles_remote_url: "https://github.com/williamyang-pplx/dotfiles".into(),

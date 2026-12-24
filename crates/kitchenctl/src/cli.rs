@@ -227,7 +227,7 @@ pub enum TabCmd {
     },
     /// Open a tab in its own worktree, on a new branch off the latest origin
     /// or on --branch (or a read tab with --read); with --task the agent starts
-    /// planning (/low-level-plan), with --prompt it starts on that message.
+    /// planning (optionally using planning_skill), with --prompt it starts on that message.
     #[command(after_help = "Examples:\n  kitchenctl tab new --task \"AI-9586: retry judge calls\"\n  \
         kitchenctl tab new --title \"retry judge calls\" --prompt-file part-2.md --no-focus\n  \
         kitchenctl tab new --read --prompt \"Why does the relay drop on sleep?\"\n  \
@@ -495,12 +495,12 @@ pub enum PlanCmd {
         #[command(flatten)]
         target: TabTarget,
     },
-    /// Tell William a plan revision is ready (reloads the reviewer, notifies).
+    /// Tell the user a plan revision is ready (reloads the reviewer, notifies).
     Ready {
         #[command(flatten)]
         target: TabTarget,
     },
-    /// List William's comments on the plan (unresolved by default).
+    /// List comments on the plan (unresolved by default).
     Comments {
         /// Include resolved comments.
         #[arg(long)]

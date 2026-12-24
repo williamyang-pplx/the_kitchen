@@ -37,6 +37,15 @@ fn provision(host: &Host, opts: &Options, warnings: &mut Vec<String>) -> Result<
         }
     };
     anyhow::ensure!(host.is_dir(&dir), "no dotfiles checkout at {dir}");
+    let instructions = format!("{dir}/kitchen/instructions.md");
+    if host.exists(&instructions) {
+        let dest = if host.is_local() {
+            shell_quote(&kitchen_proto::state_dir().join("instructions.md").display().to_string())
+        } else {
+            "\"$HOME/.kitchen/instructions.md\"".to_string()
+        };
+        host.sh_ok(&format!("if [ ! -e {dest} ] && [ ! -L {dest} ]; then ln -s {} {dest}; fi", shell_quote(&instructions)), None)?;
+    }
     link_skills(host, &dir, warnings)?;
     if host.exists(&format!("{dir}/bazelrc")) {
         import_bazelrc(host, &dir, warnings)?;

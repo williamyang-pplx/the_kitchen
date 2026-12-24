@@ -48,10 +48,20 @@ fn main() -> ExitCode {
             }
         }
         Call::Guide => {
+            let mut guide = GUIDE.to_string();
+            let path = kitchen_proto::state_dir().join("instructions.md");
+            match std::fs::read_to_string(&path) {
+                Ok(extra) if !extra.trim().is_empty() => {
+                    guide.push_str("\n## Personal instructions\n\n");
+                    guide.push_str(&extra);
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("{}: {e}", path.display()),
+                _ => {}
+            }
             if cli.json {
-                println!("{}", json!({"topic": "kitchen", "format": "markdown", "content": GUIDE}));
+                println!("{}", json!({"topic": "kitchen", "format": "markdown", "content": guide}));
             } else {
-                print!("{GUIDE}");
+                print!("{guide}");
             }
             ExitCode::SUCCESS
         }

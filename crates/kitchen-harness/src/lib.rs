@@ -16,9 +16,9 @@ use serde::Deserialize;
 include!(concat!(env!("OUT_DIR"), "/harnesses.rs"));
 
 /// Put before the first ⌘⇧A question asked in a fork of the tab agent's session.
-pub const SIDE_QUESTION: &str = "[A side question from William, asked in a fork of this session from \
-    the kitchen's viewer. Only your replies reach him, shown under the lines he asks about; \
-    your session will not see them. He may ask follow-ups here. Answer the question, then stop: \
+pub const SIDE_QUESTION: &str = "[A side question from the user, asked in a fork of this session from \
+    the kitchen's viewer. Your replies appear under the selected lines; \
+    the original session will not see them. The user may ask follow-ups here. Answer the question, then stop: \
     do not go on with your task, and do not change any files.]\n\n";
 
 /// A harness's `harness.toml`.

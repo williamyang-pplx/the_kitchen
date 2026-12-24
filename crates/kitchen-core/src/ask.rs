@@ -163,7 +163,7 @@ pub struct PlanQuestion<'a> {
 
 pub fn build_plan_prompt(q: &PlanQuestion) -> String {
     question_prompt(
-        &format!("William is reviewing an implementation plan an agent wrote, `{}`, and asks a question about {}", q.path, lines(q.first, q.last)),
+        &format!("A developer is reviewing an implementation plan an agent wrote, `{}`, and asks a question about {}", q.path, lines(q.first, q.last)),
         q.quote,
         q.text,
         "If you wrote the plan, say why it says what it says. You may read files of the repository if the answer needs them; do not change anything.",
