@@ -1,107 +1,101 @@
-# Writing kitchen plugins
+# Kitchen plugins
 
-A plugin is a folder of Lua. It can add commands, keybindings, viewer
-diagnostics/highlights and `gd`/`gr` answers, and run any program — one-shot
-or long-running (a language server) — locally or on the tab's devbox.
-Why it works this way: [Design notes](#design-notes).
+Plugins add commands, shortcuts, viewer content and background jobs. The Lua runtime runs on the Mac.
+A plugin can run programs on the Mac or on a workspace host. Install only plugins you trust.
+See [repository plugins](#repository-plugins), [the Lua API](#api-level-21) or [design notes](#design-notes).
 
 ## Quick start
 
-Fresh installs have an empty `~/.kitchen/plugins/`. From the source checkout,
-install just one example with `cp -R plugins/markdown ~/.kitchen/plugins/`
-if that name is free. Or create the two files below. Only install plugins you
-trust: they can run programs locally and on remote hosts.
+A fresh install has no plugins. To try Markdown preview, run these commands from the Kitchen source directory on the Mac.
+If `~/.kitchen/plugins/markdown` already exists, skip the copy.
 
+```sh
+mkdir -p ~/.kitchen/plugins
+cp -R plugins/markdown ~/.kitchen/plugins/
+kitchenctl plugin reload markdown
+kitchenctl plugin list
 ```
-~/.kitchen/plugins/hello/plugin.toml
-~/.kitchen/plugins/hello/init.lua
-```
+
+Open a Markdown file in the viewer. Press **⌘⇧V** to switch between source and preview.
+A copy stays independent of the source checkout. A symlink receives changes from its target and requires that directory to stay in place.
+
+### Write your first command
+
+Create `~/.kitchen/plugins/hello/` on the Mac. The directory name supplies the command prefix.
+Save this file as `plugin.toml`:
 
 ```toml
 name = "hello"
 description = "says hi"
-api = 3
-filetypes = []          # file events only for these extensions ([] = all)
+api = 21
+filetypes = []          # [] accepts file events for all extensions
 [config]
 greeting = "hi"
 ```
 
+Save this file as `init.lua` in the same directory:
+
 ```lua
 kitchen.command("greet", function(ctx)
-  kitchen.notify(kitchen.config.greeting .. " from " .. (ctx.viewer and ctx.viewer.path or ctx.worktree or "Kitchen"))
+  local where = ctx.viewer and ctx.viewer.path or ctx.worktree or "Kitchen"
+  local message = kitchen.config.greeting .. " from " .. where
+  print(message)
+  kitchen.notify(message)
 end, { desc = "say hi" })
-kitchen.keymap("cmd+shift+y", "hello.greet")        -- anywhere
+kitchen.keymap("cmd+shift+u", "hello.greet")        -- anywhere
 kitchen.keymap("viewer", "<leader>g", "hello.greet") -- viewer normal mode: <leader>g
 ```
 
-Save and it's live: plugins reload when `plugin.toml` or any `*.lua` changes.
-Run commands from **⌘⇧P** (command palette), their keys, or
-`kitchenctl plugin run hello.greet`. `print()` and errors go to
-`~/.kitchen/logs/plugins/hello.log` (`kitchenctl plugin logs hello`).
+From a terminal on the Mac, run:
 
-Examples in the repo's `plugins/`: `ruff` (Python lint), `python` (`gd`/`gr`
-via the ty language server), `github` (PR review via ⌘⇧P),
-`markdown` (⌘⇧V renders `.md` files in the viewer), `todo` (highlights), `prune-worktrees` (a
-`kitchen.every` timer; removes worktrees with no tab or tmux pane that were
-untouched for `idle_hours`, 6 by default), `bazel-cache` (keeps the Bazel
-caches on each workspace's host under `max_gb`, or above `min_free_percent` free, evicting
-down to `target_gb`; the output bases of removed worktrees always go),
-`dashboard` (worktrees, disk and RAM on the dashboard), `download` (a
-`remote = true` command: a devbox tab runs `kitchenctl plugin run
-download.pull` and its `~/outbox/` is rsynced to `~/Downloads/devbox/<host>/`
-on the mac) and `mcp-token-sync` (empty server list by default; Slack uses
-`kitchenctl slack read-thread` instead. Every 5 minutes, copies the mac's MCP
-OAuth tokens for the `servers` it lists, without refresh tokens, into
-`~/.claude/.credentials.json` on every devbox with an open workspace, and
-clears those servers from Claude's needs-auth cache there; a newly opened
-devbox workspace is pushed to within 10 seconds; Claude on the mac stays the
-only one that refreshes) and `cli-token-sync` (every 5 minutes,
-refreshes the mac's logins of OAuth CLIs when a token has 15 minutes or less
-left (12 hours for Serval), the way each CLI does it, but not while the mac is
-in a dark wake (asleep, awake for seconds), when a refresh's answer can be lost
-and the login with it, and copies their access tokens, without
-refresh tokens, to every devbox with an open workspace; a box's own refresh
-token stays. Each CLI is a source in `lua/sources/`: `shipyard`
-(`bin/shipyard`'s Okta login in `tokens.json`, into
-`~/.config/shipyard/tokens.json` on the box; warns 7 days before the 90-day
-login ends), `buildkite` (`bin/bk`'s login in the mac's keychain, into
-bk's `/dev/shm` store on the box, which a box restart wipes) and `serval` (the
-active profile of `serval login`, in `~/Library/Application Support/serval`,
-into `~/.config/serval/profiles/<profile>.json` on the box). `teammates`
-lets Perplexity Teammates and Computer start, message, read and question
-kitchen sessions through a broker: a python bridge (`bin/bridge.py`)
-long-polls it, and each session's state changes and turn-end replies go
-back. It is off until `broker_url` is set; teammates see only the
-`workspaces` it lists, and `teammates.share` lets them send to one of your
-tabs. A kitchen agent writes to a teammate by putting the text in
-`.kitchen/tabs/<tab>/teammates/outbox/` and running `kitchenctl plugin run
-teammates.send` (a `remote = true` command, so it works on a devbox too); each
-workspace's dashboard shows the broker link and its teammate sessions. The protocol, the skill teammates read and a stub broker are in
-`plugins/teammates/`. While the Mac is awake,
-`llm-gateway` checks Services every minute and resumes paused devboxes, even
-those paused manually. To keep a devbox paused, move all its workspaces out
-of Services first (`kitchenctl workspace service -w <workspace> --off`).
-Only the configured gateway devbox (`box`) runs `llm-api-wire-gateway` from
-agi. The plugin starts it in tmux when `/health` doesn't answer. On the Mac
-and each other running devbox with a workspace, the plugin keeps a
-`devbox forward <box> <port>` in tmux and a copy of the gateway's token. The
-forwards are ssh connections into the box, so they also keep it from pausing
-for idleness. Only `scripts/install.sh --with-plugins` links the full set,
-including automatic worktree deletion and login synchronization. It preserves
-existing plugins and respects `.skip-<name>` files. It links `ruff`, `python`, `todo`, `github`,
-`markdown`, `prune-worktrees`, `bazel-cache`, `dashboard`, `download`,
-`mcp-token-sync`, `cli-token-sync`, `teammates`, `llm-gateway` and
-`computer-dispatch` into `~/.kitchen/plugins/`.
+```sh
+kitchenctl plugin reload hello
+kitchenctl plugin list
+kitchenctl plugin run hello.greet
+kitchenctl plugin logs hello
+```
 
-[Computer dispatch](../plugins/computer-dispatch/README.md) reads a private
-Computer Project from the Mac and opens agent tabs in allowed workspaces.
-It stays off until configured. It needs no Slack app and sends no replies.
+Look for `hello.greet` in **⌘⇧P** and a message in the status bar.
+`print()` and errors go to `~/.kitchen/logs/plugins/hello.log`. The command runs asynchronously.
+Kitchen watches `plugin.toml` and Lua files. To uninstall a plugin, move its directory or symlink out of `~/.kitchen/plugins/`.
+
+## Repository plugins
+
+Install individual plugins with the quick start above. `scripts/install.sh --with-plugins` links the entire collection into `~/.kitchen/plugins/`.
+It preserves existing entries and skips names with a `.skip-<name>` file in that directory.
+A normal upgrade keeps existing links. The full collection includes automatic cleanup and login synchronization.
+
+| Plugin | What it does |
+|---|---|
+| [markdown](../plugins/markdown/plugin.toml) | Adds Markdown preview on **⌘⇧V**. |
+| [todo](../plugins/todo/plugin.toml) | Highlights markers such as `TODO` and `FIXME`. |
+| [ruff](../plugins/ruff/plugin.toml) | Runs Ruff on the file host for Python diagnostics. |
+| [python](../plugins/python/plugin.toml) | Provides Python definitions and references through a language server. The default is ty. `build_venv` can run `uv sync`. |
+| [github](integrations.md#github-review) | Adds PR review, labels, conversations and review comments. Requires `gh` on the Mac. |
+| [dashboard](../plugins/dashboard/plugin.toml) | Shows worktree counts, disk space and memory on **⌘D**. |
+| [download](../plugins/download/plugin.toml) | Run `kitchenctl plugin run download.pull` in a remote tab. It moves files from `~/outbox/` to `~/Downloads/devbox/<host>/` on the Mac with rsync. |
+| [prune-worktrees](../plugins/prune-worktrees/plugin.toml) | Force-removes eligible idle worktrees, including uncommitted changes. The default idle period is six hours. This can affect worktrees created outside Kitchen. |
+| [bazel-cache](../plugins/bazel-cache/plugin.toml) | Removes unused output bases and evicts cache entries under `~/bazel-cache` according to disk and size limits. |
+| [mcp-token-sync](../plugins/mcp-token-sync/plugin.toml) | Copies configured MCP access tokens to each SSH host with an open workspace. The server list starts empty. |
+| [cli-token-sync](../plugins/cli-token-sync/plugin.toml) | Refreshes Shipyard, Buildkite and Serval logins on the Mac. Copies access tokens to all open SSH hosts every five minutes. |
+| [llm-gateway](../plugins/llm-gateway/plugin.toml) | Uses the Perplexity devbox CLI to resume Services hosts, maintain gateway forwards and copy the gateway token. |
+| [teammates](../plugins/teammates/PROTOCOL.md) | Connects selected workspaces to a broker. Requires `broker_url` and a workspace list. |
+| [computer-dispatch](../plugins/computer-dispatch/README.md) | Starts tabs from a private Computer Project. Requires a project, owner and workspace list. |
+
+The sync plugins leave refresh tokens on the Mac. They also check for new hosts every ten seconds after startup.
+The gateway plugin can resume a manually paused devbox. To keep it paused, remove all its workspaces from Services first.
+Use `kitchenctl workspace service --workspace NAME --off` for each workspace.
 
 ## Configuration
 
-`~/.kitchen/plugins.toml` overrides a plugin's `[config]` and can disable it:
+In `~/.kitchen/plugins.toml` on the Mac, use a section named after the plugin directory.
+Each entry overrides a manifest `[config]` key. `enabled = false` disables the plugin.
+After you change this file, run `kitchenctl plugin reload NAME` on the Mac. For example, reload `hello` to change its greeting:
 
 ```toml
+[hello]
+greeting = "Welcome"
+
 [ruff]
 select = "B,UP"
 [todo]
@@ -113,7 +107,7 @@ enabled = false
 A manifest's `api = N` is the level it needs: a kitchen with a lower level
 refuses the plugin (logged).
 Besides `kitchen.lint` and `kitchen.lsp` (below), `require("kitchen.util")`
-has the helpers the bundled plugins share (`q` shell quoting, `shell_path`,
+has the helpers the repository plugins share (`q` shell quoting, `shell_path`,
 `human`, `basename`, `sh`, `why`, `why_with_stdout`, `hosts`, `warner` for
 warnings that stand across timer runs, `in_dark_wake`, `push_hosts`, and
 `schedule` / `sync_schedule` for a `pass` timer with a `run` command); see
@@ -126,6 +120,7 @@ kitchen.on("file_opened", function(ev) end)   -- the viewer loaded a file
 kitchen.on("file_changed", function(ev) end)  -- …and it changed on disk since
 kitchen.on("stop", function() end)            -- before a reload or stop kills its processes
 kitchen.on("open", function(ev) end)          -- a link typed into ⌘⇧P (see Views)
+kitchen.on("views", function(ev) end)         -- the tab requests its view menu (see Views)
 kitchen.on("comment", function(ev) end)       -- ⌘M … ⌘Enter in the viewer (see Comments)
 kitchen.on("dashboard", function(ev) end)     -- a dashboard was shown / hidden (see Dashboard)
 kitchen.on("conversation", function(ev) end)  -- a PR's description or comments was shown / hidden (see Conversation)
@@ -133,22 +128,24 @@ kitchen.on("react", function(ev) end)         -- a reaction picked on a comment 
 kitchen.on("resolve", function(ev) end)       -- x / u on a highlighted review thread (see Comments)
 ```
 
-`ev.file = {host, worktree, path, abs}` identifies the file (pass it back to
-`diagnostics.set`); `ev.filetype` (extension), `ev.version` (content hash),
-`ev.text()` (contents; nil above 2 MB). Only files matching the manifest's
-`filetypes` are sent. After a reload, the files viewers hold (the
-newest 64) are sent again with `ev.replay = true`: their text may be older than
-the file on disk.
+For `file_opened` and `file_changed`, `ev.file` contains `host`, `worktree`, `path` and `abs`.
+Pass `ev.file` to `kitchen.diagnostics.set`. `ev.filetype` is the extension and `ev.version` is the content hash.
+`ev.text()` returns the file contents or `nil` above 2 MiB. The manifest's `filetypes` filter applies to file events.
+After a reload, Kitchen replays up to 64 recent files with `ev.replay = true`. The cached text can differ from disk.
 
 ### Commands and keys
 
 ```lua
-kitchen.command(name, fn(ctx), { desc = "…", remote = false })  -- → "<plugin>.<name>"
-kitchen.keymap("cmd+shift+y", target, { when = "viewer" })
+local target = kitchen.command("show", function(ctx)
+  if ctx.viewer and ctx.viewer.path then kitchen.notify(ctx.viewer.path) end
+end, { desc = "Show the viewer path", remote = false })
+kitchen.keymap("cmd+shift+e", target, { when = "viewer" })
 kitchen.keymap("viewer", "<leader>xy", target)   -- <leader> then 1–3 keys, viewer normal mode
 ```
 
-`target` is a command name. `ctx = {workspace, tab, host, worktree, viewer =
+`target` is a command name. A CLI call does not supply `ctx.viewer`.
+Without an active tab, other context fields can also be absent. Check them before use.
+`ctx = {workspace, tab, host, worktree, viewer =
 {path, file, worktree, line, col, menu}}`: `file` is `{host, worktree, path,
 abs}` like `ev.file`, `worktree` the one the viewer shows (a PR's, after
 `kitchen.view`), and `col` the 1-based character of the raw line where the
@@ -213,13 +210,13 @@ kitchen.highlights.clear(file_or_nil)
 ```lua
 kitchen.run({ cmd = {"ruff", "check", "-"}, host = ev.file.host, cwd = ev.file.worktree,
               stdin = ev.text(), timeout = 30 }, function(res) end)
-local res = kitchen.run_sync({ sh = "git log -1 --format=%s", cwd = ctx.worktree })
+local res = kitchen.run_sync({ sh = "git log -1 --format=%s", host = ctx.host, cwd = ctx.worktree })
 -- res = {code, stdout, stderr, timed_out}
 ```
 
-`host` is `"local"` or the devbox alias (`ev.file.host`, `ctx.host`); remote
-jobs run over the workspace's ssh connection. `sh = "…"` runs a shell
-script. A timeout kills the job. Results that arrive after a reload are
+`host` defaults to `"local"`. Use `ev.file.host` or `ctx.host` for a workspace job.
+Remote jobs use SSH. `sh = "…"` runs a shell script. Prefer `cmd` for separate arguments.
+The default timeout is 30 seconds. A timeout kills the job. Results that arrive after a reload are
 dropped. Non-interactive ssh shells have a minimal PATH — prefer
 `sh = 'export PATH="$HOME/.local/bin:$PATH"; …'`.
 
@@ -312,8 +309,18 @@ and restarts one, once it isn't answering a `gd` / `gr`. See `plugins/python/ini
 
 ```lua
 require("kitchen.lint").define {
-  sh = function(ev) return "ruff check --output-format=json --stdin-filename " .. ev.file.path .. " -" end,
-  parse = function(res, ev) return { {line=…, col=…, message=…, severity=…} } end,
+  sh = function(ev)
+    return "ruff check --output-format=json --stdin-filename " .. require("kitchen.util").q(ev.file.path) .. " -"
+  end,
+  parse = function(res)
+    if res.code > 1 or res.timed_out then return nil end
+    local items = {}
+    for _, issue in ipairs(kitchen.json.decode(res.stdout)) do
+      table.insert(items, { line = issue.location.row, col = issue.location.column,
+                            message = issue.message, severity = "warning" })
+    end
+    return items
+  end,
 }
 ```
 
@@ -324,7 +331,8 @@ superseded versions are dropped. See `plugins/ruff/init.lua`.
 ### Views
 
 ```lua
-kitchen.on("open", function(ev)   -- ev = the command ctx of the tab, plus `text`
+kitchen.on("open", function(ev)   -- command context plus `text`
+  if not ev.tab or ev.text ~= "owner/repo#12" then return end
   kitchen.view {
     tab = ev.tab,
     rev = "refs/kitchen/pr/12",  -- checked out detached in <repo>-kitchen-pr-12 (no tab, no agent)
@@ -337,13 +345,15 @@ kitchen.on("open", function(ev)   -- ev = the command ctx of the tab, plus `text
     },
   }
 end)
-kitchen.view { tab = ctx.tab }   -- back to the tab's own worktree
+kitchen.command("own_changes", function(ctx)
+  if ctx.tab then kitchen.view { tab = ctx.tab } end
+end)
 ```
 
 A link (a URL or `owner/repo#N`) typed into ⌘⇧P goes to every plugin's
 `open` handler; the one that recognises it calls `kitchen.view` (the rest
-return). Fetch and checkout run in one round trip on the workspace's host (a
-new worktree takes over a spare); the tab's viewer then shows that worktree,
+return). Fetch and checkout run in one round trip on the workspace host.
+With `large_repo_optimizations = true`, a new checkout can reuse a spare. The viewer shows that worktree,
 with `ctx.viewer.worktree` set to it. With `have` (the commits GitHub
 reports for the PR's head and base), the fetch is skipped when they are
 already there, so going back to a PR that hasn't moved costs no round trip
@@ -356,16 +366,16 @@ kitchen.on("views", function(ev)   -- ⌥S: the tab's command ctx, plus ev.prs (
   kitchen.views {
     tab = ev.tab,
     entries = {
-      { section = "main ← william/a", label = "#12 add retries", detail = "1/2", state = "merged",
-        view = { rev = "refs/kitchen/pr/12", name = "kitchen-pr-12", fetch = { … }, base = "origin/main" } },
-      { section = "main ← william/a", label = "#13 use them", detail = "2/2 · live", state = "open", approved = true,
-        reviewers = { { state = "waiting", name = "pplx_aster", team = true, status = "requested", members = { "Paul Fryzel", "@max" } },
+      { section = "main ← feature/search", label = "#12 add retries", detail = "1/2", state = "merged",
+        view = { rev = "refs/kitchen/pr/12", name = "kitchen-pr-12", fetch = { "+refs/pull/12/head:refs/kitchen/pr/12" }, base = "origin/main" } },
+      { section = "main ← feature/search", label = "#13 use them", detail = "2/2 · live", state = "open", approved = true,
+        reviewers = { { state = "waiting", name = "search", team = true, status = "requested", members = { "@alex", "@max" } },
                       { state = "done", name = "@al", status = "approved" } },
         gates = { { state = "failed", label = "atlantis/apply-gate", note = "…still need a confirmed successful apply." } },
         labels = { { name = "run-ci", color = "#0e8a16", description = "Override the deep-stack CI skip" } },
         comments = { { path = "src/retry.py", count = 2 } },
         description = "# use them\n\n…",
-        view = { base = "origin/william/a" } },   -- no rev: the tab's own worktree
+        view = { base = "origin/feature/search" } },   -- no rev: the tab's own worktree
     },
   }
 end)
@@ -400,9 +410,8 @@ opens, when it shows a view the menu lacks, and every 15 s while it shows a
 PR and the kitchen has focus, every 2 minutes otherwise), so these
 keep up without ⌥S. Rows with the same `section` go together under that header. The kitchen adds a last row for the tab's
 worktree against its diff base, unless an entry already shows exactly that.
-Picking a row shows it. While its tab is selected, every row is checked out
-and loaded off screen, one at a time, so a pick comes from the viewer cache
-at once. With `have`, a row whose head commit differs from what its viewer
+Picking a row shows it. Kitchen preloads open PRs one at a time for the selected tab.
+Closed and merged PRs load on demand. With `have`, a row whose head commit differs from what its viewer
 shows is checked out again and its viewer rebuilt off screen, replacing the
 one on screen once loaded; without it, a pick refreshes the row's checkout
 behind it.
@@ -441,8 +450,8 @@ end)
   `reply_to` is that id. The plugin posts it and sets the comments again
   (show a faded "posting…" item meanwhile, and keep a failed one visible so
   the text isn't lost). With no handler, ⌘M says so.
-* `kitchen.workspaces()` returns the workspaces (and their tabs) as in the
-  `open` event, e.g. to find the tab a file's worktree belongs to.
+* `kitchen.workspaces()` returns the same workspace and tab data as `kitchenctl --json workspace list`.
+  Use it to find the tab for a worktree.
 * `plugins/github` uses this for PR review comments (stored on GitHub).
 * With an `author`, a comment is drawn as a GitHub-style thread card
   instead (see Cards): `heading` ("Comment on lines +40 to +41") and
@@ -510,8 +519,8 @@ kitchen.on("conversation", function(ev) end)   -- ev = { host, worktree, tab, op
 ### Cards
 
 ```lua
--- On a comment, each reply, and a conversation entry:
-{ author = { name = "al", avatar = "https://avatars.githubusercontent.com/u/1?s=80", bot = false },
+-- Fields for a comment, reply or conversation entry:
+local post = { author = { name = "al", avatar = "https://avatars.githubusercontent.com/u/1?s=80", bot = false },
   at = "2026-12-04T12:03:00Z", verb = "commented",
   labels = { { text = "Member" }, { text = "plan ready", tone = "success" } },   -- tone: accent, success, attention, danger
   reactions = { { emoji = "👍", key = "THUMBS_UP", mine = true } },        -- only those someone gave
@@ -519,7 +528,7 @@ kitchen.on("conversation", function(ev) end)   -- ev = { host, worktree, tab, op
   url = "https://github.com/o/r/pull/1#discussion_r1" }     -- what yy copies
 -- A conversation entry only:  review = "approved" | "changes_requested" | "commented" | "dismissed"
 
-kitchen.reactions({ { emoji = "👍", key = "THUMBS_UP" }, … })   -- what a card's smiley offers
+kitchen.reactions({ { emoji = "👍", key = "THUMBS_UP" } })   -- what a card's smiley offers
 kitchen.on("react", function(ev)
   -- ev = { target = <react>, key, add, conversation, file = { host, worktree, path? }, tab }
 end)
@@ -593,9 +602,9 @@ plugin's other callbacks meanwhile.
 
 ### Dashboard
 
-⌘D (with the terminal focused), or the small grid at the right end of the
-tab strip, shows the workspace's dashboard in place of the terminal: every
-plugin timer, then the sections plugins set for that workspace.
+The dashboard appears when a plugin registers a dashboard handler, adds a section or registers a timer.
+With the terminal in focus, press **⌘D** or click the grid in the tab strip.
+The dashboard shows plugin timers and sections for the selected workspace.
 
 ```lua
 kitchen.dashboard.set(ws_id, {          -- replaces this plugin's sections there
@@ -626,14 +635,15 @@ changing them).
 
 ## Limits
 
-Each callback may run 500 M Lua instructions (waiting on jobs doesn't count),
-a plugin may use 256 MB and run 8 processes, a set holds 10 000 items. Errors are logged and
-toasted once; a crashing plugin is marked failed (`kitchenctl plugin list`)
-and restarts when you edit it.
+Each callback has a budget of 500 million Lua instructions. Time spent on external jobs does not count.
+Each plugin has a 256 MiB Lua memory limit and up to eight active `kitchen.spawn` processes.
+Kitchen truncates decoration sets to 10,000 entries. Inspect errors with `kitchenctl plugin list` and `kitchenctl plugin logs NAME`.
+After a crash, edit the source or reload the plugin.
 
 ## From other programs
 
-Without Lua, any process can push diagnostics (they land in `ext.<ns>`):
+From a Kitchen tab, publish diagnostics to `ext.<ns>` without a Lua plugin.
+Outside a tab, supply `--host` and `--worktree` for a file. `--items` accepts inline JSON, a file path or `-` for stdin.
 
 ```
 kitchenctl decor set app/main.py --ns mytool --items '[{"line":3,"message":"boom"}]'
@@ -689,8 +699,8 @@ The reasons behind the API, for whoever changes the host. History is in git.
   sub-project; marker tiers follow ty's own rule.
 * **`open`, `comment` and `views` are broadcasts**, not providers: providers
   are filetype-keyed and first-match only, and a link or a comment isn't tied
-  to a file type. The core never stores comments (GitHub is the store for
-  PRs), and GitHub knowledge lives only in `plugins/github`.
+  to a file type. The GitHub plugin stores review comments on GitHub.
+  The app stores plan comments locally in SQLite.
 * **A PR is a view, not a tab**: checked out detached beside the repo and
   shown in the current tab's viewer, with no tmux session or agent of its
   own. The core owns the ⌥S menu and the viewer cache; plugins only say what

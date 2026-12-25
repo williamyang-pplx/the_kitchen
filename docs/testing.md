@@ -1,95 +1,89 @@
-# Testing the kitchen
+# Testing the Kitchen
 
-## Unit tests
-
-```bash
-cargo test --workspace
-```
-
-Run them before you merge into `main`.
+Run `cargo test --workspace` before merging changes. Use a separate, hidden app to check UI behavior.
 
 ## Clean install and custom workflows
 
-Build both binaries with `cargo build -p kitchen-app -p kitchenctl`, then run
-`python3 scripts/test-clean-install.py [screenshot-directory]`. This starts
-hidden instances with a temporary home, socket and tmux server. It exercises
-local Git, shell fallback, plugin discovery, agent handoffs and optional setup
-with local test executables. It makes no AI or Slack requests.
+From the source root, run:
 
-## UI changes: use a hidden test kitchen
-
-To check a UI change, run a kitchen built from your checkout and look at
-screenshots of it. Run it **hidden** (`KITCHEN_HIDDEN=1`), so William does
-not see it and it does not take his keyboard or mouse. A hidden kitchen:
-
-- draws every frame as usual, so `kitchenctl debug screenshot` works,
-  including rendered Markdown;
-- has a transparent window that ignores the mouse and sits off screen.
-  macOS keeps about 40 px of it on a display, but those pixels are
-  transparent and clicks go through them;
-- has no Dock icon, never takes focus, and is not in ⌘\` or Mission Control;
-- keeps its egui state (window size, position) in its own state dir, not in
-  the live app's `~/Library/Application Support/the-kitchen/app.ron`;
-- shows no macOS banners. Its in-app toasts still show in screenshots.
-
-You cannot click a hidden kitchen. Drive it with `kitchenctl`: commands
-(`tab new`, `viewer open`, …), keys (`kitchenctl debug keys '<cmd-p>main<cr>'`)
-and screenshots (`kitchenctl debug screenshot /tmp/x.png`). Then read the
-PNG to see the result.
-
-### Keep it away from William's kitchen
-
-- **Override the socket.** A kitchen tab exports `KITCHEN_SOCKET_PATH`
-  (William's live `~/.kitchen/kitchen.sock`), and it wins over
-  `KITCHEN_STATE_DIR`. Set both, for the app and for `kitchenctl`, and unset
-  the tab's `KITCHEN_*` ids. If you don't, `kitchenctl` drives the live app.
-- **Use a separate home and tmux directory.** Set `HOME` and `TMUX_TMPDIR`
-  after building. Unset `TMUX` and `TMUX_PANE`. This isolates tool discovery,
-  host setup and tmux from the normal install.
-- **Use a throwaway clone.** `tab new` makes worktrees next to the
-  workspace's repo (`<repo>-<slug>`, `<repo>-kitchen-spare*`). Give the test
-  kitchen a `git clone` in a temp dir, never a real checkout.
-- **Copy only harmless plugins** into the test state dir (`markdown`,
-  `dashboard`, `todo`). Never copy `bazel-cache` or `prune-worktrees`: they
-  delete real files.
-- **Clean up.** Tabs are sessions on the test `tmux -L kitchen` server.
-  Kill only the test workspace's `kt_<workspace id>_*` sessions, then the app.
-
-### Recipe
-
-```bash
-cargo build -p kitchen-app -p kitchenctl
-T=$(mktemp -d /tmp/ktest-XXXX)
-unset KITCHEN_WORKSPACE_ID KITCHEN_TAB_ID KITCHEN_PLAN_FILE KITCHEN_PRS_FILE KITCHEN_DIFF_BASE
-unset TMUX TMUX_PANE
-export HOME=$T/home TMUX_TMPDIR=$T
-mkdir -p "$HOME"
-export KITCHEN_HIDDEN=1 KITCHEN_STATE_DIR=$T/state KITCHEN_SOCKET_PATH=$T/state/kitchen.sock
-mkdir -p "$KITCHEN_STATE_DIR/plugins"
-cp -R plugins/markdown "$KITCHEN_STATE_DIR/plugins/"
-git clone -q . "$T/repo"
-K=$PWD/target/debug/kitchenctl
-
-target/debug/kitchen-app >"$T/app.log" 2>&1 &
-APP=$!
-for _ in $(seq 30); do [ -S "$KITCHEN_SOCKET_PATH" ] && break; sleep 0.5; done
-
-WS=$("$K" --json workspace new --repo "$T/repo" --name test | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-"$K" tab new --title demo --no-agent
-"$K" viewer open README.md
-"$K" debug keys '<cmd-shift-v>'
-sleep 3 && "$K" debug screenshot "$T/readme.png"   # then read the PNG
-
-# Clean up.
-kill "$APP"
-for s in $(tmux -L kitchen ls -F '#S' 2>/dev/null | grep "^kt_${WS}_"); do tmux -L kitchen kill-session -t "$s"; done
+```sh
+cargo build --locked -p kitchen-app -p kitchenctl
+python3 scripts/test-clean-install.py
 ```
 
-Run every command in one shell, so the exports apply to all of them. Give
-the UI a second or two after a command or key before you take a screenshot.
-Rendered Markdown takes longer: WebKit lays it out off screen, and until it
-is done the viewer shows the raw text in grey. If you see that, wait and take
-the screenshot again.
+The test creates temporary homes, repositories, a socket and a tmux server. It checks local Git, shell fallback, plugin discovery and host setup.
+Test executables simulate agent handoffs, startup errors, plan feedback and outline failures. This test does not contact AI or Slack services.
 
-`scripts/screenshots.sh [DIR]` does all of this for every view of the
-kitchen. It also runs hidden.
+To keep screenshots, pass a directory:
+
+```sh
+python3 scripts/test-clean-install.py "$PWD/target/clean-shots"
+scripts/screenshots.sh "$PWD/target/ui-shots"
+```
+
+The second script captures the empty app first. It then adds the `dashboard`, `markdown` and `todo` plugins for the other views.
+Inspect the PNGs. A successful screenshot request only confirms that the app wrote an image.
+
+## UI changes: use a hidden test Kitchen
+
+`KITCHEN_HIDDEN=1` keeps the window off screen, ignores mouse clicks and suppresses banners.
+The app still draws frames, accepts `debug keys` and uses its own window state. Hidden mode uses the launcher's `PATH`.
+
+Hidden mode alone does **not** isolate data, commands or host setup:
+
+- Set both `KITCHEN_STATE_DIR` and `KITCHEN_SOCKET_PATH` for the app and CLI. An inherited socket overrides the state directory.
+- Unset the caller's tab variables. Use a temporary `HOME` and `TMUX_TMPDIR` after the build.
+- Use a disposable clone. Edit tabs create sibling directories. Large-repository mode also creates spare worktrees.
+- Keep cleanup and login-sync plugins out of the test. Use a disposable SSH host for remote tests.
+- Run the built binaries directly. The installer targets the installed app and normally restarts it.
+
+## Recipe
+
+Run this Bash block from the source root. The clone contains committed files only.
+The recipe leaves the screenshot and log in the printed temporary directory.
+The subshell restores your environment on exit. The cleanup function stops only the test processes.
+
+```bash
+(
+  set -eu
+  cargo build --locked -p kitchen-app -p kitchenctl
+  T=$(mktemp -d /tmp/ktest-XXXXXXXX)
+  echo "$T"
+  unset KITCHEN_WORKSPACE_ID KITCHEN_TAB_ID KITCHEN_PLAN_FILE KITCHEN_PRS_FILE KITCHEN_DIFF_BASE
+  unset TMUX TMUX_PANE
+  export HOME="$T/home" TMUX_TMPDIR="$T" PATH="$PWD/target/debug:$PATH"
+  export KITCHEN_HIDDEN=1 KITCHEN_STATE_DIR="$T/state" KITCHEN_SOCKET_PATH="$T/state/kitchen.sock"
+  mkdir -p "$HOME" "$KITCHEN_STATE_DIR/plugins"
+  cp -R plugins/markdown "$KITCHEN_STATE_DIR/plugins/"
+  git clone -q . "$T/repo"
+  K="$PWD/target/debug/kitchenctl"
+  target/debug/kitchen-app >"$T/app.log" 2>&1 &
+  APP=$!
+  cleanup() {
+    kill "$APP" 2>/dev/null || true
+    tmux -L kitchen kill-server 2>/dev/null || true
+  }
+  trap cleanup EXIT
+  for _ in {1..30}; do
+    if [ -S "$KITCHEN_SOCKET_PATH" ]; then break; fi
+    sleep 0.5
+  done
+  "$K" ping
+  "$K" workspace new --repo "$T/repo" --name test
+  "$K" tab new --title demo --no-agent
+  "$K" viewer open README.md
+  sleep 1
+  "$K" debug keys '<cmd-shift-v>'
+  sleep 3
+  "$K" debug screenshot "$T/readme.png"
+)
+```
+
+If the screenshot still shows gray source text, allow more time for WebKit before the screenshot step.
+For automated checks, wait for the expected file, session, screen text or response instead of relying on elapsed time.
+
+## Documentation changes
+
+The CLI embeds `crates/kitchenctl/src/guide.md`. Rebuild `kitchenctl` before checking `target/debug/kitchenctl guide` and `target/debug/kitchenctl --json guide`.
+Use an empty `KITCHEN_STATE_DIR` to inspect the base guide. A host's `instructions.md` otherwise adds local rules.
+Run the [plugin quick start](plugins.md#quick-start) in an isolated instance before changing its examples.

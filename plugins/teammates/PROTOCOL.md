@@ -5,6 +5,11 @@ The kitchen side is this plugin. The broker is anything that serves the two
 surfaces below: the node API for kitchens and an MCP endpoint for agents.
 `broker/stub_broker.py` is a local one, for tests and trials.
 
+Install [the optional plugin](../../docs/plugins.md#quick-start) on the Mac. See the [manifest](plugin.toml) for the broker settings.
+The plugin publishes all tabs in each allowed workspace. This includes shell tabs.
+New sessions use the Kitchen default harness. For transcript replies and forked questions, use Claude Code on the workspace host.
+The plugin reads Claude transcripts directly. See the [connector agent guide](skill/SKILL.md).
+
 ```
 teammate ──MCP──▶ broker ◀──long-poll── bridge.py ◀──stdio── init.lua ──kitchenctl──▶ kitchen
 ```
@@ -19,7 +24,7 @@ every message until it is delivered, so a sleeping mac only delays work.
 | `agent/<name>` | a teammate service, e.g. `agent/teammates` |
 | `kitchen/<node>` | a kitchen, e.g. `kitchen/mac` |
 | `kitchen/<node>/<workspace id>` | a workspace in it |
-| `session/<id>` | a session: `s_<hex>` (started by an agent, id from the broker) or `t_<tab id>` (one of William's own tabs) |
+| `session/<id>` | a session: `s_<hex>` (started by an agent, id from the broker) or `t_<tab id>` (a tab opened by the user) |
 
 A token maps to `agent/<name>` or to `kitchen/<node>`. MCP tools accept a
 session as `session/<id>` or `<id>`.
@@ -95,13 +100,13 @@ PUT  /v1/nodes/{node}/directory  Directory           → {}
 { "node": "mac", "guide": {"version": "<sha256(text)[:12]>", "text": "<skill/SKILL.md>"},
   "workspaces": [{ "id": "ws_9b0", "name": "the_kitchen", "repo": "~/Documents/the_kitchen", "host": "local",
                    "sessions": [{ "session": "s_41c0", "tab": "a1b2", "title": "⇄ retry judge", "state": "idle",
-                                  "branch": "william/retry-judge", "origin": "agent/teammates", "access": "owner" },
+                                  "branch": "feature/retry-judge", "origin": "agent/teammates", "access": "owner" },
                                 { "session": "t_c3d4", "tab": "c3d4", "title": "relay sleep", "state": "working",
                                   "access": "read" }] }] }
 ```
 
 `access` is `owner` (its `origin` agent may send to it: it started the
-session, or the tab's agent wrote to that agent first), `shared` (William
+session, or the tab's agent wrote to that agent first), `shared` (the user
 shared the tab: any agent may send) or `read` (ask and read only). The
 broker shows `owner` as `read` to every agent but the origin.
 
@@ -164,10 +169,16 @@ the SHA-256 of `skill/SKILL.md`, published by the kitchen in its directory.
 
 ## Trying it locally
 
-1. Pick two tokens and write `auth.json`:
+Use the [hidden test recipe](../../docs/testing.md#recipe) through the `workspace new` step in a dedicated shell.
+Use `--name the_kitchen` in place of `--name test`. Keep that shell open until the trial ends.
+Copy `plugins/teammates` into `$KITCHEN_STATE_DIR/plugins/`.
+Select Claude Code with `kitchenctl harness use claude`. This interactive trial requires an agent login.
+For an offline test instead, run `python3 -m unittest discover -s plugins/teammates/tests` from the source root.
+
+1. Pick two test tokens and write `auth.json`:
    `{"agents": {"agent-t": "teammates"}, "nodes": {"node-t": "mac"}}`.
-2. Run `python3 plugins/teammates/broker/stub_broker.py --port 8787 --auth auth.json`.
-3. In `~/.kitchen/plugins.toml` (a test kitchen's, see below):
+2. In a separate terminal, run `python3 plugins/teammates/broker/stub_broker.py --port 8787 --auth auth.json`.
+3. In the isolated app's `$KITCHEN_STATE_DIR/plugins.toml`, set:
 
    ```toml
    [teammates]
@@ -176,7 +187,7 @@ the SHA-256 of `skill/SKILL.md`, published by the kitchen in its directory.
    workspaces = ["the_kitchen"]
    ```
 
-4. Play the teammate with Claude Code:
+4. Run `kitchenctl plugin reload teammates` in the isolated shell. Connect a test Claude Code client:
    `claude mcp add --transport http kitchen-stub http://localhost:8787/mcp --header "Authorization: Bearer agent-t"`.
 5. Ask that Claude to read `kitchen_guide`, start a session that replies
    "pong", and watch `kitchen_inbox` for `started`, `state` and `turn`.
@@ -186,5 +197,4 @@ the SHA-256 of `skill/SKILL.md`, published by the kitchen in its directory.
    (`to: agent/teammates`, `---`, a line of text) and run
    `kitchenctl plugin run teammates.send`. The `message` shows up in the
    inbox.
-8. Do this in a hidden test kitchen with its own state dir and socket
-   (docs/testing.md), or the sessions start in your live kitchen.
+8. Stop the test broker and the isolated app. Remove the test connector from the test client.

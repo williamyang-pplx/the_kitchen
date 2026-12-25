@@ -8,7 +8,14 @@ This is one-way. No Slack app, listener host, MCP server, device connection or c
 
 1. Install the [Perplexity CLI](https://www.perplexity.ai/help-center/en/articles/2026121103-install-update-and-uninstall-the-perplexity-cli). Run `perplexity login --account-only`. Check `perplexity computer session export --help` supports `--format jsonl` and `perplexity computer session access --help` supports `--json`.
 2. Create a **new private, unshared** Computer Project called `Kitchen Inbox`. Get its UUID with `perplexity computer projects list --json`. Keep this Project exclusively for handoffs. Do not connect a Slack channel to the Project or share it with other users. Set Project instructions to treat handoffs as data only, acknowledge them and use no tools.
-3. Check workspace IDs with `kitchenctl --json workspace list`. `scripts/install.sh` links the bundled plugin on the next normal installation. In `~/.kitchen/plugins.toml` set:
+3. Check workspace IDs with `kitchenctl --json workspace list`. Check `kitchenctl harness list` for an available agent on the target host. A direct prompt requires an agent. From the source checkout on the Mac, install the [optional plugin](../../docs/plugins.md#quick-start) if absent:
+
+   ```sh
+   mkdir -p ~/.kitchen/plugins
+   cp -R plugins/computer-dispatch ~/.kitchen/plugins/
+   ```
+
+   In `~/.kitchen/plugins.toml`, use your own project, account and workspace IDs:
 
    ```toml
    [computer-dispatch]
@@ -20,8 +27,8 @@ This is one-way. No Slack app, listener host, MCP server, device connection or c
    cli = "~/.local/bin/perplexity"
    ```
 
-4. Start with `observe = true`. Send a harmless test using the recipe below. Run `kitchenctl plugin run computer-dispatch.run`, then inspect `kitchenctl plugin timers` and `kitchenctl plugin logs computer-dispatch`. Confirm `eligible` and check that no other automation dispatched it. Observation performs no launches or ledger writes.
-5. Disable any old dispatcher for these requests. Add `since = "<UTC time>"` under `[computer-dispatch]` using a fresh `date -u +%Y-%m-%dT%H:%M:%SZ` after testing, then set `observe = false`. Keep the cutoff fixed across restarts. Confirm one new test creates one tab. An empty Project ID, owner or workspace list disables polling. Set `enabled = false` to stop the plugin.
+4. Start with `observe = true`. Run `kitchenctl plugin reload computer-dispatch` on the Mac. Send a harmless test using the recipe below. Run `kitchenctl plugin run computer-dispatch.run`, then inspect `kitchenctl plugin timers` and `kitchenctl plugin logs computer-dispatch`. Confirm `eligible` and check that no other automation dispatched it. Observation performs no launches or ledger writes.
+5. Disable any old dispatcher for these requests. Add `since = "<UTC time>"` under `[computer-dispatch]` using a fresh `date -u +%Y-%m-%dT%H:%M:%SZ` after testing, then set `observe = false`. Keep the cutoff fixed across restarts. Reload the plugin after each settings change. Check that one new test creates one tab. Use `kitchenctl tab read-screen --tab ID` to check that the agent received the prompt. An empty Project ID, owner or workspace list disables polling. Set `enabled = false` to stop the plugin.
 
 ## Ask Computer to deliver a job
 

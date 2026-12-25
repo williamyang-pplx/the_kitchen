@@ -179,7 +179,7 @@ undo = ["cmd+z"]
 redo = ["cmd+shift+z", "cmd+y"]
 
 [plugins]              # "<plugin>.<command>" = keys; replaces the plugin's own keys
-# The bundled plugins' own keys (each plugin sets its default with kitchen.keymap):
+# Optional repository plugins register these defaults with kitchen.keymap:
 # "github.labels" = ["cmd+shift+l"]              # viewer: add or remove a PR label
 # "github.open_in_browser" = ["cmd+shift+o"]     # viewer: the PR in Chrome
 # "github.atlantis_plan" = ["<leader>ap"]        # viewer: fill the comment box with atlantis plan

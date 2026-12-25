@@ -1,7 +1,7 @@
 # Claude Code. Fields: docs/harnesses.md.
 label = "Claude Code"
 binary = "claude"
-# The planning prompt starts "/low-level-plan <task>".
+# With planning_skill = "design", the planning prompt starts "/design <task>".
 skill_prefix = "/"
 # ⌘⇧A model when the tab has no agent session (settings.toml: [harnesses.claude] ask_model).
 ask_model = "sonnet"

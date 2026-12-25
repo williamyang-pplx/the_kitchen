@@ -21,7 +21,7 @@ pub const ENV_TAB: &str = "KITCHEN_TAB_ID";
 pub const ENV_PLAN_FILE: &str = "KITCHEN_PLAN_FILE";
 /// The tab's list of its PRs, one per line (a number or a link); the ⌥S menu shows them.
 pub const ENV_PRS_FILE: &str = "KITCHEN_PRS_FILE";
-/// Rev the tab's changes are measured against (diff with `git diff $(git merge-base HEAD $KITCHEN_DIFF_BASE)`).
+/// Compare against the merge base with this ref, or the ref itself for an empty tree.
 pub const ENV_DIFF_BASE: &str = "KITCHEN_DIFF_BASE";
 
 /// `~/.kitchen` on every host (mac and devbox alike). `KITCHEN_STATE_DIR`

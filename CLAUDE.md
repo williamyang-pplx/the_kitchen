@@ -1,5 +1,8 @@
 # the kitchen: notes for agents
 
+These instructions apply to changes in the Kitchen repository. For an agent working inside a Kitchen tab, see [the agent guide](docs/agent-workflows.md).
+Run `kitchenctl guide` for the installed version and host-specific instructions.
+
 ## Git workflow: branch first, then merge into main
 
 Several agents may work in this repo at the same time. Don't commit
@@ -20,9 +23,14 @@ changes you didn't make: they may belong to another agent.
 
 ## Testing UI changes: run the kitchen hidden
 
-To check a UI change, start a test kitchen built from your checkout with
-`KITCHEN_HIDDEN=1`. Drive it with `kitchenctl` and look at
-`kitchenctl debug screenshot` PNGs. William sees nothing. Give it its own
-`KITCHEN_STATE_DIR` and `KITCHEN_SOCKET_PATH` and a throwaway clone, or you
-drive his live kitchen and make worktrees in his checkout. See
-[docs/testing.md](docs/testing.md) for the rules and a recipe.
+Build `kitchen-app` and `kitchenctl` from your checkout. Use the
+[isolated test recipe](docs/testing.md#recipe) with a disposable clone.
+Set `KITCHEN_HIDDEN=1`, `KITCHEN_STATE_DIR`, `KITCHEN_SOCKET_PATH`, `HOME` and `TMUX_TMPDIR` for the test.
+Clear inherited tab and tmux variables. Use the matching CLI to drive the app and inspect `debug screenshot` PNGs.
+Never drive the live Kitchen for UI tests.
+
+## Public documentation
+
+Keep [the first-session guide](docs/getting-started.md), [agent workflows](docs/agent-workflows.md),
+[CLI reference](docs/cli.md) and [embedded guide](crates/kitchenctl/src/guide.md) consistent with the code.
+Describe optional integrations separately from fresh-install behavior. Keep personal conventions in the host's `instructions.md`.

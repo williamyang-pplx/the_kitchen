@@ -93,8 +93,8 @@ else
   ln -sfn "$cli" "$dest"
   echo "linked $dest -> $cli"
 fi
-# Bundled plugins: link the defaults into ~/.kitchen/plugins unless the user
-# already has a plugin by that name (or removed the link on purpose: .skip-<name>).
+# Only --with-plugins links the repository collection. Keep existing entries
+# and respect .skip-<name> files.
 plugins_dir="${KITCHEN_STATE_DIR:-$HOME/.kitchen}/plugins"
 mkdir -p "$plugins_dir"
 if [ "$plugins" = 1 ]; then

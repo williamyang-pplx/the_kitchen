@@ -1,151 +1,102 @@
-# Harnesses
+# Agent harnesses and settings
 
-A harness is the agent a kitchen tab runs: Claude Code or OpenCode. Each one is a
-folder, `harnesses/<name>/`, compiled into `kitchenctl` (the
-`kitchen-harness` crate embeds every folder at build time). A tab starts its
-agent with `kitchenctl harness start <name>` on the tab's host, so devboxes
-get every harness with the `kitchenctl` the kitchen uploads to them.
+A harness is the adapter between the Kitchen and an agent. Claude Code and OpenCode v2 have built-in adapters.
+The agent executables and their accounts are separate. See [your first agent session](agent-workflows.md) for setup and examples.
 
-New tabs (⌘T, ⌘I, `kitchenctl tab new`) detect Claude Code, then OpenCode,
-then use a shell. Choose Shell in the dialog or pass `--no-agent` to skip
-detection. A saved preference or a task never silently falls back to a shell. Switch
-it with the ⌘⇧P command "harness: open new tabs with …" or `kitchenctl harness
-use <name>`: it applies at once and is saved as `default_harness` in
-`~/.kitchen/settings.toml`. `kitchenctl tab new --harness <name>` picks
-another for one tab. A revived tab runs the harness it was opened with.
+## Choose an agent
 
-## What a harness is
+Run `kitchenctl harness list` on the workspace host. The list shows the adapters in the build.
+`*` marks the preference. `(not detected)` means the host probe did not find that executable.
+For **auto**, Kitchen picks the first detected adapter in build order: Claude Code, then OpenCode in the standard build.
+If neither exists, ordinary tabs open a shell. Tasks and prompts require an agent.
 
-```text
-harnesses/<name>/
-  harness.toml   the manifest
-  start.sh       starts the tab's agent (a TUI) and exec's it
-  session.sh     optional: finds the agent's session, for ⌘⇧A
-  ask.sh         optional: answers one ⌘⇧A question
-  …              any other files the scripts use (templates, plugins)
-```
-
-`harness.toml`:
-
-| key | type | what |
+| Scope | Command | Effect |
 |---|---|---|
-| `label` | string | its name for people: "Claude Code" |
-| `binary` | string | the program it needs; bootstrap warns when a host lacks it |
-| `skill_prefix` | string | what a message starts with to run a skill: `/` makes the planning prompt `/low-level-plan <task>` |
-| `ask_model` | string | the ⌘⇧A model when the tab has no agent session |
-| `quiet_idle` | bool, default false | its TUI redraws while it works, so a pane quiet for 20 s means it stopped |
+| Future tabs on all hosts | `kitchenctl harness use opencode` | Save the choice immediately on the Mac. **⌘⇧P** offers the same action. |
+| Automatic selection | `kitchenctl harness use auto` | Use the tools on each host. |
+| One tab | `kitchenctl tab new --harness claude` | Override the preference for this tab. |
+| One shell | `kitchenctl tab new --no-agent` | Start a terminal without an agent. |
+| Refresh detection | `kitchenctl workspace bootstrap` | Recheck tools and repeat host setup for this workspace. |
 
-## The script contract
-
-`kitchenctl` writes the folder to `~/.kitchen/harnesses/<name>/` on the host
-(again on every run) and runs a script with `PATH` starting with its own
-directory, so `kitchenctl` in the scripts, hooks and plugins is the binary
-that started them. Every script gets the tab's environment
-(`KITCHEN_TAB_ID`, `KITCHEN_PLAN_FILE`, `KITCHEN_SOCKET_PATH`, …) and
-`KITCHEN_HARNESS_DIR`, the folder.
-
-| script | environment | does |
-|---|---|---|
-| `start.sh` | `KITCHEN_RESUME=<session id>`, or `KITCHEN_CONTINUE=1` (the newest session in the worktree), or neither; `KITCHEN_PROMPT_FILE` | exec's the agent. With a prompt file, the agent starts on its contents. Remove it after a successful handoff, or on successful exit if the agent has no receipt. Keep it on startup failure. kitchenctl refuses to start outside a kitchen tab. |
-| `session.sh` | `KITCHEN_WORKTREE` (also the working directory), `KITCHEN_SESSION` (the session the tab last reported; may be empty) | prints `<session id>\t<model>` of the agent's session in the worktree (the model may be empty), or nothing |
-| `ask.sh` | `KITCHEN_ASK_THREAD` (the thread's id, a v4 UUID), `KITCHEN_ASK_FORK` (the session to fork; first question only), `KITCHEN_ASK_FOLLOW_UP=1`, `KITCHEN_ASK_MODEL` (may be empty), `KITCHEN_ASKS_DIR` (a folder for the harness's own thread files) | answers the question on stdin, read-only, on stdout; exits non-zero on failure (stderr is shown). `ask.sh --close` forgets the thread. |
-
-For ⌘⇧A, `kitchenctl harness ask` runs `session.sh` in the tab's worktree.
-If it finds a session, the first question goes to a fork of it (in the
-worktree, with the session's model, and a note that it is a side question);
-otherwise to a fresh thread in the checkout viewed, with `ask_model`.
-Follow-ups run where and with the model the first question did. A harness
-without `session.sh` and `ask.sh` doesn't answer; its tabs ask through the
-default harness.
-
-The harness reports back from hooks or a plugin that run inside the tab:
-
-- `kitchenctl agent state working|idle|needs-you`, as described in
-  [cli.md](cli.md#agent-state-from-a-harness);
-- `kitchenctl agent session <id>`, the session a revived tab resumes.
-
-## The harnesses
-
-**Claude Code** (`claude`). `start.sh` runs `claude --settings` with
-`settings.json`, whose hooks report the tab's state. ⌘⇧A forks the session
-with `claude -p --resume <id> --fork-session`, without the edit tools; the
-threads are kept in `~/.claude/projects/-kitchen-asks/`.
-
-**OpenCode** (`opencode`, v2). `start.sh` runs `opencode --standalone`, a
-server for the tab alone: OpenCode reads `OPENCODE_CONFIG_CONTENT` in its
-server, and through it the kitchen adds its plugin (`plugin/index.ts`) and
-the kitchen guide (as `instructions`) to your own config. It also turns
-OpenCode's own tab strip off (`OPENCODE_CLI_CONFIG_CONTENT`, over your
-`cli.json`): the kitchen's tabs are the tabs, and OpenCode's would reopen
-every session it remembers for the folder. On a fresh tab, `startup/tui.js`
-waits for the configured primary agent's model (or the global default) and
-applies its reasoning variant. It submits the first prompt only after the
-model is available. If startup fails, the error shows the saved prompt path.
-Resumed tabs keep their session's model. The server plugin reports
-working, idle (once the session and its subagents are done) and needs-you
-(a permission or a question, a subagent's too), and the session for a revived
-tab. Resuming takes this worktree's newest session, not OpenCode's
-project-wide `--continue`. ⌘⇧A runs `opencode run --session <id> --fork` with
-the read-only `plan` agent. With `planning_skill` configured, the prompt says "Use the skill …":
-OpenCode reads `~/.claude/skills`, but runs skills from
-@-mentions, not `/` commands. Sign in to a provider first (`opencode auth
-login`); `ask_model` is empty, so ⌘⇧A without a session uses OpenCode's own
-default model.
-
-## Adding a harness
-
-1. Make `harnesses/<name>/` with a `harness.toml` and `start.sh` (and
-   `session.sh` and `ask.sh` for ⌘⇧A). Mark the scripts executable.
-2. Report state from the harness's own hook or plugin system, as above.
-3. If a script needs help that is awkward in shell (parsing JSON), add a
-   module to `crates/kitchen-harness` and a hidden `kitchenctl` subcommand
-   for it, as `__claude-session` does for Claude Code.
-4. `cargo test -p kitchen-harness` parses every manifest; add a
-   `crates/kitchen-harness/tests/<name>.rs` that runs the scripts against a
-   fake binary, as `tests/claude.rs` does.
-5. `scripts/install.sh` rebuilds the app and the devbox `kitchenctl`.
+An explicit choice does not fall back to another agent. A restored tab retains its original harness and last reported session ID.
+If no ID exists, the adapter looks for a recent session in that worktree. A shell tab does not restart a previous `--command`.
 
 ## settings.toml
 
-`~/.kitchen/settings.toml` overrides the kitchen's settings; it is read at
-startup, and keys it leaves out keep their defaults. A bad file is reported
-and ignored.
+The Mac app reads `~/.kitchen/settings.toml` at startup. The file is optional.
+Missing fields use the defaults below. An invalid file or unknown field causes the app to report the error and ignore the file.
+An unknown harness name falls back to `auto` with a warning.
+
+Put top-level settings **before** any `[harnesses.…]` section. `kitchenctl harness use` updates only `default_harness` and preserves comments.
 
 ```toml
-default_harness = "auto"            # auto, claude or opencode
-branch_prefix = ""                  # e.g. "team/"
-planning_skill = ""                 # use the built-in plan prompt
-viewer_default_dirs = []            # first existing folder, otherwise the root
-summary_model = ""                  # e.g. "haiku" to enable local Claude Code calls
-large_repo_optimizations = false    # two spare checkouts, Git tuning, partial-clone compaction
-dotfiles_local = ""                 # local checkout, e.g. "~/Documents/dotfiles"
-dotfiles_remote_url = ""            # explicit Git URL for SSH host setup
-dotfiles_remote_dir = "~/.dotfiles" # only used when a remote URL is set
+default_harness = "auto"
+branch_prefix = ""
+planning_skill = ""
+viewer_default_dirs = []
+summary_model = ""
+large_repo_optimizations = false
+dotfiles_local = ""
+dotfiles_remote_url = ""
+dotfiles_remote_dir = "~/.dotfiles"
+slack_read_enabled = false
+# Omit slack_self_user_id to disable self-DMs.
 font_size = 13.0
 relative_line_numbers = true
 
 [harnesses.claude]
-ask_model = "sonnet"                # ⌘⇧A model without an agent session
+ask_model = "sonnet"
 
 [harnesses.opencode]
-ask_model = ""                      # use OpenCode's own model
+ask_model = ""
 ```
 
-`kitchenctl guide` works offline. Both adapters include it. Add your own rules
-in `~/.kitchen/instructions.md` on each host. With a dotfiles checkout enabled,
-setup links `kitchen/instructions.md` there only if no file or link exists.
-Setup also links `skills/<category>/<skill>/SKILL.md` directories, runs the
-checkout's optional `scripts/sync_opencode_commands.py`, links OpenCode plugins,
-and adds a `try-import` if the checkout has a `bazelrc`. Use a trusted checkout.
-Local and remote setup are independent. The full dotfiles installer never runs.
+| Setting | Behavior |
+|---|---|
+| `branch_prefix` | Prefix for new branches. Include the slash in `"team/"`. Existing branches keep their names. |
+| `planning_skill` | Empty uses the built-in planning prompt. A nonempty value names a skill on the agent host. |
+| `viewer_default_dirs` | Repository-relative folders in priority order. With no changes, the viewer opens the first match or the root. |
+| `summary_model` | Empty keeps outlines local. A model such as `"haiku"` sends source to `claude -p` on the Mac, even for remote files or OpenCode tabs. |
+| `large_repo_optimizations` | Enables two spare worktrees, repository tuning and partial-clone pack compaction. Background fetch runs independently. |
+| `font_size`, `relative_line_numbers` | Text size and line numbering in the viewer and plan. |
+| `ask_model` | Model for a fresh inline question. An empty value uses the adapter's own default. A fork uses its session's model. |
+| `slack_read_enabled`, `slack_self_user_id` | Independent opt-ins for the [Perplexity Slack helpers](integrations.md#perplexity-slack-helpers). |
+
+### Personal instructions and dotfiles
+
+`kitchenctl guide` appends `~/.kitchen/instructions.md` from the host where the command runs.
+This works without a dotfiles repository. Start a new tab to load changes. See [a minimal example](../examples/agent-instructions.md).
+
+`dotfiles_local` points to an existing Mac checkout. `dotfiles_remote_url` enables a clone or fast-forward pull on SSH hosts.
+`dotfiles_remote_dir` selects the destination. The directory alone does not enable sync.
+Only use a trusted checkout. Setup can run its `scripts/sync_opencode_commands.py` with Python 3.
+
+On each enabled host, setup can also:
+
+- Link `kitchen/instructions.md` if the destination has no file or symlink.
+- Link skills from `skills/<category>/<skill>/SKILL.md` into the Claude Code, Codex and OpenCode skill directories.
+- Link extensions from `opencode/plugins/` into `~/.config/opencode/plugins/`.
+- Add a `try-import` to `~/.bazelrc` if the checkout contains `bazelrc`.
+
+Setup can replace skill and extension symlinks. It leaves real files in place. It never runs the full dotfiles installer.
+A failed optional refresh does not block remote CLI installation. Disabling refresh does not undo earlier links or imports.
 
 ## Upgrading a configured Kitchen
 
-Back up your settings and bundle. Existing plugin paths stay in place. To keep
-the original workflow, merge these **top-level** settings into your existing file.
-Keep your existing harness and Slack fields. For a direct upgrade, quit the old
-app and run `scripts/install.sh --linux --no-restart`. Apply these settings
-before starting the new build. Older builds reject unknown settings.
+1. Back up `~/.kitchen/settings.toml`, your personal instructions and `~/Applications/The Kitchen.app`.
+2. Quit the old app. From the source checkout, run `scripts/install.sh --no-restart`. Add `--linux` for SSH support.
+3. Merge any preferences you want to retain into your existing settings. Keep your existing harness and Slack settings.
+4. Put personal agent rules in `~/.kitchen/instructions.md` on each host, or use [dotfiles](#personal-instructions-and-dotfiles).
+5. Launch `open "$HOME/Applications/The Kitchen.app"`. Run `kitchenctl ping`, `kitchenctl harness list` and `kitchenctl plugin list`.
+6. Check `kitchenctl guide` on each host. Open a new tab to check the branch prefix and agent.
+
+Older builds reject new keys. To roll back, quit the new app and restore the original settings and bundle together.
+The nullable tab comparison column is compatible with the previous app. Existing plugin links still need their source directories.
+
+### Previous personal defaults
+
+This example reproduces the original maintainer's workflow. It requires that specific dotfiles checkout and skill.
+For a new installation, use the neutral defaults above. The [personal guide example](../examples/instructions.md) also assumes those integrations.
 
 ```toml
 branch_prefix = "william/"
@@ -157,8 +108,55 @@ planning_skill = "low-level-plan"
 large_repo_optimizations = true
 ```
 
-Move personal conventions into the supplement. See [the previous workflow](../examples/instructions.md).
-Reopen the app, check `kitchenctl harness list` and `kitchenctl guide`, and
-verify a remote tab before relying on remote automation. To roll back, quit,
-restore the original settings and matching app bundle, and restart. The new
-nullable tab comparison column is compatible with the previous app.
+## Built-in adapters
+
+**Claude Code.** The adapter passes [`settings.json`](../harnesses/claude/settings.json) to `claude --settings`.
+A SessionStart hook prints the guide. Other hooks report activity and the session ID.
+For inline questions, the adapter uses `claude -p --resume ID --fork-session` when it finds a session.
+It excludes Edit, Write and NotebookEdit. Separate question transcripts go to `~/.claude/projects/-kitchen-asks/`.
+
+**OpenCode v2.** The adapter runs `opencode --standalone` with a server for each tab.
+It adds the Kitchen server plugin and the tab's `opencode-guide.md` through `OPENCODE_CONFIG_CONTENT`.
+`OPENCODE_CLI_CONFIG_CONTENT` disables the OpenCode tab strip for this process.
+For a new session, the startup extension waits for the configured primary agent's model or global model.
+A first message needs a configured model. A startup error reports the saved prompt path.
+The server plugin reports activity and the root session ID. Inline questions use `opencode run` with the `plan` agent.
+A fork uses `--session ID --fork`. The adapter excludes question threads from session recovery.
+
+## Adding a harness
+
+The build embeds every `harnesses/<name>/` folder in `kitchenctl`. Copying files into the runtime cache does not install a harness.
+
+1. Add `harnesses/<name>/harness.toml` and executable `start.sh` in the source tree.
+2. For inline questions, add executable `session.sh` and `ask.sh`.
+3. Report [agent state and session IDs](cli.md#agent-state-from-a-harness) through the agent's hooks.
+4. Add a fake-executable test under `crates/kitchen-harness/tests/`. See [the Claude example](../crates/kitchen-harness/tests/claude.rs).
+5. Run `cargo test -p kitchen-harness`. Rebuild the app and CLI together. For SSH hosts, use `scripts/install.sh --linux`.
+
+### Manifest
+
+| Key | Type | Purpose |
+|---|---|---|
+| `label` | String | Name in the UI |
+| `binary` | String | Executable for host detection |
+| `skill_prefix` | String | Prefix for a configured planning skill. For example, `/` produces `/design TASK`. |
+| `ask_model` | String | Default model for fresh questions. Can be empty. |
+| `quiet_idle` | Boolean, default `false` | Use a 20-second quiet threshold instead of 200 seconds for the activity fallback. |
+
+## The script contract
+
+The CLI refreshes `~/.kitchen/harnesses/<name>/` on the host for each invocation.
+It sets `KITCHEN_HARNESS_DIR`, puts its own directory first on `PATH` and appends `~/.local/bin`.
+Use the CLI on that path for hooks and reports. Do not assume that side-question scripts run inside the tab shell.
+
+- **`start.sh`** runs in the worktree. `KITCHEN_TAB_ID` and `KITCHEN_PLAN_FILE` are required. Keep the agent in the foreground.
+  `KITCHEN_RESUME` gives the session ID. `KITCHEN_CONTINUE=1` requests the latest session. Neither is set for a fresh tab.
+  If `KITCHEN_PROMPT_FILE` exists, submit its contents once. Remove it after successful handoff or successful exit. Preserve it on startup failure.
+- **`session.sh`** runs in `KITCHEN_WORKTREE`. `KITCHEN_SESSION` is an optional hint. Print `<session id>\t<model>` or nothing. The model can be empty.
+- **`ask.sh`** reads one question from stdin. Print only the answer to stdout. Report errors on stderr and exit nonzero.
+  `KITCHEN_ASK_THREAD` identifies the thread. `KITCHEN_ASKS_DIR` holds thread files. `KITCHEN_ASK_MODEL` is optional.
+  `KITCHEN_ASK_FORK` identifies the session for the first question. `KITCHEN_ASK_FOLLOW_UP=1` continues the thread.
+  `ask.sh --close` removes the thread's files.
+
+When the adapter finds a session, the fork runs in the tab's worktree. Otherwise the question runs in the checkout on screen.
+Follow-ups use the first question's directory and model. If the adapter lacks either question script, Kitchen tries the default harness.

@@ -1,3 +1,8 @@
+# Maintainer example: optional personal instructions
+
+This example assumes the maintainer's skills, GitHub plugin, login sync and Slack helpers.
+For a general starter, use [agent-instructions.md](agent-instructions.md).
+
 ## Planning and reviews
 
 Use the low-level-plan skill for planning tasks. Keep item IDs stable when

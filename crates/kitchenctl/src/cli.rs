@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
         (from KITCHEN_WORKSPACE_ID / KITCHEN_TAB_ID). Handles accept an id, a 1-based \
         index (`2`, `workspace:2`, `tab:3`), or a name/title.\n\n\
         Run `kitchenctl guide` for the agent guide (works without the app running).",
-    after_help = "Examples:\n  kitchenctl identify\n  kitchenctl tab new --task \"AI-123: add retries\"\n  \
+    after_help = "Examples:\n  kitchenctl identify\n  kitchenctl tab new --task \"Add retries to the client\"\n  \
         kitchenctl tab send --tab 2 --enter \"git status\"\n  kitchenctl plan comments\n  kitchenctl --json workspace list"
 )]
 pub struct Cli {
@@ -43,7 +43,7 @@ pub enum Command {
     /// Show the calling workspace/tab and what the app has focused.
     #[command(after_help = "Example:\n  kitchenctl --json identify")]
     Identify,
-    /// Print the agent guide as markdown (no app needed).
+    /// Print the embedded agent guide and this host's optional instructions.md (works offline).
     Guide,
     /// Call a raw API method with JSON params.
     #[command(after_help = "Example:\n  kitchenctl rpc tab.list '{\"workspace\":\"1\"}'")]
@@ -52,10 +52,10 @@ pub enum Command {
         /// JSON object of params.
         params: Option<String>,
     },
-    /// Workspaces: one repo on this mac or on a devbox.
+    /// Workspaces: Git checkouts on this Mac or a trusted Linux SSH host.
     #[command(subcommand)]
     Workspace(WorkspaceCmd),
-    /// Terminal tabs, each in its own worktree.
+    /// Terminal tabs in separate worktrees or the workspace checkout.
     #[command(subcommand)]
     Tab(TabCmd),
     /// Git worktrees of a workspace's repo.
@@ -67,7 +67,7 @@ pub enum Command {
     /// The planning phase of a tab.
     #[command(subcommand)]
     Plan(PlanCmd),
-    /// Read Slack threads or DM yourself through Claude Code on the Mac.
+    /// Optional Perplexity Slack helpers for thread reads and self-DMs through the Mac.
     #[command(subcommand)]
     Slack(SlackCmd),
     /// Plugins: Lua in ~/.kitchen/plugins/<name>/ (see docs/plugins.md).
@@ -170,12 +170,12 @@ pub enum WorkspaceCmd {
         /// Repository path on the host (`~` expands on that host).
         #[arg(long)]
         repo: String,
-        /// `local` (default) or an ssh alias from ~/.ssh/config (devboxes).
+        /// `local` (default) or a trusted Linux host alias from ~/.ssh/config.
         #[arg(long, default_value = "local")]
         host: String,
         #[arg(long, default_value = "")]
         name: String,
-        /// A service workspace: a devbox that serves the kitchen, listed under Services.
+        /// List this workspace in the Services section of the sidebar.
         #[arg(long)]
         service: bool,
     },
@@ -191,7 +191,7 @@ pub enum WorkspaceCmd {
         #[command(flatten)]
         target: WsTarget,
     },
-    /// Move a workspace into Services, the sidebar's bottom section for devboxes that serve the kitchen (`--off`: back out).
+    /// Move a workspace into Services at the bottom of the sidebar. Use --off to move it back.
     #[command(after_help = "Examples:\n  kitchenctl workspace service -w my-server\n  kitchenctl workspace service -w my-server --off")]
     Service {
         /// Move it back to the plain workspaces.
@@ -225,10 +225,10 @@ pub enum TabCmd {
         #[command(flatten)]
         target: WsTarget,
     },
-    /// Open an isolated worktree from the remote default or local checkout,
-    /// or on --branch (or a read tab with --read); with --task the agent starts
-    /// planning (optionally using planning_skill), with --prompt it starts on that message.
-    #[command(after_help = "Examples:\n  kitchenctl tab new --task \"AI-9586: retry judge calls\"\n  \
+    /// Start a tab in a new worktree, on an existing branch, or in the workspace checkout.
+    /// Use --task for a plan or --prompt for a direct request. Both require an agent.
+    /// With automatic selection and no detected agent, an ordinary tab opens a shell.
+    #[command(after_help = "Examples:\n  kitchenctl tab new --task \"Add retries to the client\"\n  \
         kitchenctl tab new --title \"retry judge calls\" --prompt-file part-2.md --no-focus\n  \
         kitchenctl tab new --read --prompt \"Why does the relay drop on sleep?\"\n  \
         kitchenctl tab new --branch feature/old-work\n  kitchenctl tab new --no-agent")]
@@ -246,7 +246,7 @@ pub enum TabCmd {
         /// Read the prompt from a file (`-` for stdin).
         #[arg(long, group = "first_message", value_name = "FILE")]
         prompt_file: Option<String>,
-        /// Existing branch to check out (fetched first; a tab already on it is reused).
+        /// Open a local or remote branch. An existing tab is reused without a new first message.
         #[arg(long)]
         branch: Option<String>,
         #[arg(long)]
@@ -322,7 +322,7 @@ pub enum PluginCmd {
     List,
     /// Reload one plugin (or all). Plugins also reload when their files change.
     Reload { name: Option<String> },
-    /// Run a plugin command, e.g. `ruff.explain`.
+    /// Run a plugin command in the calling or focused tab. Explicit target flags currently have no effect.
     Run {
         command: String,
         #[command(flatten)]
@@ -330,7 +330,7 @@ pub enum PluginCmd {
     },
     /// Plugin timers (`kitchen.every`): interval, runs, last fired, next due, last stats.
     Timers,
-    /// Print the end of a plugin's log (~/.kitchen/logs/plugins/<name>.log; no app needed).
+    /// Print this host's local plugin log. Run on the Mac for app logs. No app connection required.
     Logs {
         name: String,
         #[arg(long, short = 'n', default_value_t = 40)]
@@ -407,7 +407,7 @@ pub enum ViewerCmd {
         path: Option<String>,
         #[arg(long)]
         line: Option<usize>,
-        /// Show the file as a diff against the branch base (merge base with origin).
+        /// Compare the file with the current view's base, including local-only history.
         #[arg(long)]
         diff: bool,
         #[command(flatten)]
@@ -444,7 +444,7 @@ pub enum AgentCmd {
 pub enum HarnessCmd {
     /// List the harnesses; * marks the one new tabs run.
     List,
-    /// Make new tabs run this harness (like the ⌘⇧P command); saved in ~/.kitchen/settings.toml.
+    /// Set the default for new tabs on all hosts: auto, claude or opencode.
     #[command(after_help = "Example:\n  kitchenctl harness use opencode")]
     Use { harness: String },
     /// Start a tab's agent: exec the harness's start.sh (the kitchen runs this).
